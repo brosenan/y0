@@ -222,8 +222,26 @@
                                                     (:src-ps state))
                   tr-nodes (if dast-match
                              (zipmap (:params trait-info) (:args dast-match))
-                             {})]
-              (ct/eval-type (:ret decl) (assoc state :nodes (merge (:nodes state) tr-nodes))))))
+                             {})
+                  decl-res (ct/eval-type (:ret decl) (assoc state :nodes (merge (:nodes state) tr-nodes)))]
+              (if (and (:ok decl-res) (#{:tuple :struct :java} (:kind (:ok decl-res))))
+                decl-res
+                (let [disp (dast/dispatch-impl trait-sym ast-node state)]
+                  (if (:ok disp)
+                    (let [{:keys [impl pat-bindings dast-match]} (:ok disp)
+                          mem-res (dast/resolve-impl-member (:parsed-defs impl) :methods head
+                                                            (:def dast-match) trait-sym ast-node)]
+                      (if (:ok mem-res)
+                        (let [{:keys [member def-bindings]} (:ok mem-res)
+                              callee-nodes (merge (:captured-nodes impl)
+                                                  (zipmap (:tr-args impl) (:args dast-match))
+                                                  pat-bindings
+                                                  def-bindings)
+                              body-res (infer-expr-type (:expr member)
+                                                        (assoc state :nodes callee-nodes))]
+                          (if (:ok body-res) body-res decl-res))
+                        decl-res))
+                    decl-res))))))
 
         :else {:err ["Cannot infer type of expression:" expr]}))
 
@@ -263,6 +281,18 @@
       (= (first xs) 'd0.core/&) [prefix (second xs)]
       :else (recur (rest xs) (conj prefix (first xs))))))
 
+(def ^:private record-method-collisions
+  "Zero-arg method names inherited by Clojure `defrecord` classes from
+  `java.util.Map`/`Object`/`IPersistentMap` where `(.field obj)` would invoke
+  the method instead of reading the record field; use `(.-field obj)` instead."
+  #{"size" "count" "empty" "meta" "seq" "keySet" "values" "entrySet"
+    "isEmpty" "hashCode" "toString" "getClass" "iterator"})
+
+(defn- field-access-sym [field-name]
+  (if (contains? record-method-collisions field-name)
+    (symbol (str ".-" field-name))
+    (symbol (str "." field-name))))
+
 (defn- compile-spliced-args
   "Compile `args` (possibly ending with `d0.core/& suffix-expr`). Returns a
   status with `{:let-bindings [...] :args [...]}` where `:let-bindings` is a
@@ -291,7 +321,17 @@
                    (ok {:let-bindings [] :args prefix'})
                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)]
                      (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
-                            (let [unpacked (mapv #(list (symbol (str "." %)) tmp) fnames)]
+                            (let [unpacked (mapv #(list (field-access-sym %) tmp) fnames)]
+                              (ok {:let-bindings [tmp suffix']
+                                   :args (into prefix' unpacked)}))))))
+
+               (and (= expected-kind :struct) (= (:kind suffix-type) :tuple))
+               (let [n (count (:elements suffix-type))]
+                 (if (zero? n)
+                   (ok {:let-bindings [] :args prefix'})
+                   (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)]
+                     (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
+                            (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
                               (ok {:let-bindings [tmp suffix']
                                    :args (into prefix' unpacked)}))))))
 
@@ -483,7 +523,7 @@
     (let-s [k (ct/eval-const key-expr state)
             target' (compile-expr target-expr state)]
            (cond
-             (string? k) (ok (list (symbol (str "." k)) target'))
+             (string? k) (ok (list (field-access-sym k) target'))
              (integer? k) (ok (list (symbol (str ".f" k)) target'))
              :else {:err ["get key must be a string field name or integer index, got:" k]}))))
 

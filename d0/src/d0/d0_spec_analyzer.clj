@@ -164,25 +164,28 @@
            (ok (-> mstore (get lang) :predstore)))))
 
 (defn analyze-c0
-  "Analyze c0 `code`
-  returning a status containing the resulting predicate store"
-  [code]
-  (let [lang "c0"
-        lang-map (update @lang-map lang assoc :resolve (constantly (ok lang)))]
-    (let [stmts (decorate-tree [[:import
-                                 [:dep (symbol "/" lang)]]
-                                [:expr_stmt [:func_call 'c0/test]]])]
-      (let-s [mstore (load-with-deps [{:lang lang
-                                       :path lang
-                                       :text code}
-                                      {:lang lang
-                                       :path "/"
-                                       :statements stmts}]
-                                     lang-map)
-              mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
-             (ok [(-> mstore (get lang) :predstore)
-                  ;; The expression part of the second statement.
-                  (-> stmts second second)])))))
+  "Analyze c0 `code` returning a status containing `[predstore root-expr]`
+  where `root-expr` is a call to `root-name` (defaulting to \"test\")."
+  ([code]
+   (analyze-c0 code "test"))
+  ([code root-name]
+   (let [lang "c0"
+         lang-map (update @lang-map lang assoc :resolve (constantly (ok lang)))
+         fn-sym (symbol lang (if (symbol? root-name) (name root-name) (str root-name)))]
+     (let [stmts (decorate-tree [[:import
+                                  [:dep (symbol "/" lang)]]
+                                 [:expr_stmt [:func_call fn-sym]]])]
+       (let-s [mstore (load-with-deps [{:lang lang
+                                        :path lang
+                                        :text code}
+                                       {:lang lang
+                                        :path "/"
+                                        :statements stmts}]
+                                      lang-map)
+               mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
+              (ok [(-> mstore (get lang) :predstore)
+                   ;; The expression part of the second statement.
+                   (-> stmts second second)]))))))
 
 (defn parse-clojure
   "Parse `code` as a list of Clojure s-expressions, returning a status."

@@ -1,0 +1,292 @@
+;; Dynamic semantics for the MVP subset of C0, written in D0.
+;;
+;; Supported C0 features:
+;; - Primitive numeric types (int8..int64, uint8..uint64, float32, float64, void)
+;;   and type aliases (including chained aliases)
+;; - Integer and floating-point literals, unary minus, binary +, -, *, /, %
+;; - Local variables (vardef, implicit_vardef) and lexical scoping
+;; - Structs (struct_type, field_def, positional initializer lists,
+;;   typed initializer lists, nested structs, and `.` field access)
+;; - Tagged unions (union_def, option_initializer, and case_expr with options/default)
+;; - Functions (func_def, arg_defs, return_stmt, expr_stmt, type_alias_def,
+;;   func_call of arbitrary arity, and recursive functions via automatic cycle extraction)
+
+(ns c0)
+
+;; ## Trait Declarations
+
+;; Maps C0 type AST nodes to D0 runtime types.
+(deftrait c0-type []
+  (decltype RunType))
+
+;; Resolves C0 type aliases via c0.y0's (type-alias alias t) predicate.
+(deftrait type-alias [t]
+  (decltype AliasedRunType))
+
+;; Extracts field name and runtime type for each struct member (field_def or union_def).
+(deftrait struct-member []
+  (declconst member-name)
+  (decltype MemberType))
+
+;; Recursively folds a vector of struct member definitions into a D0 struct type.
+(deftrait field-defs []
+  (decltype FieldsStruct))
+
+;; Evaluates a vector of initializer expressions into a flat tuple for struct `new`.
+(deftrait expr-tuple []
+  (decltype InitTuple)
+  (declmethod eval-tuple [] Int64))
+
+;; Evaluates function call argument lists into nested 2-tuples (cons-list)
+;; so arbitrary-arity functions (including recursive ones) take a single tuple argument.
+(deftrait args-cons []
+  (declmethod eval-args-cons [] Int64))
+
+;; Unpacks nested 2-tuple arguments and binds each parameter via `with`.
+(deftrait param-list []
+  (declmethod bind-from-cons [Int64 Int64] Int64))
+
+(deftrait arg-def []
+  (declmethod bind-one-param [Int64 Int64] Int64))
+
+;; Core expression evaluation trait.
+(deftrait c0-expr []
+  (declmethod eval [] Int64))
+
+;; Typed expression evaluation (used for untyped initializer lists that rely on
+;; c0.y0's `expr-of-type` target type).
+(deftrait expr-of-type [t]
+  (declmethod eval-init-list [] (RunType t)))
+
+;; Function invocation via c0.y0's `function` predicate and `match-def` on `:func_def`.
+(deftrait function [params ret]
+  (declmethod invoke-fn [Int64] (RunType ret)))
+
+;; Statements and statement sequences (continuation-passing style).
+(deftrait c0-stmt []
+  (declmethod exec-stmt [Int64] Int64))
+
+(deftrait c0-stmts []
+  (declmethod exec-stmts [] Int64))
+
+;; Case expression branches for tagged unions.
+(deftrait c0-case []
+  (declmethod eval-case [String Int64] Int64))
+
+(deftrait c0-cases []
+  (declmethod eval-cases [String] Int64))
+
+;; ## C0 Types
+
+(impl [] (c0-type) [:int8_type]    (deftype RunType Int8))
+(impl [] (c0-type) [:int16_type]   (deftype RunType Int16))
+(impl [] (c0-type) [:int32_type]   (deftype RunType Int32))
+(impl [] (c0-type) [:int64_type]   (deftype RunType Int64))
+(impl [] (c0-type) [:uint8_type]   (deftype RunType UInt8))
+(impl [] (c0-type) [:uint16_type]  (deftype RunType UInt16))
+(impl [] (c0-type) [:uint32_type]  (deftype RunType UInt32))
+(impl [] (c0-type) [:uint64_type]  (deftype RunType UInt64))
+(impl [] (c0-type) [:float32_type] (deftype RunType Float32))
+(impl [] (c0-type) [:float64_type] (deftype RunType Float64))
+(impl [] (c0-type) [:void_type]    (deftype RunType Int64))
+
+(impl [a t] (type-alias t) a
+  (deftype AliasedRunType (RunType t)))
+
+(impl [a] (c0-type) [:type_alias a]
+  (deftype RunType (AliasedRunType a)))
+
+(impl [t v] (struct-member) [:field_def t v]
+  (defconst member-name (literal-name v))
+  (deftype MemberType (RunType t)))
+
+(impl [uname opts] (struct-member) [:union_def uname & opts]
+  (defconst member-name (literal-name uname))
+  (deftype MemberType (struct "tag" String "val" Int64)))
+
+(impl [fd fds] (field-defs) [fd & fds]
+  (deftype FieldsStruct
+    (struct (member-name fd) (MemberType fd) & (FieldsStruct fds))))
+
+(impl [] (field-defs) []
+  (deftype FieldsStruct (struct)))
+
+(impl [fds] (c0-type) [:struct_type & fds]
+  (deftype RunType (FieldsStruct fds)))
+
+;; ## Initializer Tuples & Struct Construction
+
+(impl [] (expr-tuple) []
+  (deftype InitTuple (tuple))
+  (defmethod eval-tuple []
+    (new (tuple))))
+
+(impl [e es] (expr-tuple) [e & es]
+  (deftype InitTuple (tuple Int64 & (InitTuple es)))
+  (defmethod eval-tuple []
+    (new (tuple Int64 & (InitTuple es)) (eval e) & (eval-tuple es))))
+
+(impl [t xs] (expr-of-type t) [:initializer_list & xs]
+  (defmethod eval-init-list []
+    (new (RunType t) & (eval-tuple xs))))
+
+;; ## Function Argument Passing (Cons-Tuple)
+
+(impl [] (args-cons) []
+  (defmethod eval-args-cons []
+    (new (tuple))))
+
+(impl [a as] (args-cons) [a & as]
+  (defmethod eval-args-cons []
+    (new (tuple Int64 Int64) (eval a) (eval-args-cons as))))
+
+(impl [ps] (param-list) [:arg_defs & ps]
+  (defmethod bind-from-cons [tup body]
+    (bind-from-cons ps tup body)))
+
+(impl [p ps] (param-list) [p & ps]
+  (defmethod bind-from-cons [tup body]
+    (bind-one-param p (get tup 0)
+      (bind-from-cons ps (get tup 1) body))))
+
+(impl [] (param-list) []
+  (defmethod bind-from-cons [tup body]
+    body))
+
+(impl [t v] (arg-def) [:arg_def t v]
+  (defmethod bind-one-param [val body]
+    (let [arg val]
+      (with (impl [] (c0-expr) v
+              (defmethod eval [] arg))
+        body))))
+
+(impl [f params ret] (function params ret) f
+  (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
+    (defmethod invoke-fn [args-tup]
+      (let [evaluated-args args-tup]
+        (bind-from-cons pdefs evaluated-args (exec-stmts stmts)))))
+  :no-default-defs)
+
+;; ## Expressions
+
+(impl [x] (c0-expr) [:expr x]
+  (defmethod eval [] (eval x)))
+
+(impl [n] (c0-expr) [:int n]
+  (defmethod eval [] (literal n)))
+
+(impl [n] (c0-expr) [:float n]
+  (defmethod eval [] (literal n)))
+
+(impl [a b] (c0-expr) [:add a b]
+  (defmethod eval [] (+ (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:sub a b]
+  (defmethod eval [] (- (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:mult a b]
+  (defmethod eval [] (* (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:div a b]
+  (defmethod eval [] (/ (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:mod a b]
+  (defmethod eval [] (rem (eval a) (eval b))))
+
+(impl [a] (c0-expr) [:minus a]
+  (defmethod eval [] (- (eval a))))
+
+;; Struct field access (`s.x`)
+(impl [x m] (c0-expr) [:qualified_expr x m]
+  (defmethod eval []
+    (get (eval x) (literal-name m))))
+
+;; Tagged union option initializer (`opt = expr`)
+(impl [opt val] (c0-expr) [:option_initializer opt val]
+  (defmethod eval []
+    (new (struct "tag" String "val" Int64) (literal-name opt) (eval val))))
+
+;; Untyped initializer list `{ ... }` falls through to expr-of-type so the whole
+;; `[:initializer_list ...]` node retains its `expr-of-type` target type decoration.
+(impl [init] (c0-expr) init
+  (defmethod eval []
+    (eval-init-list init)))
+
+;; Typed initializer list `T{ ... }`
+(impl [t xs] (c0-expr) [:typed_initializer_list t & xs]
+  (defmethod eval []
+    (new (RunType t) & (eval-tuple xs))))
+
+;; Case expression on a tagged union field
+(impl [v x cases] (c0-expr) [:case_expr v x & cases]
+  (defmethod eval []
+    (let [scrut (eval x)]
+      (with (impl [] (c0-expr) v
+              (defmethod eval [] (get scrut "val")))
+        (eval-cases cases (get scrut "tag"))))))
+
+(impl [c cs] (c0-cases) [c & cs]
+  (defmethod eval-cases [tag]
+    (eval-case c tag (eval-cases cs tag))))
+
+(impl [] (c0-cases) []
+  (defmethod eval-cases [tag] 0))
+
+(impl [opt body] (c0-case) [:case_option opt body]
+  (defmethod eval-case [tag else-val]
+    (if (= tag (literal-name opt))
+      (eval body)
+      else-val)))
+
+(impl [body] (c0-case) [:default_case body]
+  (defmethod eval-case [tag else-val]
+    (eval body)))
+
+;; Function call
+(impl [f args] (c0-expr) [:func_call f & args]
+  (defmethod eval []
+    (invoke-fn f (eval-args-cons args))))
+
+;; ## Statements
+
+(impl [s ss] (c0-stmts) [s & ss]
+  (defmethod exec-stmts []
+    (exec-stmt s (exec-stmts ss))))
+
+(impl [] (c0-stmts) []
+  (defmethod exec-stmts [] 0))
+
+(impl [x] (c0-stmt) [:return_stmt x]
+  (defmethod exec-stmt [cont]
+    (eval x)))
+
+(impl [t v x] (c0-stmt) [:vardef t v x]
+  (defmethod exec-stmt [cont]
+    (let [val (eval x)]
+      (with (impl [] (c0-expr) v
+              (defmethod eval [] val))
+        cont))))
+
+(impl [v x] (c0-stmt) [:implicit_vardef v x]
+  (defmethod exec-stmt [cont]
+    (let [val (eval x)]
+      (with (impl [] (c0-expr) v
+              (defmethod eval [] val))
+        cont))))
+
+(impl [x] (c0-stmt) [:expr_stmt x]
+  (defmethod exec-stmt [cont]
+    (let [ignored (eval x)]
+      cont)))
+
+(impl [alias t] (c0-stmt) [:type_alias_def alias t]
+  (defmethod exec-stmt [cont]
+    cont))
+
+;; ## Root Entry Points
+
+(root-expr test [node]
+  (eval node))
+
+(root-expr main [node]
+  (eval node))
