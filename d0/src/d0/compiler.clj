@@ -60,42 +60,87 @@
       (let-s [e' (compile-expr (first exprs) state)]
              (recur (rest exprs) (conj acc e'))))))
 
+(defn resolve-impl-member
+  "Resolve `member-sym` of `member-kind` (`:methods`, `:types`, or `:consts`)
+  within `parsed-defs`, testing `match-def` clauses in order against `def-node`
+  before falling back to defaults. Returns a status with `{:member ... :def-bindings ...}`."
+  [parsed-defs member-kind member-sym def-node trait-sym ast-node]
+  (let [matched-from-def
+        (when (and (some? def-node) (seq (:match-defs parsed-defs)))
+          (some (fn [md]
+                  (when-let [m (pattern/match-pattern (:pattern md) (:free-vars md) def-node)]
+                    (when-let [entry (get-in md [:defs member-kind member-sym])]
+                      {:member entry :def-bindings (:bindings m)})))
+                (:match-defs parsed-defs)))]
+    (if matched-from-def
+      (ok matched-from-def)
+      (if-let [default-entry (get-in parsed-defs [:defaults member-kind member-sym])]
+        (ok {:member default-entry :def-bindings {}})
+        (if (:no-default-defs? parsed-defs)
+          {:err ["No match-def clause matched definition" def-node
+                 "for" member-sym "in trait" trait-sym "on" ast-node]}
+          {:err ["Member" member-sym "not defined in implementation of"
+                 trait-sym "for" ast-node]})))))
+
+(defn dispatch-impl
+  "Find the winning `impl` (checking `:local-impls` innermost-first, then global
+  impls by pattern specificity) and DAST match for `trait-sym` on `ast-node`.
+  Returns a status with `{:impl :pat-bindings :dast-match}`."
+  [trait-sym ast-node state]
+  (let [registry (:registry state)
+        trait-info (get-in registry [:traits trait-sym])
+        trait-arity (count (:params trait-info))
+        local-match (some (fn [entry]
+                            (when (= (:trait entry) trait-sym)
+                              (pattern/match-impl entry ast-node)))
+                          (:local-impls state))
+        dast-match (dast/query-dast-match ast-node trait-sym trait-arity (:src-ps state))]
+    (if local-match
+      (let [dm (or dast-match {:args (vec (repeat trait-arity nil)) :def nil})]
+        (ok {:impl (:impl local-match)
+             :pat-bindings (:bindings local-match)
+             :dast-match dm}))
+      (if-not dast-match
+        {:err ["Tree node" ast-node "does not match trait" trait-sym]}
+        (if-let [global-match (pattern/select-best-impl (get-in registry [:impls trait-sym]) ast-node)]
+          (ok {:impl (:impl global-match)
+               :pat-bindings (:bindings global-match)
+               :dast-match dast-match})
+          {:err ["No implementation of trait" trait-sym "matches" ast-node]})))))
+
 (defn- compile-method-call [method-sym node-sym arg-exprs state]
   (let [registry (:registry state)
         decl (get-in registry [:method->decl method-sym])
-        trait-sym (:trait decl)
-        trait-info (get-in registry [:traits trait-sym])
-        trait-arity (count (:params trait-info))]
+        trait-sym (:trait decl)]
     (if-not (contains? (:nodes state) node-sym)
       {:err ["Unknown tree node" node-sym "in call to method" method-sym]}
-      (let [ast-node (get (:nodes state) node-sym)
-            dast-match (dast/query-dast-match ast-node trait-sym trait-arity (:src-ps state))]
-        (if-not dast-match
-          {:err ["Tree node" ast-node "does not match trait" trait-sym "in call to method" method-sym]}
-          (let [candidates (get-in registry [:impls trait-sym])
-                best (pattern/select-best-impl candidates ast-node)]
-            (if-not best
-              {:err ["No implementation of trait" trait-sym "matches" ast-node]}
-              (let [{:keys [impl bindings]} best
-                    parsed-defs (:parsed-defs impl)
-                    method-def (get-in parsed-defs [:defaults :methods method-sym])]
-                (if-not method-def
-                  {:err ["Method" method-sym "not defined in implementation of" trait-sym "for" ast-node]}
-                  (let [callee-nodes (merge (zipmap (:tr-args impl) (:args dast-match))
-                                            bindings)
-                        callee-bindings (into {}
-                                              (map (fn [param arg-expr]
-                                                     [param (fn [use-state]
-                                                              (compile-expr arg-expr
-                                                                            (assoc state
-                                                                                   :used-names (:used-names use-state)
-                                                                                   :local-impls (:local-impls use-state))))])
-                                                   (:params method-def)
-                                                   arg-exprs))
-                        callee-state (assoc state
-                                            :nodes callee-nodes
-                                            :bindings callee-bindings)]
-                    (compile-expr (:expr method-def) callee-state)))))))))))
+      (let [ast-node (get (:nodes state) node-sym)]
+        (let-s [{:keys [impl pat-bindings dast-match]} (dispatch-impl trait-sym ast-node state)
+                {:keys [member def-bindings]} (resolve-impl-member
+                                               (:parsed-defs impl)
+                                               :methods
+                                               method-sym
+                                               (:def dast-match)
+                                               trait-sym
+                                               ast-node)]
+               (let [callee-nodes (merge (:captured-nodes impl)
+                                         (zipmap (:tr-args impl) (:args dast-match))
+                                         pat-bindings
+                                         def-bindings)
+                     param-thunks (into {}
+                                        (map (fn [param arg-expr]
+                                               [param (fn [use-state]
+                                                        (compile-expr arg-expr
+                                                                      (assoc state
+                                                                             :used-names (:used-names use-state)
+                                                                             :local-impls (:local-impls use-state))))])
+                                             (:params member)
+                                             arg-exprs))
+                     callee-bindings (merge (:captured-bindings impl) param-thunks)
+                     callee-state (assoc state
+                                         :nodes callee-nodes
+                                         :bindings callee-bindings)]
+                 (compile-expr (:expr member) callee-state)))))))
 
 (defmulti compile-form #(-> % first str) :default :default)
 
@@ -112,6 +157,26 @@
             then' (compile-expr then state)
             else' (compile-expr else state)]
            (ok `(if ~cond' ~then' ~else')))))
+
+(defmethod compile-form "d0.core/with" [[_with impl-form expr]]
+  (fn [state]
+    (let [[_impl vars tr-form pat & defs] impl-form
+          [tr-name & tr-args] tr-form
+          free-vars (set vars)
+          base-entry {:trait tr-name
+                      :vars vars
+                      :free-vars free-vars
+                      :tr-args (vec tr-args)
+                      :defs defs
+                      :parsed-defs (dast/parse-impl-defs defs)
+                      :captured-nodes (:nodes state)
+                      :captured-bindings (:bindings state)}
+          entry (if (and (symbol? pat)
+                         (not (contains? free-vars pat))
+                         (contains? (:nodes state) pat))
+                  (assoc base-entry :concrete-node (get (:nodes state) pat))
+                  (assoc base-entry :pattern pat))]
+      (compile-expr expr (update state :local-impls #(cons entry %))))))
 
 (defmethod compile-form "d0.core/literal" [[_ node-sym]]
   (fn [state]

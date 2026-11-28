@@ -180,3 +180,100 @@
         (eval-compiled-expr arith-d0 "int64 test() { return 2 + 3 * 4; }") => {:ok 14}
         (eval-compiled-expr arith-d0 "int64 test() { return (20 - 5) % 4 + -3; }") => {:ok 0}
         (eval-compiled-expr arith-d0 "float64 test() { return (1.5 + 2.5) * 3.0 / 2.0; }") => {:ok 6.0}))
+
+;; ## Milestone 3: Scoped `with` Expressions & `match-def`
+
+(def ^:private c0-scoping-d0
+  "(ns c0-scoping)
+   (deftrait c0-expr [] (declmethod eval [] Int64))
+   (deftrait c0-stmt [] (declmethod exec-stmt [Int64] Int64))
+   (deftrait c0-stmts [] (declmethod exec-stmts [] Int64))
+   (deftrait arg-stream []
+     (declmethod next-arg [] Int64)
+     (declmethod with-rest [Int64] Int64))
+   (deftrait args-vec []
+     (declmethod head-eval [] Int64)
+     (declmethod push-tail [Int64] Int64))
+   (deftrait param-list [] (declmethod bind-and-run [Int64] Int64))
+   (deftrait arg-def [] (declmethod with-param [Int64 Int64] Int64))
+   (deftrait function [params ret] (declmethod invoke-fn [] Int64))
+
+   (impl [x] (c0-expr) [:expr x] (defmethod eval [] (eval x)))
+   (impl [n] (c0-expr) [:int n] (defmethod eval [] (literal n)))
+   (impl [a b] (c0-expr) [:add a b] (defmethod eval [] (+ (eval a) (eval b))))
+   (impl [a b] (c0-expr) [:sub a b] (defmethod eval [] (- (eval a) (eval b))))
+   (impl [a b] (c0-expr) [:mult a b] (defmethod eval [] (* (eval a) (eval b))))
+   (impl [a] (c0-expr) [:minus a] (defmethod eval [] (- (eval a))))
+   (impl [f args] (c0-expr) [:func_call f & args]
+     (defmethod eval []
+       (with (impl [any] (arg-stream) any
+               (defmethod next-arg [] (head-eval args))
+               (defmethod with-rest [b] (push-tail args b)))
+         (invoke-fn f))))
+   (impl [a as] (args-vec) [a & as]
+     (defmethod head-eval [] (eval a))
+     (defmethod push-tail [body]
+       (with (impl [any] (arg-stream) any
+               (defmethod next-arg [] (head-eval as))
+               (defmethod with-rest [b] (push-tail as b)))
+         body)))
+   (impl [] (args-vec) []
+     (defmethod head-eval [] 0)
+     (defmethod push-tail [body] body))
+   (impl [ps] (param-list) [:arg_defs & ps]
+     (defmethod bind-and-run [body] (bind-and-run ps body)))
+   (impl [p ps] (param-list) [p & ps]
+     (defmethod bind-and-run [body]
+       (let [arg (next-arg p)]
+         (with-rest p
+           (bind-and-run ps
+             (with-param p arg body))))))
+   (impl [] (param-list) [] (defmethod bind-and-run [body] body))
+   (impl [t v] (arg-def) [:arg_def t v]
+     (defmethod with-param [val body]
+       (with (impl [] (c0-expr) v (defmethod eval [] val)) body)))
+   (impl [f params ret] (function params ret) f
+     (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
+       (defmethod invoke-fn [] (bind-and-run pdefs (exec-stmts stmts))))
+     :no-default-defs)
+   (impl [s ss] (c0-stmts) [s & ss]
+     (defmethod exec-stmts [] (exec-stmt s (exec-stmts ss))))
+   (impl [] (c0-stmts) [] (defmethod exec-stmts [] 0))
+   (impl [x] (c0-stmt) [:return_stmt x] (defmethod exec-stmt [cont] (eval x)))
+   (impl [t v x] (c0-stmt) [:vardef t v x]
+     (defmethod exec-stmt [cont]
+       (let [val (eval x)]
+         (with (impl [] (c0-expr) v (defmethod eval [] val)) cont))))
+   (impl [v x] (c0-stmt) [:implicit_vardef v x]
+     (defmethod exec-stmt [cont]
+       (let [val (eval x)]
+         (with (impl [] (c0-expr) v (defmethod eval [] val)) cont))))
+   (root-expr test [node] (eval node))")
+
+(fact "with and match-def compile and execute C0 local vars and multi-function programs"
+      (compile-and-run c0-scoping-d0
+                       "int64 test() {
+                          int64 a = 10;
+                          var b = a + 5;
+                          return a * b;
+                        }") => {:ok 150}
+
+      (compile-and-run c0-scoping-d0
+                       "int64 square(int64 x) { return x * x; }
+                        int64 sum_sq(int64 a, int64 b) {
+                          var sa = square(a);
+                          var sb = square(b);
+                          return sa + sb;
+                        }
+                        int64 test() {
+                          int64 x = 3;
+                          int64 y = 4;
+                          return sum_sq(x, y);
+                        }") => {:ok 25}
+
+      (compile-and-run c0-scoping-d0
+                       "int64 f(int64 x, int64 y) { return x * 10 + y; }
+                        int64 test() {
+                          int64 x = 7;
+                          return f(2, f(3, x));
+                        }") => {:ok 57})
