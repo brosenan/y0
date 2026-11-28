@@ -83,3 +83,86 @@ int64 test() { return 0; }
 (clojure.core/defn test []
   (if 1 2 3))
 ```
+
+Boolean literals `true` and `false` are compiled directly as Clojure booleans.
+
+```wisp
+(ns example)
+
+(root-expr test [node]
+  (if true 1 2))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/defn test []
+  (if true 1 2))
+```
+
+## Root Expression Parameters
+
+Parameters declared after `node` in `root-expr` become parameters of the
+generated Clojure function.
+
+```wisp
+(ns example)
+
+(root-expr test [node a b]
+  (+ a b))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/defn test [a b]
+  (clojure.core/+ a b))
+```
+
+## Operators
+
+Arithmetic, comparison, and logical operators translate directly to their
+`clojure.core` counterparts.
+
+```wisp
+(ns example)
+
+(root-expr test [node x y]
+  (min (max (+ x y) (- x y))
+       (* (/ x y) (rem x y))))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/defn test [x y]
+  (clojure.core/min
+    (clojure.core/max (clojure.core/+ x y) (clojure.core/- x y))
+    (clojure.core/* (clojure.core// x y) (clojure.core/rem x y))))
+```
+
+```wisp
+(ns example)
+
+(root-expr test [node x y]
+  (and (or (= x y) (not= x y))
+       (not (and (> x y) (< x y) (>= x y) (<= x y)))))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/defn test [x y]
+  (clojure.core/and
+    (clojure.core/or (clojure.core/= x y) (clojure.core/not= x y))
+    (clojure.core/not
+      (clojure.core/and
+        (clojure.core/> x y)
+        (clojure.core/< x y)
+        (clojure.core/>= x y)
+        (clojure.core/<= x y)))))
+```

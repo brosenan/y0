@@ -95,3 +95,28 @@
                        "int64 test() { return 0; }") => {:ok 20}
       (compile-and-run "(ns example) (root-expr \"test\" [node] (let [a 7 b a] b))"
                        "int64 test() { return 0; }") => {:ok 7})
+
+;; ## Milestone 1: Operators & Parameterized root-expr
+
+(fact "parameterized root-expr and arithmetic operators evaluate correctly at runtime"
+      (compile-and-run "(ns example) (root-expr test [node a b] (+ (* a 10) (- b 3)))"
+                       "int64 test() { return 0; }"
+                       [4 8]) => {:ok 45}
+      (compile-and-run "(ns example) (root-expr test [node a b] (rem a b))"
+                       "int64 test() { return 0; }"
+                       [17 5]) => {:ok 2}
+      (compile-and-run "(ns example) (root-expr test [node a b] (min (max a 5) b))"
+                       "int64 test() { return 0; }"
+                       [2 10]) => {:ok 5}
+      (compile-and-run "(ns example) (root-expr test [node a b] (/ a b))"
+                       "int64 test() { return 0; }"
+                       [10.0 4.0]) => {:ok 2.5})
+
+(fact "comparison and logical operators evaluate correctly at runtime"
+      (compile-and-run "(ns example)
+                        (root-expr test [node a b]
+                          (if (and (< a b) (<= a b) (not= a b) (not (= a b)))
+                            (if (or (> a b) (>= b a)) 1 0)
+                            -1))"
+                       "int64 test() { return 0; }"
+                       [3 7]) => {:ok 1})

@@ -57,6 +57,14 @@
                               (update :bindings assoc var var'))
                           (conj clj-bindings var' vexpr'))))))
 
+(defn- compile-exprs [exprs state]
+  (loop [exprs exprs
+         acc []]
+    (if (empty? exprs)
+      (ok acc)
+      (let-s [e' (compile-expr (first exprs) state)]
+             (recur (rest exprs) (conj acc e'))))))
+
 (defmulti compile-form #(-> % first str) :default :default)
 
 (defmethod compile-form :default [f]
@@ -73,6 +81,30 @@
             else' (compile-expr else state)]
            (ok `(if ~cond' ~then' ~else')))))
 
+(def ^:private operator-map
+  {"d0.core/+"    'clojure.core/+
+   "d0.core/-"    'clojure.core/-
+   "d0.core/*"    'clojure.core/*
+   "d0.core//"    'clojure.core//
+   "d0.core/rem"  'clojure.core/rem
+   "d0.core/min"  'clojure.core/min
+   "d0.core/max"  'clojure.core/max
+   "d0.core/="    'clojure.core/=
+   "d0.core/not=" 'clojure.core/not=
+   "d0.core/>"    'clojure.core/>
+   "d0.core/<"    'clojure.core/<
+   "d0.core/>="   'clojure.core/>=
+   "d0.core/<="   'clojure.core/<=
+   "d0.core/and"  'clojure.core/and
+   "d0.core/or"   'clojure.core/or
+   "d0.core/not"  'clojure.core/not})
+
+(doseq [[d0-op clj-op] operator-map]
+  (defmethod compile-form d0-op [[_ & args]]
+    (fn [state]
+      (let-s [args' (compile-exprs args state)]
+             (ok (apply list clj-op args'))))))
+
 (defn- compile-expr [expr state]
   (let [bindings (:bindings state)]
     (cond
@@ -80,18 +112,33 @@
       (contains? bindings expr) (ok (get bindings expr))
       :else (ok expr))))
 
+(defn- bind-params
+  "Allocate deterministic Clojure parameter symbols for `params`, returning
+  `[clj-params bindings used-names]`."
+  [params used-names]
+  (loop [params params
+         clj-params []
+         bindings {}
+         used used-names]
+    (if (empty? params)
+      [clj-params bindings used]
+      (let [[p & ps] params
+            [p' used'] (alloc-local-name used p)]
+        (recur ps (conj clj-params p') (assoc bindings p p') used')))))
+
 (defn compile
   ([tree src-ps d0-ps]
    (compile tree src-ps d0-ps "test"))
   ([tree src-ps d0-ps root-name]
    (let-s [{:keys [name node params expr]} (find-root-expr d0-ps root-name)]
           (let [fn-sym (symbol (if (symbol? name) (clojure.core/name name) (str name)))
+                [clj-params bindings used-names] (bind-params params #{})
                 state {:tree tree
                        :src-ps src-ps
                        :d0-ps d0-ps
                        :nodes {node tree}
-                       :bindings {}
-                       :used-names #{}}]
+                       :bindings bindings
+                       :used-names used-names}]
             (let-s [body (compile-expr expr state)]
-                   (ok [`(defn ~fn-sym []
+                   (ok [`(defn ~fn-sym ~clj-params
                            ~body)]))))))
