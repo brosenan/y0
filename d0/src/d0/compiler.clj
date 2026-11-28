@@ -1,18 +1,13 @@
 (ns d0.compiler
   (:require [d0.core]
+            [d0.dast :as dast]
+            [d0.pattern :as pattern]
             [y0.status :refer [let-s ok]]
             [y0.unify :refer [reify-term]]))
 
 (declare compile-expr)
 
-(defn pred-facts
-  "Return a sequence of reified ground fact heads stored in `ps` for predicate
-  `pred-name` (a string, e.g. \"d0.pred/trait\") with `arity`."
-  [ps pred-name arity]
-  (let [pd (get ps {:name pred-name :arity arity})]
-    (for [[k v] pd
-          :when (and (not= k {}) (fn? v))]
-      (reify-term (:head (meta v))))))
+(def pred-facts dast/pred-facts)
 
 (defn- root-name-matches? [candidate target]
   (let [target-str (if (symbol? target) (name target) (str target))]
@@ -65,6 +60,43 @@
       (let-s [e' (compile-expr (first exprs) state)]
              (recur (rest exprs) (conj acc e'))))))
 
+(defn- compile-method-call [method-sym node-sym arg-exprs state]
+  (let [registry (:registry state)
+        decl (get-in registry [:method->decl method-sym])
+        trait-sym (:trait decl)
+        trait-info (get-in registry [:traits trait-sym])
+        trait-arity (count (:params trait-info))]
+    (if-not (contains? (:nodes state) node-sym)
+      {:err ["Unknown tree node" node-sym "in call to method" method-sym]}
+      (let [ast-node (get (:nodes state) node-sym)
+            dast-match (dast/query-dast-match ast-node trait-sym trait-arity (:src-ps state))]
+        (if-not dast-match
+          {:err ["Tree node" ast-node "does not match trait" trait-sym "in call to method" method-sym]}
+          (let [candidates (get-in registry [:impls trait-sym])
+                best (pattern/select-best-impl candidates ast-node)]
+            (if-not best
+              {:err ["No implementation of trait" trait-sym "matches" ast-node]}
+              (let [{:keys [impl bindings]} best
+                    parsed-defs (:parsed-defs impl)
+                    method-def (get-in parsed-defs [:defaults :methods method-sym])]
+                (if-not method-def
+                  {:err ["Method" method-sym "not defined in implementation of" trait-sym "for" ast-node]}
+                  (let [callee-nodes (merge (zipmap (:tr-args impl) (:args dast-match))
+                                            bindings)
+                        callee-bindings (into {}
+                                              (map (fn [param arg-expr]
+                                                     [param (fn [use-state]
+                                                              (compile-expr arg-expr
+                                                                            (assoc state
+                                                                                   :used-names (:used-names use-state)
+                                                                                   :local-impls (:local-impls use-state))))])
+                                                   (:params method-def)
+                                                   arg-exprs))
+                        callee-state (assoc state
+                                            :nodes callee-nodes
+                                            :bindings callee-bindings)]
+                    (compile-expr (:expr method-def) callee-state)))))))))))
+
 (defmulti compile-form #(-> % first str) :default :default)
 
 (defmethod compile-form :default [f]
@@ -80,6 +112,29 @@
             then' (compile-expr then state)
             else' (compile-expr else state)]
            (ok `(if ~cond' ~then' ~else')))))
+
+(defmethod compile-form "d0.core/literal" [[_ node-sym]]
+  (fn [state]
+    (if (contains? (:nodes state) node-sym)
+      (let [v (reify-term (get (:nodes state) node-sym))]
+        (cond
+          (integer? v) (ok (long v))
+          (number? v) (ok v)
+          (boolean? v) (ok v)
+          (string? v) (ok v)
+          (symbol? v) (ok (str v))
+          (keyword? v) (ok (str v))
+          :else {:err ["Cannot convert tree node to literal:" v]}))
+      {:err ["Unknown tree node in literal:" node-sym]})))
+
+(defmethod compile-form "d0.core/literal-name" [[_ node-sym]]
+  (fn [state]
+    (if (contains? (:nodes state) node-sym)
+      (let [v (reify-term (get (:nodes state) node-sym))]
+        (if (or (symbol? v) (keyword? v))
+          (ok (name v))
+          {:err ["literal-name expects a symbol or keyword, got:" v]}))
+      {:err ["Unknown tree node in literal-name:" node-sym]})))
 
 (def ^:private operator-map
   {"d0.core/+"    'clojure.core/+
@@ -108,8 +163,18 @@
 (defn- compile-expr [expr state]
   (let [bindings (:bindings state)]
     (cond
-      (seq? expr) ((compile-form expr) state)
-      (contains? bindings expr) (ok (get bindings expr))
+      (seq? expr)
+      (let [head (first expr)]
+        (if (contains? (get-in state [:registry :method->decl]) head)
+          (compile-method-call head (second expr) (drop 2 expr) state)
+          ((compile-form expr) state)))
+
+      (contains? bindings expr)
+      (let [b (get bindings expr)]
+        (if (fn? b)
+          (b state)
+          (ok b)))
+
       :else (ok expr))))
 
 (defn- bind-params
@@ -132,13 +197,16 @@
   ([tree src-ps d0-ps root-name]
    (let-s [{:keys [name node params expr]} (find-root-expr d0-ps root-name)]
           (let [fn-sym (symbol (if (symbol? name) (clojure.core/name name) (str name)))
+                registry (dast/extract-registry d0-ps)
                 [clj-params bindings used-names] (bind-params params #{})
                 state {:tree tree
                        :src-ps src-ps
                        :d0-ps d0-ps
+                       :registry registry
                        :nodes {node tree}
                        :bindings bindings
-                       :used-names used-names}]
+                       :used-names used-names
+                       :local-impls []}]
             (let-s [body (compile-expr expr state)]
                    (ok [`(defn ~fn-sym ~clj-params
                            ~body)]))))))

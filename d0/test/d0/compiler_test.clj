@@ -1,6 +1,7 @@
 (ns d0.compiler-test
   (:require [midje.sweet :refer [fact => contains just]]
             [d0.compiler :as compiler :refer [alloc-local-name pred-facts]]
+            [d0.dast]
             [d0.d0-spec-analyzer :refer [analyze-d0 analyze-c0]]))
 
 (defn compile-and-run
@@ -120,3 +121,62 @@
                             -1))"
                        "int64 test() { return 0; }"
                        [3 7]) => {:ok 1})
+
+;; ## Milestone 2: Traits, AST Pattern Matching, Method Inlining & literal
+
+(defn- eval-compiled-expr
+  "Helper that extracts the return expression AST from a single-return C0 `test()`
+  function, compiles `d0-code` against that expression subtree, and executes it."
+  [d0-code c0-code]
+  (let [{d0-ps :ok d0-err :err} (analyze-d0 d0-code)]
+    (if d0-err
+      {:err d0-err}
+      (let [{c0-ok :ok c0-err :err} (analyze-c0 c0-code)]
+        (if c0-err
+          {:err c0-err}
+          (let [[c0-ps root-call] c0-ok
+                fn-sym (second root-call)
+                func-def (:def (d0.dast/query-dast-match fn-sym 'd0/function 2 c0-ps))
+                ret-stmt (nth func-def 4)
+                ret-expr (second ret-stmt)
+                comp-res (compiler/compile ret-expr c0-ps d0-ps "test")]
+            (if (:err comp-res)
+              comp-res
+              (let [orig-ns *ns*
+                    temp-ns-sym (gensym "d0.expr.")
+                    forms (cons `(ns ~temp-ns-sym) (:ok comp-res))]
+                (try
+                  (binding [*ns* orig-ns]
+                    (doseq [form forms] (eval form))
+                    {:ok ((ns-resolve (the-ns temp-ns-sym) 'test))})
+                  (finally
+                    (remove-ns temp-ns-sym)
+                    (in-ns (ns-name orig-ns))))))))))))
+
+(fact "trait dispatch compiles and executes real C0 arithmetic expressions"
+      (let [arith-d0 "(ns c0-arith)
+                      (deftrait expr-of-type [t]
+                        (declmethod eval [] Int64))
+                      (impl [t x] (expr-of-type t) [:expr x]
+                        (defmethod eval [] (eval x)))
+                      (impl [t n] (expr-of-type t) [:int n]
+                        (defmethod eval [] (literal n)))
+                      (impl [t n] (expr-of-type t) [:float n]
+                        (defmethod eval [] (literal n)))
+                      (impl [t a b] (expr-of-type t) [:add a b]
+                        (defmethod eval [] (+ (eval a) (eval b))))
+                      (impl [t a b] (expr-of-type t) [:sub a b]
+                        (defmethod eval [] (- (eval a) (eval b))))
+                      (impl [t a b] (expr-of-type t) [:mult a b]
+                        (defmethod eval [] (* (eval a) (eval b))))
+                      (impl [t a b] (expr-of-type t) [:div a b]
+                        (defmethod eval [] (/ (eval a) (eval b))))
+                      (impl [t a b] (expr-of-type t) [:mod a b]
+                        (defmethod eval [] (rem (eval a) (eval b))))
+                      (impl [t a] (expr-of-type t) [:minus a]
+                        (defmethod eval [] (- (eval a))))
+                      (root-expr test [node]
+                        (eval node))"]
+        (eval-compiled-expr arith-d0 "int64 test() { return 2 + 3 * 4; }") => {:ok 14}
+        (eval-compiled-expr arith-d0 "int64 test() { return (20 - 5) % 4 + -3; }") => {:ok 0}
+        (eval-compiled-expr arith-d0 "float64 test() { return (1.5 + 2.5) * 3.0 / 2.0; }") => {:ok 6.0}))
