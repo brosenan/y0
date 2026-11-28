@@ -257,11 +257,16 @@
                                          :root "main"
                                          :ns-name "c0.cli.verify"})]
             (contains? res :ok) => true
-            (let [orig-ns *ns*]
+            (second (:ok res)) => '(set! clojure.core/*warn-on-reflection* true)
+            (let [orig-ns *ns*
+                  err-writer (java.io.StringWriter.)]
               (try
-                (binding [*ns* orig-ns]
+                (binding [*ns* orig-ns
+                          *warn-on-reflection* false
+                          *err* err-writer]
                   (doseq [form (:ok res)]
                     (eval form))
+                  (str err-writer) => ""
                   ((ns-resolve (the-ns 'c0.cli.verify) 'main))) => 42
                 (finally
                   (remove-ns 'c0.cli.verify)

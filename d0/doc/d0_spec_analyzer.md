@@ -531,5 +531,19 @@ highlighting the metadata difference.
               'x)]})
  (-> wrong-hint-res :err first) => "The compiled code does not match the expected code:"
  (-> wrong-hint-res :err second) => string?)
+
+```
+`d0-test` also checks compilation with `*warn-on-reflection*` enabled and
+fails if any reflection warning is emitted.
+```clojure
+(fact
+ (def reflective-expected (:ok (parse-clojure "(clojure.core/defn main [x] (.length x))"))) => truthy
+ (def reflective-res
+   (d0-test :root-expr :c0-ps :d0-ps reflective-expected)) => #'reflective-res
+ (provided
+  (compile :root-expr :c0-ps :d0-ps) =>
+  {:ok ['(clojure.core/defn main [x] (.length x))]})
+ (-> reflective-res :err first) => "Reflection warning during compilation:"
+ (-> reflective-res :err second) => string?)
 ```
 

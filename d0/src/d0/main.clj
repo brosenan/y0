@@ -57,7 +57,7 @@
 (defn compile-files
   "Compile `src-file` (in `src-lang`) using the D0 semantics in `d0-file` for
   entry point `root-name`. Returns a status `{:ok forms}` including the leading
-  `(ns ...)` form."
+  `(ns ...)` and `(set! *warn-on-reflection* true)` forms."
   [{:keys [d0-file src-lang src-file root ns-name]}]
   (if (not= src-lang "c0")
     {:err ["Unsupported source language:" src-lang "(currently supported: c0)"]}
@@ -65,7 +65,9 @@
             [src-ps root-expr] (analyze-c0 (slurp src-file) root)
             compiled (compiler/compile root-expr src-ps d0-ps root)]
            (let [ns-sym (symbol (or ns-name (default-ns-name src-file)))]
-             (ok (cons `(ns ~ns-sym) compiled))))))
+             (ok (concat [`(ns ~ns-sym)
+                          `(set! *warn-on-reflection* true)]
+                         compiled))))))
 
 (defn main
   "Process the given d0 spec `files` in sequence, running every translation

@@ -206,13 +206,19 @@
   [forms]
   (let [orig-ns     *ns*
         temp-ns-sym (gensym "temp.ns.")
-        ns-form     `(ns ~temp-ns-sym)
-        all-forms   (cons ns-form forms)]
+        ns-form     `(ns ~temp-ns-sym (:refer-clojure :exclude [~'test]))
+        all-forms   (cons ns-form forms)
+        err-writer  (java.io.StringWriter.)]
     (try
-      (binding [*ns* orig-ns]
+      (binding [*ns* orig-ns
+                *warn-on-reflection* true
+                *err* err-writer]
         (doseq [form all-forms]
           (eval form))
-        {:ok nil})
+        (let [warnings (str err-writer)]
+          (if (seq warnings)
+            {:err ["Reflection warning during compilation:" warnings]}
+            {:ok nil})))
       (catch Exception e
         {:err [(.getMessage e)]})
       (finally

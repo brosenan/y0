@@ -171,28 +171,31 @@ needed), and `(new (java "Class") ...)` compiles to `(new Class ...)`.
 (ns example)
 
 (root-expr test [node a b]
-  (call "java.lang.Math" "max" a b))
+  (let [p (new (tuple Int64 Int64) a b)]
+    (call "java.lang.Math" "max" (get p 0) (get p 1))))
 ```
 
 ```go
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [a b]
-  (java.lang.Math/max a b))
+(clojure.core/defrecord Tuple2 [^long f0 ^long f1])
+(clojure.core/defn test ^long [a b]
+  (clojure.core/let [^Tuple2 p (new Tuple2 a b)]
+    (java.lang.Math/max (.f0 p) (.f1 p))))
 ```
 
 ```wisp
 (ns example)
 
-(root-expr test [node s]
-  (new (java "java.lang.StringBuilder") s))
+(root-expr test [node]
+  (new (java "java.lang.StringBuilder") "hello"))
 ```
 
 ```go
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test ^java.lang.StringBuilder [s]
-  (new java.lang.StringBuilder s))
+(clojure.core/defn test ^java.lang.StringBuilder []
+  (new java.lang.StringBuilder "hello"))
 ```
