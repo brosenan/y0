@@ -1,8 +1,10 @@
 (ns d0.compiler
-  (:require [d0.compile-time :as ct]
+  (:require [clojure.string :as str]
+            [d0.compile-time :as ct]
             [d0.core]
             [d0.dast :as dast]
-            [y0.status :refer [let-s ok]]))
+            [y0.status :refer [let-s ok]]
+            [y0.unify :refer [reify-term]]))
 
 (declare compile-expr infer-expr-type)
 
@@ -38,19 +40,110 @@
             [c (conj used-names c)]
             (recur (inc i))))))))
 
+(defn- canonical-node-key
+  "Compute a deterministic identity key for an AST node (combining source
+  location metadata with structural value so wrapper nodes sharing the same
+  source span, e.g. `[:expr [:int 10]]` vs `[:int 10]`, remain distinct while
+  reified copies of the exact same node agree)."
+  [node]
+  (let [n (reify-term node)
+        m (when (instance? clojure.lang.IObj n) (meta n))]
+    (if (and (:path m) (:start m))
+      [:loc (:path m) (:start m) (:end m) n]
+      [:val n])))
+
+(defn- make-frame-id
+  "Construct an extensible frame identifier for inlining cycle detection."
+  [method-sym ast-node def-node used-match-def? impl]
+  {:method method-sym
+   :node-key (canonical-node-key (if (and used-match-def? (some? def-node))
+                                   def-node
+                                   ast-node))
+   :with-id (:with-id impl)})
+
+(defn- sanitize-fn-ident [s]
+  (str/replace (str s) #"[^a-zA-Z0-9_\-\?!]" "_"))
+
+(defn- alloc-fn-name!
+  "Allocate a deterministic, collision-free top-level Clojure function symbol
+  for an outlined cyclic method frame."
+  [method-sym ast-node shared]
+  (let [mname (sanitize-fn-ident (name method-sym))
+        base (if (symbol? ast-node)
+               (str mname "_" (sanitize-fn-ident (name ast-node)))
+               mname)]
+    (loop [cand (symbol base)
+           i 1]
+      (let [used (:used-fn-names @shared)]
+        (if-not (contains? used cand)
+          (do
+            (swap! shared update :used-fn-names conj cand)
+            cand)
+          (recur (symbol (str base "_" i)) (inc i)))))))
+
+(defn- free-locals-in
+  "Find all symbols from `candidate-locals` that appear free in compiled Clojure
+  `form`, preserving deterministic order of first appearance."
+  [form candidate-locals]
+  (if (empty? candidate-locals)
+    []
+    (let [found (atom [])
+          seen (atom #{})]
+      (letfn [(walk [x bound]
+                (cond
+                  (symbol? x)
+                  (when (and (contains? candidate-locals x)
+                             (not (contains? bound x))
+                             (not (contains? @seen x)))
+                    (swap! seen conj x)
+                    (swap! found conj x))
+
+                  (and (seq? x) (seq x))
+                  (let [h (first x)]
+                    (cond
+                      (= h 'quote) nil
+
+                      (= h 'clojure.core/let)
+                      (let [[_ bindings body] x]
+                        (loop [bs bindings
+                               b bound]
+                          (if (empty? bs)
+                            (walk body b)
+                            (let [[var vexpr & more] bs]
+                              (walk vexpr b)
+                              (recur more (conj b var))))))
+
+                      :else
+                      (doseq [elem (rest x)]
+                        (walk elem bound))))
+
+                  (vector? x)
+                  (doseq [elem x] (walk elem bound))
+
+                  (map? x)
+                  (doseq [[k v] x] (walk k bound) (walk v bound))
+
+                  :else nil))]
+        (walk form #{})
+        @found))))
+
 (defn- make-with-entry [impl-form state]
   (let [[_impl vars tr-form pat & defs] impl-form
         [tr-name & tr-args] tr-form
         free-vars (set vars)
+        with-id (when-let [shared (:shared state)]
+                  (:next-with-id (swap! shared update :next-with-id (fnil inc 0))))
         base-entry {:trait tr-name
                     :vars vars
                     :free-vars free-vars
                     :tr-args (vec tr-args)
                     :defs defs
                     :parsed-defs (dast/parse-impl-defs defs)
+                    :with-id with-id
                     :captured-nodes (:nodes state)
                     :captured-bindings (:bindings state)
-                    :captured-binding-types (:binding-types state)}]
+                    :captured-binding-types (:binding-types state)
+                    :captured-call-stack (:call-stack state)}]
     (if (and (symbol? pat)
              (not (contains? free-vars pat))
              (contains? (:nodes state) pat))
@@ -211,6 +304,66 @@
     `(let ~let-bindings ~form)
     form))
 
+(defn- bind-params
+  "Allocate deterministic Clojure parameter symbols for `params`, returning
+  `[clj-params bindings used-names]`."
+  [params used-names]
+  (loop [params params
+         clj-params []
+         bindings {}
+         used used-names]
+    (if (empty? params)
+      [clj-params bindings used]
+      (let [[p & ps] params
+            [p' used'] (alloc-local-name used p)]
+        (recur ps (conj clj-params p') (assoc bindings p p') used')))))
+
+(defn- outline-cyclic-frame!
+  "Outline a cyclic method frame into a top-level Clojure `defn` (with
+  lambda-lifting if the body captures outer Clojure locals). Returns a status
+  with the call form `(fn-sym [extra-args...] init-args...)`."
+  [frame-id member impl callee-nodes arg-exprs state]
+  (let [shared (:shared state)
+        entry (get-in @shared [:cyclic-frames frame-id])
+        fn-sym (:fn-sym entry)
+        outer-locals (:used-names state)
+        [clj-params eager-bindings body-used] (bind-params (:params member) outer-locals)
+        ;; Also preserve parameter type inference for `&` splicing inside outlined bodies
+        eager-param-types (into {}
+                                (map (fn [param arg-expr]
+                                       [param (fn [_use-state]
+                                                (infer-expr-type arg-expr state))])
+                                     (:params member)
+                                     arg-exprs))
+        compile-outlined-body
+        (fn []
+          (let [body-state (assoc state
+                                  :nodes callee-nodes
+                                  :bindings (merge (:captured-bindings impl) eager-bindings)
+                                  :binding-types (merge (:captured-binding-types impl) eager-param-types)
+                                  :used-names body-used
+                                  :call-stack (conj (:call-stack state) frame-id))]
+            (compile-expr (:expr member) body-state)))]
+    (swap! shared assoc-in [:cyclic-frames frame-id :compiling?] true)
+    (let-s [body' (compile-outlined-body)]
+           (let [free-caps (free-locals-in body' outer-locals)]
+             (let-s [final-body (if (seq free-caps)
+                                  (do
+                                    (swap! shared assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
+                                    (compile-outlined-body))
+                                  (ok body'))
+                     init-args' (compile-exprs arg-exprs state)]
+                    (let [final-params (vec (concat free-caps clj-params))
+                          defn-form `(defn ~fn-sym ~final-params ~final-body)]
+                      (swap! shared (fn [s]
+                                      (-> s
+                                          (assoc-in [:cyclic-frames frame-id :emitted?] true)
+                                          (assoc-in [:cyclic-frames frame-id :compiling?] false)
+                                          (assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
+                                          (update :emitted-fns conj {:fn-sym fn-sym
+                                                                     :form defn-form}))))
+                      (ok (apply list fn-sym (concat free-caps init-args')))))))))
+
 (defn- compile-method-call [method-sym node-sym arg-exprs state]
   (let [registry (:registry state)
         decl (get-in registry [:method->decl method-sym])
@@ -226,34 +379,71 @@
                                                (:def dast-match)
                                                trait-sym
                                                ast-node)]
-               (let [callee-nodes (merge (:captured-nodes impl)
-                                         (zipmap (:tr-args impl) (:args dast-match))
-                                         pat-bindings
-                                         def-bindings)
-                     param-thunks (into {}
-                                        (map (fn [param arg-expr]
-                                               [param (fn [use-state]
-                                                        (compile-expr arg-expr
-                                                                      (assoc state
-                                                                             :used-names (:used-names use-state)
-                                                                             :local-impls (:local-impls use-state))))])
-                                             (:params member)
-                                             arg-exprs))
-                     param-types (into {}
-                                       (map (fn [param arg-expr]
-                                              [param (fn [use-state]
-                                                       (infer-expr-type arg-expr
-                                                                        (assoc state
-                                                                               :local-impls (:local-impls use-state))))])
-                                            (:params member)
-                                            arg-exprs))
-                     callee-bindings (merge (:captured-bindings impl) param-thunks)
-                     callee-binding-types (merge (:captured-binding-types impl) param-types)
-                     callee-state (assoc state
-                                         :nodes callee-nodes
-                                         :bindings callee-bindings
-                                         :binding-types callee-binding-types)]
-                 (compile-expr (:expr member) callee-state)))))))
+               (let [used-match-def? (and (some? (:def dast-match))
+                                          (seq (:match-defs (:parsed-defs impl))))
+                     frame-id (make-frame-id method-sym ast-node (:def dast-match) used-match-def? impl)
+                     shared (:shared state)
+                     cyclic-entry (get-in @shared [:cyclic-frames frame-id])
+                     base-call-stack (if (contains? impl :captured-call-stack)
+                                       (:captured-call-stack impl)
+                                       (:call-stack state))]
+                 (cond
+                   ;; Already outlined or currently compiling its outlined body: emit direct call.
+                   (and cyclic-entry (or (:emitted? cyclic-entry) (:compiling? cyclic-entry)))
+                   (let-s [args' (compile-exprs arg-exprs state)]
+                          (ok (apply list (:fn-sym cyclic-entry)
+                                     (concat (:extra-args cyclic-entry) args'))))
+
+                   ;; Cycle back-edge detected on active call stack: mark cyclic & emit direct call.
+                   (contains? base-call-stack frame-id)
+                   (let [fn-sym (if cyclic-entry
+                                  (:fn-sym cyclic-entry)
+                                  (let [s (alloc-fn-name! method-sym ast-node shared)]
+                                    (swap! shared assoc-in [:cyclic-frames frame-id]
+                                           {:fn-sym s
+                                            :emitted? false
+                                            :compiling? false
+                                            :extra-args []})
+                                    s))]
+                     (let-s [args' (compile-exprs arg-exprs state)]
+                            (ok (apply list fn-sym args'))))
+
+                   ;; Normal call: inline speculatively; if a cycle was discovered while inlining,
+                   ;; outline this frame into a recursive Clojure function.
+                   :else
+                   (let [callee-nodes (merge (:captured-nodes impl)
+                                             (zipmap (:tr-args impl) (:args dast-match))
+                                             pat-bindings
+                                             def-bindings)
+                         param-thunks (into {}
+                                            (map (fn [param arg-expr]
+                                                   [param (fn [use-state]
+                                                            (compile-expr arg-expr
+                                                                          (assoc state
+                                                                                 :used-names (:used-names use-state)
+                                                                                 :local-impls (:local-impls use-state))))])
+                                                 (:params member)
+                                                 arg-exprs))
+                         param-types (into {}
+                                           (map (fn [param arg-expr]
+                                                  [param (fn [use-state]
+                                                           (infer-expr-type arg-expr
+                                                                            (assoc state
+                                                                                   :local-impls (:local-impls use-state))))])
+                                                (:params member)
+                                                arg-exprs))
+                         callee-bindings (merge (:captured-bindings impl) param-thunks)
+                         callee-binding-types (merge (:captured-binding-types impl) param-types)
+                         callee-state (assoc state
+                                             :nodes callee-nodes
+                                             :bindings callee-bindings
+                                             :binding-types callee-binding-types
+                                             :call-stack (conj base-call-stack frame-id))]
+                     (let-s [spec-res (compile-expr (:expr member) callee-state)]
+                            (let [after-entry (get-in @shared [:cyclic-frames frame-id])]
+                              (if (and after-entry (not (:emitted? after-entry)))
+                                (outline-cyclic-frame! frame-id member impl callee-nodes arg-exprs state)
+                                (ok spec-res))))))))))))
 
 (defmulti compile-form #(-> % first str) :default :default)
 
@@ -389,20 +579,6 @@
 
       :else (ok expr))))
 
-(defn- bind-params
-  "Allocate deterministic Clojure parameter symbols for `params`, returning
-  `[clj-params bindings used-names]`."
-  [params used-names]
-  (loop [params params
-         clj-params []
-         bindings {}
-         used used-names]
-    (if (empty? params)
-      [clj-params bindings used]
-      (let [[p & ps] params
-            [p' used'] (alloc-local-name used p)]
-        (recur ps (conj clj-params p') (assoc bindings p p') used')))))
-
 (defn compile
   ([tree src-ps d0-ps]
    (compile tree src-ps d0-ps "test"))
@@ -412,7 +588,10 @@
                 registry (dast/extract-registry d0-ps)
                 [clj-params bindings used-names] (bind-params params #{})
                 shared (atom {:records-by-key {}
-                              :record-order []})
+                              :record-order []
+                              :cyclic-frames {}
+                              :emitted-fns []
+                              :used-fn-names #{fn-sym}})
                 state {:tree tree
                        :src-ps src-ps
                        :d0-ps d0-ps
@@ -422,9 +601,15 @@
                        :binding-types {}
                        :used-names used-names
                        :local-impls []
+                       :call-stack #{}
                        :shared shared}]
             (let-s [body (compile-expr expr state)]
-                   (let [record-forms (ct/emitted-record-forms state)]
+                   (let [record-forms (ct/emitted-record-forms state)
+                         fn-entries (:emitted-fns @shared)
+                         declare-forms (mapv #(list 'clojure.core/declare (:fn-sym %)) fn-entries)
+                         defn-forms (mapv :form fn-entries)]
                      (ok (vec (concat record-forms
+                                      declare-forms
+                                      defn-forms
                                       [`(defn ~fn-sym ~clj-params
                                           ~body)])))))))))

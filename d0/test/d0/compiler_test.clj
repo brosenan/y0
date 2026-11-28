@@ -329,3 +329,136 @@
                           (call \"java.lang.String\" \"valueOf\" (new (java \"java.lang.StringBuilder\") s)))"
                        "int64 test() { return 0; }"
                        ["abc"]) => {:ok "abc"})
+
+;; ## Milestone 5: Cycle Detection & Recursive Function Extraction
+
+(fact "self-recursive and mutually recursive D0 methods execute accurately"
+      (let [fact-d0 "(ns ex)
+                     (deftrait typeof [t] (declmethod fact [Int64] Int64))
+                     (impl [n t] (typeof t) n
+                       (defmethod fact [k]
+                         (if (<= k 1) 1 (* k (fact n (- k 1))))))
+                     (root-expr test [node x] (fact node x))"]
+        (compile-and-run fact-d0 "int64 test() { return 0; }" [0]) => {:ok 1}
+        (compile-and-run fact-d0 "int64 test() { return 0; }" [5]) => {:ok 120}
+        (compile-and-run fact-d0 "int64 test() { return 0; }" [10]) => {:ok 3628800})
+
+      (let [fib-d0 "(ns ex)
+                    (deftrait typeof [t] (declmethod fib [Int64] Int64))
+                    (impl [n t] (typeof t) n
+                      (defmethod fib [k]
+                        (if (<= k 1) k (+ (fib n (- k 1)) (fib n (- k 2))))))
+                    (root-expr test [node x] (fib node x))"]
+        (compile-and-run fib-d0 "int64 test() { return 0; }" [0]) => {:ok 0}
+        (compile-and-run fib-d0 "int64 test() { return 0; }" [7]) => {:ok 13})
+
+      (let [mut-d0 "(ns ex)
+                    (deftrait typeof [t]
+                      (declmethod is-even [Int64] Bool)
+                      (declmethod is-odd [Int64] Bool))
+                    (impl [n t] (typeof t) n
+                      (defmethod is-even [k] (if (= k 0) true (is-odd n (- k 1))))
+                      (defmethod is-odd [k] (if (= k 0) false (is-even n (- k 1)))))
+                    (root-expr test [node x] (is-even node x))"]
+        (compile-and-run mut-d0 "int64 test() { return 0; }" [0]) => {:ok true}
+        (compile-and-run mut-d0 "int64 test() { return 0; }" [7]) => {:ok false}
+        (compile-and-run mut-d0 "int64 test() { return 0; }" [8]) => {:ok true}))
+
+(fact "recursive D0 method capturing outer local bindings is lambda-lifted cleanly"
+      (let [lifted-d0 "(ns ex)
+                       (deftrait helper [] (declmethod step [] Int64))
+                       (deftrait typeof [t] (declmethod sum-steps [Int64] Int64))
+                       (impl [n t] (typeof t) n
+                         (defmethod sum-steps [k]
+                           (if (<= k 0) 0 (+ (step n) (sum-steps n (- k 1))))))
+                       (root-expr test [node base n]
+                         (with (impl [any] (helper) any (defmethod step [] base))
+                           (sum-steps node n)))"]
+        (compile-and-run lifted-d0 "int64 test() { return 0; }" [7 6]) => {:ok 42}))
+
+(fact "recursive C0 function with union/case base case compiles via automatic cycle extraction"
+      (let [rec-c0-d0 "(ns rec-c0)
+                       (deftrait c0-expr [] (declmethod eval [] Int64))
+                       (deftrait c0-stmt [] (declmethod exec-stmt [Int64] Int64))
+                       (deftrait c0-stmts [] (declmethod exec-stmts [] Int64))
+                       (deftrait c0-case [] (declmethod eval-case [String Int64] Int64))
+                       (deftrait c0-cases [] (declmethod eval-cases [String] Int64))
+                       (deftrait arg-def [] (declmethod bind-one-param [Int64 Int64] Int64))
+                       (deftrait param-list []
+                         (decltype ParamsTuple)
+                         (declmethod bind-from-tuple [Int64 Int64] Int64))
+                       (deftrait args-list [] (declmethod eval-args [] Int64))
+                       (deftrait function [params ret] (declmethod invoke-fn [Int64] Int64))
+
+                       (impl [ps] (param-list) [:arg_defs & ps]
+                         (deftype ParamsTuple (ParamsTuple ps))
+                         (defmethod bind-from-tuple [tup body] (bind-from-tuple ps tup body)))
+                       (impl [p ps] (param-list) [p & ps]
+                         (deftype ParamsTuple (tuple Int64 & (ParamsTuple ps)))
+                         (defmethod bind-from-tuple [tup body]
+                           (bind-one-param p (get tup 0) body)))
+                       (impl [] (param-list) []
+                         (deftype ParamsTuple (tuple))
+                         (defmethod bind-from-tuple [tup body] body))
+
+                       (impl [t v] (arg-def) [:arg_def t v]
+                         (defmethod bind-one-param [val body]
+                           (with (impl [] (c0-expr) v (defmethod eval [] val)) body)))
+
+                       (impl [] (args-list) [] (defmethod eval-args [] (new (tuple))))
+                       (impl [a] (args-list) [a] (defmethod eval-args [] (new (tuple Int64) (eval a))))
+
+                       (impl [x] (c0-expr) [:expr x] (defmethod eval [] (eval x)))
+                       (impl [n] (c0-expr) [:int n] (defmethod eval [] (literal n)))
+                       (impl [a b] (c0-expr) [:add a b] (defmethod eval [] (+ (eval a) (eval b))))
+                       (impl [a b] (c0-expr) [:sub a b] (defmethod eval [] (- (eval a) (eval b))))
+                       (impl [x m] (c0-expr) [:qualified_expr x m] (defmethod eval [] (eval x)))
+                       (impl [opt val] (c0-expr) [:option_initializer opt val]
+                         (defmethod eval [] (new (struct \"tag\" String \"val\" Int64) (literal-name opt) (eval val))))
+                       (impl [x] (c0-expr) [:initializer_list x] (defmethod eval [] (eval x)))
+                       (impl [v x cases] (c0-expr) [:case_expr v x & cases]
+                         (defmethod eval []
+                           (let [scrut (eval x)]
+                             (with (impl [] (c0-expr) v (defmethod eval [] (get scrut \"val\")))
+                               (eval-cases cases (get scrut \"tag\"))))))
+                       (impl [f args] (c0-expr) [:func_call f & args]
+                         (defmethod eval [] (invoke-fn f (eval-args args))))
+
+                       (impl [c cs] (c0-cases) [c & cs]
+                         (defmethod eval-cases [tag] (eval-case c tag (eval-cases cs tag))))
+                       (impl [] (c0-cases) [] (defmethod eval-cases [tag] 0))
+
+                       (impl [opt body] (c0-case) [:case_option opt body]
+                         (defmethod eval-case [tag else-val]
+                           (if (= tag (literal-name opt)) (eval body) else-val)))
+                       (impl [body] (c0-case) [:default_case body]
+                         (defmethod eval-case [tag else-val] (eval body)))
+
+                       (impl [f params ret] (function params ret) f
+                         (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
+                           (defmethod invoke-fn [args-tup]
+                             (bind-from-tuple pdefs args-tup (exec-stmts stmts))))
+                         :no-default-defs)
+
+                       (impl [s ss] (c0-stmts) [s & ss]
+                         (defmethod exec-stmts [] (exec-stmt s (exec-stmts ss))))
+                       (impl [] (c0-stmts) [] (defmethod exec-stmts [] 0))
+                       (impl [x] (c0-stmt) [:return_stmt x] (defmethod exec-stmt [cont] (eval x)))
+                       (impl [t v x] (c0-stmt) [:vardef t v x]
+                         (defmethod exec-stmt [cont]
+                           (let [val (eval x)]
+                             (with (impl [] (c0-expr) v (defmethod eval [] val)) cont))))
+                       (root-expr test [node] (eval node))"
+            rec-c0 "type Step = struct { union kind { int64 done; int64 more; } };
+                    int64 unwrap(Step s) {
+                      return case (v = s.kind) {
+                        done: v,
+                        more: unwrap(s) + v
+                      };
+                    }
+                    int64 test() {
+                      Step base = { done = 42 };
+                      return unwrap(base);
+                    }"]
+        ;; Verifies recursive C0 function terminates at compile time via cycle extraction AND runs!
+        (compile-and-run rec-c0-d0 rec-c0) => {:ok 42}))
