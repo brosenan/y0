@@ -1,7 +1,9 @@
 (ns d0.dast
   (:require [clojure.string :as str]
+            [d0.pattern :as pattern]
             [y0.predstore :refer [match-rule]]
             [y0.rules :refer [satisfy-goal]]
+            [y0.status :refer [ok]]
             [y0.unify :refer [reify-term]]))
 
 (defn pred-facts
@@ -156,3 +158,51 @@
                                  (-> (:ok rule-res) meta :def reify-term))]
                   {:args (mapv reify-term vs)
                    :def def-node})))))))))
+
+(defn resolve-impl-member
+  "Resolve `member-sym` of `member-kind` (`:methods`, `:types`, or `:consts`)
+  within `parsed-defs`, testing `match-def` clauses in order against `def-node`
+  before falling back to defaults. Returns a status with `{:member ... :def-bindings ...}`."
+  [parsed-defs member-kind member-sym def-node trait-sym ast-node]
+  (let [matched-from-def
+        (when (and (some? def-node) (seq (:match-defs parsed-defs)))
+          (some (fn [md]
+                  (when-let [m (pattern/match-pattern (:pattern md) (:free-vars md) def-node)]
+                    (when-let [entry (get-in md [:defs member-kind member-sym])]
+                      {:member entry :def-bindings (:bindings m)})))
+                (:match-defs parsed-defs)))]
+    (if matched-from-def
+      (ok matched-from-def)
+      (if-let [default-entry (get-in parsed-defs [:defaults member-kind member-sym])]
+        (ok {:member default-entry :def-bindings {}})
+        (if (:no-default-defs? parsed-defs)
+          {:err ["No match-def clause matched definition" def-node
+                 "for" member-sym "in trait" trait-sym "on" ast-node]}
+          {:err ["Member" member-sym "not defined in implementation of"
+                 trait-sym "for" ast-node]})))))
+
+(defn dispatch-impl
+  "Find the winning `impl` (checking `:local-impls` innermost-first, then global
+  impls by pattern specificity) and DAST match for `trait-sym` on `ast-node`.
+  Returns a status with `{:impl :pat-bindings :dast-match}`."
+  [trait-sym ast-node state]
+  (let [registry (:registry state)
+        trait-info (get-in registry [:traits trait-sym])
+        trait-arity (count (:params trait-info))
+        local-match (some (fn [entry]
+                            (when (= (:trait entry) trait-sym)
+                              (pattern/match-impl entry ast-node)))
+                          (:local-impls state))
+        dast-match (query-dast-match ast-node trait-sym trait-arity (:src-ps state))]
+    (if local-match
+      (let [dm (or dast-match {:args (vec (repeat trait-arity nil)) :def nil})]
+        (ok {:impl (:impl local-match)
+             :pat-bindings (:bindings local-match)
+             :dast-match dm}))
+      (if-not dast-match
+        {:err ["Tree node" ast-node "does not match trait" trait-sym]}
+        (if-let [global-match (pattern/select-best-impl (get-in registry [:impls trait-sym]) ast-node)]
+          (ok {:impl (:impl global-match)
+               :pat-bindings (:bindings global-match)
+               :dast-match dast-match})
+          {:err ["No implementation of trait" trait-sym "matches" ast-node]})))))

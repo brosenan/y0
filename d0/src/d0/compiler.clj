@@ -1,11 +1,10 @@
 (ns d0.compiler
-  (:require [d0.core]
+  (:require [d0.compile-time :as ct]
+            [d0.core]
             [d0.dast :as dast]
-            [d0.pattern :as pattern]
-            [y0.status :refer [let-s ok]]
-            [y0.unify :refer [reify-term]]))
+            [y0.status :refer [let-s ok]]))
 
-(declare compile-expr)
+(declare compile-expr infer-expr-type)
 
 (def pred-facts dast/pred-facts)
 
@@ -39,6 +38,104 @@
             [c (conj used-names c)]
             (recur (inc i))))))))
 
+(defn- make-with-entry [impl-form state]
+  (let [[_impl vars tr-form pat & defs] impl-form
+        [tr-name & tr-args] tr-form
+        free-vars (set vars)
+        base-entry {:trait tr-name
+                    :vars vars
+                    :free-vars free-vars
+                    :tr-args (vec tr-args)
+                    :defs defs
+                    :parsed-defs (dast/parse-impl-defs defs)
+                    :captured-nodes (:nodes state)
+                    :captured-bindings (:bindings state)
+                    :captured-binding-types (:binding-types state)}]
+    (if (and (symbol? pat)
+             (not (contains? free-vars pat))
+             (contains? (:nodes state) pat))
+      (assoc base-entry :concrete-node (get (:nodes state) pat))
+      (assoc base-entry :pattern pat))))
+
+(defn infer-expr-type
+  "Infer the static D0 type descriptor of `expr` in `state` (used for `&`
+  tuple/struct splicing)."
+  [expr state]
+  (cond
+    (integer? expr) (ok {:kind :primitive :name 'd0.core/Int64})
+    (number? expr) (ok {:kind :primitive :name 'd0.core/Float64})
+    (boolean? expr) (ok {:kind :primitive :name 'd0.core/Bool})
+    (string? expr) (ok {:kind :primitive :name 'd0.core/String})
+
+    (contains? (:binding-types state) expr)
+    (let [bt (get (:binding-types state) expr)]
+      (if (fn? bt) (bt state) (ok bt)))
+
+    (seq? expr)
+    (let [head (first expr)
+          head-str (str head)]
+      (cond
+        (= head-str "d0.core/new")
+        (ct/eval-type (second expr) state)
+
+        (= head-str "d0.core/let")
+        (let [[_ bindings body] expr]
+          (loop [bs bindings
+                 st state]
+            (if (empty? bs)
+              (infer-expr-type body st)
+              (let [[v ve & more] bs
+                    t-res (infer-expr-type ve st)
+                    st' (if (:ok t-res)
+                          (assoc-in st [:binding-types v] (:ok t-res))
+                          st)]
+                (recur more st')))))
+
+        (= head-str "d0.core/if")
+        (infer-expr-type (nth expr 2) state)
+
+        (= head-str "d0.core/with")
+        (let [[_ impl-form body] expr
+              entry (make-with-entry impl-form state)]
+          (infer-expr-type body (update state :local-impls #(cons entry %))))
+
+        (= head-str "d0.core/get")
+        (let [[_ target key-expr] expr]
+          (let-s [ttype (infer-expr-type target state)
+                  k (ct/eval-const key-expr state)]
+                 (cond
+                   (and (= (:kind ttype) :struct) (string? k))
+                   (if-let [f (some #(when (= (:name %) k) %) (:fields ttype))]
+                     (ok (:type f))
+                     {:err ["Struct has no field named" k]})
+
+                   (and (= (:kind ttype) :tuple) (integer? k))
+                   (if (< -1 k (count (:elements ttype)))
+                     (ok (nth (:elements ttype) k))
+                     {:err ["Tuple index out of bounds:" k]})
+
+                   :else {:err ["Cannot get" k "from type" ttype]})))
+
+        (contains? (get-in state [:registry :method->decl]) head)
+        (let [decl (get-in state [:registry :method->decl head])
+              trait-sym (:trait decl)
+              trait-info (get-in state [:registry :traits trait-sym])
+              node-sym (second expr)]
+          (if-not (contains? (:nodes state) node-sym)
+            {:err ["Unknown tree node" node-sym "in method call" head]}
+            (let [ast-node (get (:nodes state) node-sym)
+                  dast-match (dast/query-dast-match ast-node trait-sym
+                                                    (count (:params trait-info))
+                                                    (:src-ps state))
+                  tr-nodes (if dast-match
+                             (zipmap (:params trait-info) (:args dast-match))
+                             {})]
+              (ct/eval-type (:ret decl) (assoc state :nodes (merge (:nodes state) tr-nodes))))))
+
+        :else {:err ["Cannot infer type of expression:" expr]}))
+
+    :else {:err ["Cannot infer type of expression:" expr]}))
+
 (defn- compile-let [d0-bindings expr state clj-bindings]
   (if (empty? d0-bindings)
     (let-s [expr' (compile-expr expr state)]
@@ -46,11 +143,13 @@
     (let [[var vexpr & others] d0-bindings
           [var' used'] (alloc-local-name (:used-names state) var)]
       (let-s [vexpr' (compile-expr vexpr state)]
-             (compile-let others expr
-                          (-> state
+             (let [vt-res (infer-expr-type vexpr state)
+                   state' (-> state
                               (assoc :used-names used')
-                              (update :bindings assoc var var'))
-                          (conj clj-bindings var' vexpr'))))))
+                              (update :bindings assoc var var')
+                              (cond-> (:ok vt-res)
+                                (assoc-in [:binding-types var] (:ok vt-res))))]
+               (compile-let others expr state' (conj clj-bindings var' vexpr')))))))
 
 (defn- compile-exprs [exprs state]
   (loop [exprs exprs
@@ -60,53 +159,57 @@
       (let-s [e' (compile-expr (first exprs) state)]
              (recur (rest exprs) (conj acc e'))))))
 
-(defn resolve-impl-member
-  "Resolve `member-sym` of `member-kind` (`:methods`, `:types`, or `:consts`)
-  within `parsed-defs`, testing `match-def` clauses in order against `def-node`
-  before falling back to defaults. Returns a status with `{:member ... :def-bindings ...}`."
-  [parsed-defs member-kind member-sym def-node trait-sym ast-node]
-  (let [matched-from-def
-        (when (and (some? def-node) (seq (:match-defs parsed-defs)))
-          (some (fn [md]
-                  (when-let [m (pattern/match-pattern (:pattern md) (:free-vars md) def-node)]
-                    (when-let [entry (get-in md [:defs member-kind member-sym])]
-                      {:member entry :def-bindings (:bindings m)})))
-                (:match-defs parsed-defs)))]
-    (if matched-from-def
-      (ok matched-from-def)
-      (if-let [default-entry (get-in parsed-defs [:defaults member-kind member-sym])]
-        (ok {:member default-entry :def-bindings {}})
-        (if (:no-default-defs? parsed-defs)
-          {:err ["No match-def clause matched definition" def-node
-                 "for" member-sym "in trait" trait-sym "on" ast-node]}
-          {:err ["Member" member-sym "not defined in implementation of"
-                 trait-sym "for" ast-node]})))))
+(defn- split-amp-args
+  "Split an argument list into `[prefix suffix]` where `suffix` is nil if there
+  is no `d0.core/&`."
+  [args]
+  (loop [xs args
+         prefix []]
+    (cond
+      (empty? xs) [prefix nil]
+      (= (first xs) 'd0.core/&) [prefix (second xs)]
+      :else (recur (rest xs) (conj prefix (first xs))))))
 
-(defn dispatch-impl
-  "Find the winning `impl` (checking `:local-impls` innermost-first, then global
-  impls by pattern specificity) and DAST match for `trait-sym` on `ast-node`.
-  Returns a status with `{:impl :pat-bindings :dast-match}`."
-  [trait-sym ast-node state]
-  (let [registry (:registry state)
-        trait-info (get-in registry [:traits trait-sym])
-        trait-arity (count (:params trait-info))
-        local-match (some (fn [entry]
-                            (when (= (:trait entry) trait-sym)
-                              (pattern/match-impl entry ast-node)))
-                          (:local-impls state))
-        dast-match (dast/query-dast-match ast-node trait-sym trait-arity (:src-ps state))]
-    (if local-match
-      (let [dm (or dast-match {:args (vec (repeat trait-arity nil)) :def nil})]
-        (ok {:impl (:impl local-match)
-             :pat-bindings (:bindings local-match)
-             :dast-match dm}))
-      (if-not dast-match
-        {:err ["Tree node" ast-node "does not match trait" trait-sym]}
-        (if-let [global-match (pattern/select-best-impl (get-in registry [:impls trait-sym]) ast-node)]
-          (ok {:impl (:impl global-match)
-               :pat-bindings (:bindings global-match)
-               :dast-match dast-match})
-          {:err ["No implementation of trait" trait-sym "matches" ast-node]})))))
+(defn- compile-spliced-args
+  "Compile `args` (possibly ending with `d0.core/& suffix-expr`). Returns a
+  status with `{:let-bindings [...] :args [...]}` where `:let-bindings` is a
+  flat vector `[tmp suffix']` if unpacking was needed."
+  [args expected-kind state]
+  (let [[prefix suffix] (split-amp-args args)]
+    (if (nil? suffix)
+      (let-s [prefix' (compile-exprs prefix state)]
+             (ok {:let-bindings [] :args prefix'}))
+      (let-s [prefix' (compile-exprs prefix state)
+              suffix-type (infer-expr-type suffix state)]
+             (cond
+               (and (= expected-kind :tuple) (= (:kind suffix-type) :tuple))
+               (let [n (count (:elements suffix-type))]
+                 (if (zero? n)
+                   (ok {:let-bindings [] :args prefix'})
+                   (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)]
+                     (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
+                            (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
+                              (ok {:let-bindings [tmp suffix']
+                                   :args (into prefix' unpacked)}))))))
+
+               (and (= expected-kind :struct) (= (:kind suffix-type) :struct))
+               (let [fnames (mapv :name (:fields suffix-type))]
+                 (if (empty? fnames)
+                   (ok {:let-bindings [] :args prefix'})
+                   (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)]
+                     (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
+                            (let [unpacked (mapv #(list (symbol (str "." %)) tmp) fnames)]
+                              (ok {:let-bindings [tmp suffix']
+                                   :args (into prefix' unpacked)}))))))
+
+               :else
+               {:err ["Incompatible type after &: expected" expected-kind
+                      "but got" suffix-type]})))))
+
+(defn- wrap-let [let-bindings form]
+  (if (seq let-bindings)
+    `(let ~let-bindings ~form)
+    form))
 
 (defn- compile-method-call [method-sym node-sym arg-exprs state]
   (let [registry (:registry state)
@@ -115,8 +218,8 @@
     (if-not (contains? (:nodes state) node-sym)
       {:err ["Unknown tree node" node-sym "in call to method" method-sym]}
       (let [ast-node (get (:nodes state) node-sym)]
-        (let-s [{:keys [impl pat-bindings dast-match]} (dispatch-impl trait-sym ast-node state)
-                {:keys [member def-bindings]} (resolve-impl-member
+        (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
+                {:keys [member def-bindings]} (dast/resolve-impl-member
                                                (:parsed-defs impl)
                                                :methods
                                                method-sym
@@ -136,10 +239,20 @@
                                                                              :local-impls (:local-impls use-state))))])
                                              (:params member)
                                              arg-exprs))
+                     param-types (into {}
+                                       (map (fn [param arg-expr]
+                                              [param (fn [use-state]
+                                                       (infer-expr-type arg-expr
+                                                                        (assoc state
+                                                                               :local-impls (:local-impls use-state))))])
+                                            (:params member)
+                                            arg-exprs))
                      callee-bindings (merge (:captured-bindings impl) param-thunks)
+                     callee-binding-types (merge (:captured-binding-types impl) param-types)
                      callee-state (assoc state
                                          :nodes callee-nodes
-                                         :bindings callee-bindings)]
+                                         :bindings callee-bindings
+                                         :binding-types callee-binding-types)]
                  (compile-expr (:expr member) callee-state)))))))
 
 (defmulti compile-form #(-> % first str) :default :default)
@@ -160,46 +273,74 @@
 
 (defmethod compile-form "d0.core/with" [[_with impl-form expr]]
   (fn [state]
-    (let [[_impl vars tr-form pat & defs] impl-form
-          [tr-name & tr-args] tr-form
-          free-vars (set vars)
-          base-entry {:trait tr-name
-                      :vars vars
-                      :free-vars free-vars
-                      :tr-args (vec tr-args)
-                      :defs defs
-                      :parsed-defs (dast/parse-impl-defs defs)
-                      :captured-nodes (:nodes state)
-                      :captured-bindings (:bindings state)}
-          entry (if (and (symbol? pat)
-                         (not (contains? free-vars pat))
-                         (contains? (:nodes state) pat))
-                  (assoc base-entry :concrete-node (get (:nodes state) pat))
-                  (assoc base-entry :pattern pat))]
+    (let [entry (make-with-entry impl-form state)]
       (compile-expr expr (update state :local-impls #(cons entry %))))))
 
 (defmethod compile-form "d0.core/literal" [[_ node-sym]]
   (fn [state]
-    (if (contains? (:nodes state) node-sym)
-      (let [v (reify-term (get (:nodes state) node-sym))]
-        (cond
-          (integer? v) (ok (long v))
-          (number? v) (ok v)
-          (boolean? v) (ok v)
-          (string? v) (ok v)
-          (symbol? v) (ok (str v))
-          (keyword? v) (ok (str v))
-          :else {:err ["Cannot convert tree node to literal:" v]}))
-      {:err ["Unknown tree node in literal:" node-sym]})))
+    (ct/literal-value node-sym state)))
 
 (defmethod compile-form "d0.core/literal-name" [[_ node-sym]]
   (fn [state]
-    (if (contains? (:nodes state) node-sym)
-      (let [v (reify-term (get (:nodes state) node-sym))]
-        (if (or (symbol? v) (keyword? v))
-          (ok (name v))
-          {:err ["literal-name expects a symbol or keyword, got:" v]}))
-      {:err ["Unknown tree node in literal-name:" node-sym]})))
+    (ct/literal-name-value node-sym state)))
+
+(defmethod compile-form "d0.core/const" [[_ cexpr]]
+  (fn [state]
+    (ct/eval-const cexpr state)))
+
+(defmethod compile-form "d0.core/get" [[_ target-expr key-expr]]
+  (fn [state]
+    (let-s [k (ct/eval-const key-expr state)
+            target' (compile-expr target-expr state)]
+           (cond
+             (string? k) (ok (list (symbol (str "." k)) target'))
+             (integer? k) (ok (list (symbol (str ".f" k)) target'))
+             :else {:err ["get key must be a string field name or integer index, got:" k]}))))
+
+(defmethod compile-form "d0.core/new" [[_ type-expr & args]]
+  (fn [state]
+    (let-s [t (ct/eval-type type-expr state)]
+           (case (:kind t)
+             :tuple
+             (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
+                    (if (= (count args) (count (:elements t)))
+                      (let [{:keys [ctor]} (ct/intern-record! t state)]
+                        (ok (wrap-let let-bindings (apply list ctor args))))
+                      {:err ["Tuple constructor expected" (count (:elements t))
+                             "arguments, got" (count args)]}))
+
+             :struct
+             (let-s [{:keys [let-bindings args]} (compile-spliced-args args :struct state)]
+                    (if (= (count args) (count (:fields t)))
+                      (let [{:keys [ctor]} (ct/intern-record! t state)]
+                        (ok (wrap-let let-bindings (apply list ctor args))))
+                      {:err ["Struct constructor expected" (count (:fields t))
+                             "arguments, got" (count args)]}))
+
+             :java
+             (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
+                    (ok (wrap-let let-bindings
+                                  (apply list 'new (symbol (:class t)) args))))
+
+             {:err ["Cannot instantiate type with new:" t]}))))
+
+(defmethod compile-form "d0.core/call" [[_ cls-expr method-expr & args]]
+  (fn [state]
+    (let-s [cls-name (ct/eval-const cls-expr state)
+            method-name (ct/eval-const method-expr state)
+            {:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
+           (let [cls-str (str cls-name)
+                 method-str (str method-name)
+                 va (ct/varargs-call-info cls-str method-str (count args) args)
+                 call-form (if va
+                             (let [{:keys [fixed-count component-sym]} va
+                                   fixed-args (take fixed-count args)
+                                   rest-args (vec (drop fixed-count args))]
+                               (apply list (symbol cls-str method-str)
+                                      (concat fixed-args
+                                              [`(into-array ~component-sym ~rest-args)])))
+                             (apply list (symbol cls-str method-str) args))]
+             (ok (wrap-let let-bindings call-form))))))
 
 (def ^:private operator-map
   {"d0.core/+"    'clojure.core/+
@@ -222,16 +363,22 @@
 (doseq [[d0-op clj-op] operator-map]
   (defmethod compile-form d0-op [[_ & args]]
     (fn [state]
-      (let-s [args' (compile-exprs args state)]
-             (ok (apply list clj-op args'))))))
+      (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
+             (ok (wrap-let let-bindings (apply list clj-op args)))))))
 
 (defn- compile-expr [expr state]
   (let [bindings (:bindings state)]
     (cond
       (seq? expr)
       (let [head (first expr)]
-        (if (contains? (get-in state [:registry :method->decl]) head)
+        (cond
+          (contains? (get-in state [:registry :method->decl]) head)
           (compile-method-call head (second expr) (drop 2 expr) state)
+
+          (contains? (get-in state [:registry :const->decl]) head)
+          (ct/eval-const expr state)
+
+          :else
           ((compile-form expr) state)))
 
       (contains? bindings expr)
@@ -264,14 +411,20 @@
           (let [fn-sym (symbol (if (symbol? name) (clojure.core/name name) (str name)))
                 registry (dast/extract-registry d0-ps)
                 [clj-params bindings used-names] (bind-params params #{})
+                shared (atom {:records-by-key {}
+                              :record-order []})
                 state {:tree tree
                        :src-ps src-ps
                        :d0-ps d0-ps
                        :registry registry
                        :nodes {node tree}
                        :bindings bindings
+                       :binding-types {}
                        :used-names used-names
-                       :local-impls []}]
+                       :local-impls []
+                       :shared shared}]
             (let-s [body (compile-expr expr state)]
-                   (ok [`(defn ~fn-sym ~clj-params
-                           ~body)]))))))
+                   (let [record-forms (ct/emitted-record-forms state)]
+                     (ok (vec (concat record-forms
+                                      [`(defn ~fn-sym ~clj-params
+                                          ~body)])))))))))

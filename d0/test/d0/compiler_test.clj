@@ -277,3 +277,55 @@
                           int64 x = 7;
                           return f(2, f(3, x));
                         }") => {:ok 57})
+
+;; ## Milestone 4: Constants, Types, `defrecord` Structs/Tuples, Field Access & Java Interop
+
+(fact "defconst and const evaluate at compile time"
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t] (declconst tag))
+                        (impl [t f] (typeof t) [:func_call f]
+                          (defconst tag (call \"java.lang.String\" \"format\" \"hello-%s\" (literal-name f))))
+                        (root-expr test [node] (tag node))"
+                       "int64 test() { return 0; }") => {:ok "hello-test"}
+      (compile-and-run "(ns ex)
+                        (root-expr test [node] (const (call \"java.lang.Math\" \"max\" 7 42)))"
+                       "int64 test() { return 0; }") => {:ok 42})
+
+(fact "defrecord structs, tuples, extension with &, and get execute at runtime"
+      (compile-and-run "(ns ex)
+                        (root-expr test [node x y z]
+                          (let [base (new (struct \"x\" Int64 \"y\" Int64) x y)
+                                ext  (new (struct \"z\" Int64 & (struct \"x\" Int64 \"y\" Int64)) z & base)]
+                            (+ (* (get ext \"x\") 100)
+                               (* (get ext \"y\") 10)
+                               (get ext \"z\"))))"
+                       "int64 test() { return 0; }"
+                       [3 4 5]) => {:ok 345}
+
+      (compile-and-run "(ns ex)
+                        (root-expr test [node a b c]
+                          (let [p (new (tuple Int64 Int64) b c)
+                                t (new (tuple Int64 & (tuple Int64 Int64)) a & p)]
+                            (+ & t)))"
+                       "int64 test() { return 0; }"
+                       [10 20 30]) => {:ok 60})
+
+(fact "Java interop (static calls, varargs, & splicing, and java new) executes at runtime"
+      (compile-and-run "(ns ex)
+                        (root-expr test [node a b]
+                          (let [args (new (tuple Int64 Int64) a b)]
+                            (call \"java.lang.Math\" \"max\" & args)))"
+                       "int64 test() { return 0; }"
+                       [19 73]) => {:ok 73}
+
+      (compile-and-run "(ns ex)
+                        (root-expr test [node x]
+                          (call \"java.lang.String\" \"format\" \"val=%d\" x))"
+                       "int64 test() { return 0; }"
+                       [99]) => {:ok "val=99"}
+
+      (compile-and-run "(ns ex)
+                        (root-expr test [node s]
+                          (call \"java.lang.String\" \"valueOf\" (new (java \"java.lang.StringBuilder\") s)))"
+                       "int64 test() { return 0; }"
+                       ["abc"]) => {:ok "abc"})

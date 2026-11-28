@@ -526,6 +526,11 @@
      (type t)
      (expressions args))
 
+(all [expr key] (expression (d0.core/get expr key)) <-
+     (expression expr)
+     (expression key)
+     (const-expr key ! "in field/element key of get expression"))
+
 ;; ## Root Expressions
 (all [name node params expr]
      (d0.core/root-expr name [node & params] expr) =>

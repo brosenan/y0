@@ -2256,6 +2256,61 @@ ERROR: Invalid expression not-an-expression in definition of method foo in (impl
 Success
 ```
 
+Struct fields and tuple elements are read using `(get expr key)`, where `expr`
+is an expression evaluating to a struct or tuple and `key` is a constant
+expression (a string field name for structs, or an integer index for tuples).
+
+```clojure
+(ns example)
+
+(deftrait trait-with-type []
+  (decltype SomeType))
+
+(deftrait my-trait [t]
+  (declmethod foo [] Int64))
+
+(impl [n t] (my-trait t) [:pattern n]
+  (defmethod foo []
+    (+ (get (new (SomeType n) 1 2) "x")
+       (get (new (SomeType n) 1 2) 0)
+       (get (new (SomeType n) 1 2) (literal-name n)))))
+```
+```status
+Success
+```
+
+The target expression in `get` must be a valid expression.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod foo [] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod foo []
+    (get not-an-expression "x")))
+```
+```status
+ERROR: Invalid expression not-an-expression in definition of method foo in (impl [] (my-trait) ...)
+```
+
+The key in `get` must be a constant expression.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod foo [String] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod foo [k]
+    (get 1 k)))
+```
+```status
+ERROR: k is not a constant expression in field/element key of get expression in definition of method foo in (impl [] (my-trait) ...)
+```
+
 ### Java Interoperability
 
 `D0` targets the JVM as the runtime environment for itself and all languages

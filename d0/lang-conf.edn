@@ -11,7 +11,7 @@
                       Float32 Float64
                       String Bool
                       tuple struct java
-                      let if with call const literal literal-name new
+                      let if with call const literal literal-name new get
                       root-expr
                       + - * / rem min max
                       = not= >= <= > <

@@ -1,0 +1,317 @@
+(ns d0.compile-time
+  (:require [clojure.string :as str]
+            [d0.dast :as dast]
+            [y0.status :refer [let-s ok]]
+            [y0.unify :refer [reify-term]])
+  (:import [java.lang.reflect Array Modifier]))
+
+(def ^:private primitive-types
+  #{'d0.core/Int8 'd0.core/Int16 'd0.core/Int32 'd0.core/Int64
+    'd0.core/UInt8 'd0.core/UInt16 'd0.core/UInt32 'd0.core/UInt64
+    'd0.core/Float32 'd0.core/Float64
+    'd0.core/String 'd0.core/Bool})
+
+(defn literal-value
+  "Convert a reified AST node value for `d0.core/literal`."
+  [node-sym state]
+  (if (contains? (:nodes state) node-sym)
+    (let [v (reify-term (get (:nodes state) node-sym))]
+      (cond
+        (integer? v) (ok (long v))
+        (number? v) (ok v)
+        (boolean? v) (ok v)
+        (string? v) (ok v)
+        (symbol? v) (ok (str v))
+        (keyword? v) (ok (str v))
+        :else {:err ["Cannot convert tree node to literal:" v]}))
+    {:err ["Unknown tree node in literal:" node-sym]}))
+
+(defn literal-name-value
+  "Convert a reified symbol/keyword AST node value for `d0.core/literal-name`."
+  [node-sym state]
+  (if (contains? (:nodes state) node-sym)
+    (let [v (reify-term (get (:nodes state) node-sym))]
+      (if (or (symbol? v) (keyword? v))
+        (ok (name v))
+        {:err ["literal-name expects a symbol or keyword, got:" v]}))
+    {:err ["Unknown tree node in literal-name:" node-sym]}))
+
+(defn- arg-compatible? [^Class param-type arg]
+  (cond
+    (nil? arg) (not (.isPrimitive param-type))
+    (or (symbol? arg) (seq? arg)) true ;; unknown runtime expression
+    (= param-type Object) true
+    (.isInstance param-type arg) true
+    (and (.isPrimitive param-type)
+         (or (and (#{Long/TYPE Integer/TYPE Short/TYPE Byte/TYPE} param-type) (integer? arg))
+             (and (#{Double/TYPE Float/TYPE} param-type) (number? arg))
+             (and (= Boolean/TYPE param-type) (boolean? arg))
+             (and (= Character/TYPE param-type) (char? arg)))) true
+    :else false))
+
+(defn varargs-call-info
+  "Inspect static methods named `method-name` on class `cls-name` for `n-args`
+  arguments (with optional `sample-args` for overload disambiguation). If no
+  non-varargs overload accepts `n-args` but a varargs static method does,
+  returns `{:method m :fixed-count k :component-type Class :component-sym sym}`."
+  ([cls-name method-name n-args]
+   (varargs-call-info cls-name method-name n-args nil))
+  ([cls-name method-name n-args sample-args]
+   (try
+     (let [cls (Class/forName cls-name)
+           methods (filter (fn [^java.lang.reflect.Method m]
+                             (and (Modifier/isStatic (.getModifiers m))
+                                  (= (.getName m) method-name)))
+                           (.getMethods cls))
+           fixed-match? (some (fn [^java.lang.reflect.Method m]
+                                (and (not (.isVarArgs m))
+                                     (= (count (.getParameterTypes m)) n-args)))
+                              methods)]
+       (when-not fixed-match?
+         (let [candidates
+               (for [^java.lang.reflect.Method m methods
+                     :when (.isVarArgs m)
+                     :let [ptypes (.getParameterTypes m)
+                           fixed-count (dec (count ptypes))]
+                     :when (>= n-args fixed-count)
+                     :when (or (nil? sample-args)
+                               (every? true?
+                                       (map arg-compatible?
+                                            (take fixed-count ptypes)
+                                            (take fixed-count sample-args))))]
+                 (let [comp-type (.getComponentType ^Class (last ptypes))]
+                   {:method m
+                    :fixed-count fixed-count
+                    :component-type comp-type
+                    :component-sym (symbol (.getName comp-type))}))]
+           (first (sort-by :fixed-count candidates)))))
+     (catch Throwable _
+       nil))))
+
+(defn- invoke-static-compile-time [cls-name method-name arg-vals]
+  (try
+    (let [va (varargs-call-info cls-name method-name (count arg-vals) arg-vals)
+          lit (fn [v]
+                (if (or (number? v) (string? v) (boolean? v) (nil? v))
+                  v
+                  (list 'quote v)))]
+      (if va
+        (let [{:keys [method fixed-count component-type]} va
+              fixed-args (take fixed-count arg-vals)
+              rest-args (drop fixed-count arg-vals)
+              arr (Array/newInstance ^Class component-type (count rest-args))]
+          (doseq [[i v] (map-indexed vector rest-args)]
+            (Array/set arr i v))
+          (let [all-args (object-array (concat fixed-args [arr]))]
+            (ok (.invoke ^java.lang.reflect.Method method nil all-args))))
+        (let [form (apply list (symbol cls-name method-name) (map lit arg-vals))]
+          (ok (eval form)))))
+    (catch Throwable e
+      {:err ["Compile-time static Java call failed:" cls-name method-name (.getMessage e)]})))
+
+(declare eval-const)
+
+(defn- eval-consts [exprs state]
+  (loop [xs exprs
+         acc []]
+    (if (empty? xs)
+      (ok acc)
+      (let-s [v (eval-const (first xs) state)]
+             (recur (rest xs) (conj acc v))))))
+
+(defn eval-const
+  "Evaluate a D0 compile-time constant expression to a concrete value."
+  [expr state]
+  (cond
+    (integer? expr) (ok (long expr))
+    (number? expr) (ok expr)
+    (boolean? expr) (ok expr)
+    (string? expr) (ok expr)
+
+    (seq? expr)
+    (let [head (first expr)
+          head-str (str head)]
+      (cond
+        (= head-str "d0.core/const")
+        (eval-const (second expr) state)
+
+        (= head-str "d0.core/literal")
+        (literal-value (second expr) state)
+
+        (= head-str "d0.core/literal-name")
+        (literal-name-value (second expr) state)
+
+        (= head-str "d0.core/call")
+        (let [[_ cls-expr method-expr & arg-exprs] expr]
+          (let-s [cls-name (eval-const cls-expr state)
+                  method-name (eval-const method-expr state)
+                  arg-vals (eval-consts arg-exprs state)]
+                 (invoke-static-compile-time (str cls-name) (str method-name) arg-vals)))
+
+        (contains? (get-in state [:registry :const->decl]) head)
+        (let [decl (get-in state [:registry :const->decl head])
+              trait-sym (:trait decl)
+              node-sym (second expr)]
+          (if-not (contains? (:nodes state) node-sym)
+            {:err ["Unknown tree node" node-sym "in constant" head]}
+            (let [ast-node (get (:nodes state) node-sym)]
+              (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
+                      {:keys [member def-bindings]} (dast/resolve-impl-member
+                                                     (:parsed-defs impl)
+                                                     :consts
+                                                     head
+                                                     (:def dast-match)
+                                                     trait-sym
+                                                     ast-node)]
+                     (let [callee-nodes (merge (:captured-nodes impl)
+                                               (zipmap (:tr-args impl) (:args dast-match))
+                                               pat-bindings
+                                               def-bindings)
+                           callee-state (assoc state
+                                               :nodes callee-nodes
+                                               :bindings (or (:captured-bindings impl) {}))]
+                       (eval-const member callee-state))))))
+
+        :else {:err ["Unsupported constant expression:" expr]}))
+
+    :else {:err ["Not a constant expression:" expr]}))
+
+(declare eval-type)
+
+(defn- eval-tuple-elems [elems state]
+  (loop [xs elems
+         acc []]
+    (cond
+      (empty? xs) (ok {:kind :tuple :elements acc})
+
+      (= (first xs) 'd0.core/&)
+      (let-s [parent (eval-type (second xs) state)]
+             (if (= (:kind parent) :tuple)
+               (ok {:kind :tuple :elements (into acc (:elements parent))})
+               {:err ["Expected tuple type after &, got:" parent]}))
+
+      :else
+      (let-s [t (eval-type (first xs) state)]
+             (recur (rest xs) (conj acc t))))))
+
+(defn- eval-struct-fields [fds state]
+  (loop [xs fds
+         acc []]
+    (cond
+      (empty? xs) (ok {:kind :struct :fields acc})
+
+      (= (first xs) 'd0.core/&)
+      (let-s [parent (eval-type (second xs) state)]
+             (if (= (:kind parent) :struct)
+               (ok {:kind :struct :fields (into acc (:fields parent))})
+               {:err ["Expected struct type after &, got:" parent]}))
+
+      :else
+      (let [[name-expr type-expr & more] xs]
+        (let-s [fname (eval-const name-expr state)
+                ftype (eval-type type-expr state)]
+               (if (string? fname)
+                 (recur more (conj acc {:name fname :type ftype}))
+                 {:err ["Struct field name must evaluate to a string, got:" fname]}))))))
+
+(defn eval-type
+  "Evaluate a D0 type expression to a canonical type descriptor:
+  `{:kind :primitive ...}`, `{:kind :tuple :elements [...]}`,
+  `{:kind :struct :fields [{:name ... :type ...} ...]}`, or
+  `{:kind :java :class ...}`."
+  [type-expr state]
+  (cond
+    (contains? primitive-types type-expr)
+    (ok {:kind :primitive :name type-expr})
+
+    (seq? type-expr)
+    (let [head (first type-expr)
+          head-str (str head)]
+      (cond
+        (= head-str "d0.core/tuple")
+        (eval-tuple-elems (rest type-expr) state)
+
+        (= head-str "d0.core/struct")
+        (eval-struct-fields (rest type-expr) state)
+
+        (= head-str "d0.core/java")
+        (let-s [cls-name (eval-const (second type-expr) state)]
+               (if (string? cls-name)
+                 (ok {:kind :java :class cls-name})
+                 {:err ["Java class name must evaluate to a string, got:" cls-name]}))
+
+        (contains? (get-in state [:registry :type->decl]) head)
+        (let [decl (get-in state [:registry :type->decl head])
+              trait-sym (:trait decl)
+              node-sym (second type-expr)]
+          (if-not (contains? (:nodes state) node-sym)
+            {:err ["Unknown tree node" node-sym "in associated type" head]}
+            (let [ast-node (get (:nodes state) node-sym)]
+              (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
+                      {:keys [member def-bindings]} (dast/resolve-impl-member
+                                                     (:parsed-defs impl)
+                                                     :types
+                                                     head
+                                                     (:def dast-match)
+                                                     trait-sym
+                                                     ast-node)]
+                     (let [callee-nodes (merge (:captured-nodes impl)
+                                               (zipmap (:tr-args impl) (:args dast-match))
+                                               pat-bindings
+                                               def-bindings)
+                           callee-state (assoc state
+                                               :nodes callee-nodes
+                                               :bindings (or (:captured-bindings impl) {}))]
+                       (eval-type member callee-state))))))
+
+        :else {:err ["Unsupported type expression:" type-expr]}))
+
+    :else {:err ["Unknown type:" type-expr]}))
+
+(defn- sanitize-ident [s]
+  (str/replace (str s) #"[^a-zA-Z0-9_]" "_"))
+
+(defn- alloc-record-name [used-names base-str]
+  (let [cand (symbol base-str)]
+    (if-not (contains? used-names cand)
+      cand
+      (loop [i 1]
+        (let [c (symbol (str base-str "_" i))]
+          (if-not (contains? used-names c)
+            c
+            (recur (inc i))))))))
+
+(defn intern-record!
+  "Register a deterministic `defrecord` for a `:tuple` or `:struct` type
+  descriptor in `(:shared state)`, deduplicated by canonical shape. Returns
+  `{:name rec-sym :ctor ctor-sym :fields [field-sym ...] :form form}`."
+  [type-desc state]
+  (let [shared (:shared state)
+        [canon-key field-syms base-name]
+        (case (:kind type-desc)
+          :tuple (let [n (count (:elements type-desc))
+                       fs (mapv #(symbol (str "f" %)) (range n))]
+                   [[:tuple n] fs (str "Tuple" n)])
+          :struct (let [fs (mapv #(symbol (:name %)) (:fields type-desc))
+                        suffix (if (empty? fs)
+                                 "empty"
+                                 (str/join "_" (map sanitize-ident fs)))]
+                    [[:struct fs] fs (str "Struct_" suffix)]))]
+    (if-let [existing (get-in @shared [:records-by-key canon-key])]
+      existing
+      (let [used (set (map :name (vals (:records-by-key @shared))))
+            rec-name (alloc-record-name used base-name)
+            ctor-sym (symbol (str "->" rec-name))
+            form `(defrecord ~rec-name ~field-syms)
+            entry {:name rec-name :ctor ctor-sym :fields field-syms :form form}]
+        (swap! shared (fn [s]
+                        (-> s
+                            (assoc-in [:records-by-key canon-key] entry)
+                            (update :record-order conj canon-key))))
+        entry))))
+
+(defn emitted-record-forms
+  "Return the emitted `defrecord` forms in deterministic encounter order."
+  [state]
+  (let [{:keys [records-by-key record-order]} @(:shared state)]
+    (mapv #(:form (get records-by-key %)) record-order)))
