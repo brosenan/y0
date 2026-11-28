@@ -219,12 +219,44 @@
         (remove-ns temp-ns-sym)
         (in-ns (ns-name orig-ns))))))
 
+(def ^:private ignored-meta-keys
+  "Parser and source-location metadata keys ignored during d0spec comparisons."
+  #{:row :col :end-row :end-col :line :column :end-line :end-column :path :start :end})
+
+(defn semantic-meta
+  "Return the non-location metadata map of `x` (e.g. `{:tag long}`), or nil if
+  `x` has no semantic metadata."
+  [x]
+  (when (instance? clojure.lang.IObj x)
+    (when-let [m (meta x)]
+      (let [clean (apply dissoc m ignored-meta-keys)]
+        (when (seq clean) clean)))))
+
+(defn normalize-with-meta
+  "Recursively expose semantic metadata (such as `:tag` type hints) as explicit
+  `{:meta m :form v}` wrappers so Clojure `=` and `deep-diff2` compare both
+  structure and metadata."
+  [form]
+  (let [walked (cond
+                 (vector? form) (mapv normalize-with-meta form)
+                 (seq? form)    (apply list (map normalize-with-meta form))
+                 (map? form)    (into {} (map (fn [[k v]]
+                                                [(normalize-with-meta k)
+                                                 (normalize-with-meta v)])
+                                              form))
+                 (set? form)    (into #{} (map normalize-with-meta form))
+                 :else          form)]
+    (if-let [m (semantic-meta form)]
+      {:meta m :form walked}
+      walked)))
+
 (defn d0-test
   [root-expr c0-ps d0-ps sexprs]
   (let-s [compiled (compile root-expr c0-ps d0-ps)]
-         (let [diff (ddiff/diff sexprs compiled)]
-           (if (= sexprs compiled)
+         (let [expected (normalize-with-meta sexprs)
+               actual   (normalize-with-meta compiled)]
+           (if (= expected actual)
              (compiles? compiled)
              {:err ["The compiled code does not match the expected code:"
-                    (with-out-str (ddiff/pretty-print (ddiff/minimize diff)))]}))))
+                    (with-out-str (ddiff/pretty-print (ddiff/minimize (ddiff/diff expected actual))))]}))))
 

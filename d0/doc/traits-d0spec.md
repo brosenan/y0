@@ -28,7 +28,7 @@ and inspect the function name with `literal-name`.
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [] "test")
+(clojure.core/defn test ^String [] "test")
 ```
 
 ## Dispatching on Trait Arguments (DAST `:matches`)
@@ -63,14 +63,14 @@ The trait argument `t` of `(typeof t)` is extracted from the decorated AST's
 int64 test() { return 42; }
 ```
 ```clojure
-(clojure.core/defn test [] "int64")
+(clojure.core/defn test ^String [] "int64")
 ```
 
 ```go
 float64 test() { return 3.14; }
 ```
 ```clojure
-(clojure.core/defn test [] "float64")
+(clojure.core/defn test ^String [] "float64")
 ```
 
 ## Call-by-Name Method Inlining vs. Eager `let`
@@ -102,7 +102,7 @@ eager single evaluation.
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [a]
+(clojure.core/defn test ^long [a]
   (clojure.core/+
     (clojure.core/+ (clojure.core/+ a 1) (clojure.core/+ a 1))
     (clojure.core/let [v (clojure.core/+ a 2)]
@@ -141,12 +141,12 @@ variadic patterns (`&`) capture the remaining elements.
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [] 8)
+(clojure.core/defn test ^long [] 8)
 ```
 
 ```go
 int32 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [] 4)
+(clojure.core/defn test ^long [] 4)
 ```

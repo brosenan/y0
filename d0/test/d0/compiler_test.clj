@@ -155,8 +155,11 @@
 
 (fact "trait dispatch compiles and executes real C0 arithmetic expressions"
       (let [arith-d0 "(ns c0-arith)
+                      (deftrait c0-type [] (decltype RunType))
+                      (impl [] (c0-type) [:int64_type] (deftype RunType Int64))
+                      (impl [] (c0-type) [:float64_type] (deftype RunType Float64))
                       (deftrait expr-of-type [t]
-                        (declmethod eval [] Int64))
+                        (declmethod eval [] (RunType t)))
                       (impl [t x] (expr-of-type t) [:expr x]
                         (defmethod eval [] (eval x)))
                       (impl [t n] (expr-of-type t) [:int n]
@@ -378,23 +381,23 @@
 
 (fact "recursive C0 function with union/case base case compiles via automatic cycle extraction"
       (let [rec-c0-d0 "(ns rec-c0)
-                       (deftrait c0-expr [] (declmethod eval [] Int64))
-                       (deftrait c0-stmt [] (declmethod exec-stmt [Int64] Int64))
-                       (deftrait c0-stmts [] (declmethod exec-stmts [] Int64))
-                       (deftrait c0-case [] (declmethod eval-case [String Int64] Int64))
-                       (deftrait c0-cases [] (declmethod eval-cases [String] Int64))
-                       (deftrait arg-def [] (declmethod bind-one-param [Int64 Int64] Int64))
+                       (deftrait c0-expr [] (declmethod eval [] (java \"java.lang.Object\")))
+                       (deftrait c0-stmt [] (declmethod exec-stmt [(java \"java.lang.Object\")] (java \"java.lang.Object\")))
+                       (deftrait c0-stmts [] (declmethod exec-stmts [] (java \"java.lang.Object\")))
+                       (deftrait c0-case [] (declmethod eval-case [String (java \"java.lang.Object\")] (java \"java.lang.Object\")))
+                       (deftrait c0-cases [] (declmethod eval-cases [String] (java \"java.lang.Object\")))
+                       (deftrait arg-def [] (declmethod bind-one-param [(java \"java.lang.Object\") (java \"java.lang.Object\")] (java \"java.lang.Object\")))
                        (deftrait param-list []
                          (decltype ParamsTuple)
-                         (declmethod bind-from-tuple [Int64 Int64] Int64))
-                       (deftrait args-list [] (declmethod eval-args [] Int64))
-                       (deftrait function [params ret] (declmethod invoke-fn [Int64] Int64))
+                         (declmethod bind-from-tuple [(tuple (struct \"tag\" String \"val\" Int64)) (java \"java.lang.Object\")] (java \"java.lang.Object\")))
+                       (deftrait args-list [] (declmethod eval-args [] (java \"java.lang.Object\")))
+                       (deftrait function [params ret] (declmethod invoke-fn [(java \"java.lang.Object\")] Int64))
 
                        (impl [ps] (param-list) [:arg_defs & ps]
                          (deftype ParamsTuple (ParamsTuple ps))
                          (defmethod bind-from-tuple [tup body] (bind-from-tuple ps tup body)))
                        (impl [p ps] (param-list) [p & ps]
-                         (deftype ParamsTuple (tuple Int64 & (ParamsTuple ps)))
+                         (deftype ParamsTuple (tuple (struct \"tag\" String \"val\" Int64) & (ParamsTuple ps)))
                          (defmethod bind-from-tuple [tup body]
                            (bind-one-param p (get tup 0) body)))
                        (impl [] (param-list) []
@@ -406,7 +409,7 @@
                            (with (impl [] (c0-expr) v (defmethod eval [] val)) body)))
 
                        (impl [] (args-list) [] (defmethod eval-args [] (new (tuple))))
-                       (impl [a] (args-list) [a] (defmethod eval-args [] (new (tuple Int64) (eval a))))
+                       (impl [a] (args-list) [a] (defmethod eval-args [] (new (tuple (struct \"tag\" String \"val\" Int64)) (eval a))))
 
                        (impl [x] (c0-expr) [:expr x] (defmethod eval [] (eval x)))
                        (impl [n] (c0-expr) [:int n] (defmethod eval [] (literal n)))
@@ -462,3 +465,37 @@
                     }"]
         ;; Verifies recursive C0 function terminates at compile time via cycle extraction AND runs!
         (compile-and-run rec-c0-d0 rec-c0) => {:ok 42}))
+
+;; ## JVM Bytecode Type Hints & Zero-Reflection Verification
+
+(fact "compiled defrecords use unboxed JVM primitive fields and outlined recursive fns implement primitive IFn$LL"
+      (let [d0-code "(ns ex)
+                     (deftrait typeof [t] (declmethod fact [Int64] Int64))
+                     (impl [n t] (typeof t) n
+                       (defmethod fact [k]
+                         (if (<= k 1) 1 (* k (fact n (- k 1))))))
+                     (root-expr test [node x]
+                       (let [rec (new (struct \"n\" Int64 \"d\" Float64 \"ok\" Bool) (fact node x) 1.5 true)]
+                         (if (get rec \"ok\") (get rec \"n\") 0)))"
+            d0-ps (:ok (analyze-d0 d0-code))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            orig-ns *ns*
+            tns (gensym "d0.jvm.")
+            err-sw (java.io.StringWriter.)]
+        (try
+          (binding [*ns* orig-ns *warn-on-reflection* true *err* err-sw]
+            (eval `(ns ~tns (:refer-clojure :exclude [~'test])))
+            (doseq [f forms] (eval f))
+            (str err-sw) => ""
+            (let [^Class rec-cls (ns-resolve (the-ns tns) 'Struct_n_d_ok)
+                  fact-fn @(ns-resolve (the-ns tns) 'fact)
+                  test-fn @(ns-resolve (the-ns tns) 'test)]
+              (.getType (.getField rec-cls "n")) => Long/TYPE
+              (.getType (.getField rec-cls "d")) => Double/TYPE
+              (.getType (.getField rec-cls "ok")) => Boolean/TYPE
+              (instance? clojure.lang.IFn$LL fact-fn) => true
+              (test-fn 5) => 120))
+          (finally
+            (remove-ns tns)
+            (in-ns (ns-name orig-ns))))))

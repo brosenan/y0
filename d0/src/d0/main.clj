@@ -88,6 +88,22 @@
       (pos? success) (println success (green "Succeeded"))
       :else (println (blue "No tests ran")))))
 
+(defn- print-form-with-meta
+  "Print `form` preserving `:tag` metadata on symbols, vectors, and lists
+  (unlike `clojure.pprint/pprint`, which omits metadata on vectors and lists)."
+  [form]
+  (letfn [(fmt [x]
+            (let [tag (when (instance? clojure.lang.IObj x) (:tag (meta x)))
+                  prefix (if tag (str "^" tag " ") "")
+                  body (cond
+                         (vector? x) (str "[" (str/join " " (map fmt x)) "]")
+                         (seq? x)    (str "(" (str/join " " (map fmt x)) ")")
+                         (map? x)    (str "{" (str/join ", " (map (fn [[k v]] (str (fmt k) " " (fmt v))) x)) "}")
+                         (set? x)    (str "#{" (str/join " " (map fmt x)) "}")
+                         :else       (pr-str x))]
+              (str prefix body)))]
+    (println (fmt form))))
+
 (defn -main [& args]
   (if (= (first args) "--compile")
     (let [res (let-s [opts (parse-compile-args (rest args))]
@@ -97,5 +113,5 @@
           (print-error (:err res))
           (System/exit 1))
         (doseq [form (:ok res)]
-          (pprint/pprint form))))
+          (print-form-with-meta form))))
     (main args)))

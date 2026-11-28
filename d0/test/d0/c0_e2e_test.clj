@@ -28,13 +28,19 @@
            comp-res
            (let [orig-ns *ns*
                  temp-ns-sym (gensym "c0.e2e.")
-                 forms (cons `(ns ~temp-ns-sym) (:ok comp-res))
-                 fn-sym (symbol root-name)]
+                 forms (cons `(ns ~temp-ns-sym (:refer-clojure :exclude [~'test])) (:ok comp-res))
+                 fn-sym (symbol root-name)
+                 err-writer (java.io.StringWriter.)]
              (try
-               (binding [*ns* orig-ns]
+               (binding [*ns* orig-ns
+                         *warn-on-reflection* true
+                         *err* err-writer]
                  (doseq [form forms]
                    (eval form))
-                 {:ok ((ns-resolve (the-ns temp-ns-sym) fn-sym))})
+                 (let [warnings (str err-writer)]
+                   (if (seq warnings)
+                     {:err ["Unexpected compiler warning:" warnings]}
+                     {:ok ((ns-resolve (the-ns temp-ns-sym) fn-sym))})))
                (catch Throwable e
                  {:err [(.getMessage e)]})
                (finally

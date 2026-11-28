@@ -281,29 +281,150 @@
             c
             (recur (inc i))))))))
 
+(def primitive-tags
+  "Clojure JVM primitive type-hint symbols."
+  #{'byte 'short 'int 'long 'float 'double 'boolean})
+
+(defn with-tag
+  "Attach `{:tag tag}` metadata to `form` when `tag` is non-nil and `form`
+  supports metadata."
+  [form tag]
+  (if (and (some? tag) (instance? clojure.lang.IObj form))
+    (vary-meta form assoc :tag tag)
+    form))
+
+(declare intern-record!)
+
+(defn d0-type->field-tag
+  "Map a D0 type descriptor to the JVM type-hint symbol used on a `defrecord`
+  field (interning nested struct/tuple records first so definitions stay in
+  dependency order). Returns nil for `java.lang.Object`."
+  [type-desc state]
+  (case (:kind type-desc)
+    :primitive
+    (case (:name type-desc)
+      d0.core/Int8    'byte
+      d0.core/Int16   'short
+      d0.core/Int32   'int
+      d0.core/Int64   'long
+      d0.core/UInt8   'short
+      d0.core/UInt16  'int
+      d0.core/UInt32  'long
+      d0.core/UInt64  'long
+      d0.core/Float32 'float
+      d0.core/Float64 'double
+      d0.core/Bool    'boolean
+      d0.core/String  'String
+      nil)
+
+    (:tuple :struct)
+    (:name (intern-record! type-desc state))
+
+    :java
+    (let [cls (:class type-desc)]
+      (when (and (string? cls) (not= cls "java.lang.Object"))
+        (symbol cls)))
+
+    nil))
+
+(defn d0-type->fn-tag
+  "Map a D0 type descriptor to a Clojure `defn` parameter/return type hint
+  (`long`, `double`, `String`, record class, or Java class). Returns nil for
+  `Bool` (Clojure does not support `^boolean` fn hints) and `java.lang.Object`."
+  [type-desc state]
+  (case (:kind type-desc)
+    :primitive
+    (case (:name type-desc)
+      (d0.core/Int8 d0.core/Int16 d0.core/Int32 d0.core/Int64
+       d0.core/UInt8 d0.core/UInt16 d0.core/UInt32 d0.core/UInt64) 'long
+      (d0.core/Float32 d0.core/Float64) 'double
+      d0.core/String 'String
+      nil)
+
+    (:tuple :struct)
+    (:name (intern-record! type-desc state))
+
+    :java
+    (let [cls (:class type-desc)]
+      (when (and (string? cls) (not= cls "java.lang.Object"))
+        (symbol cls)))
+
+    nil))
+
+(defn d0-type->ref-tag
+  "Map a D0 type descriptor to a reference-only Clojure type hint (safe for
+  `let` bindings, `get` targets, and >4-arg `defn`s; returns nil for JVM
+  primitives and `java.lang.Object`)."
+  [type-desc state]
+  (let [tag (d0-type->fn-tag type-desc state)]
+    (when (and tag (not (contains? primitive-tags tag)))
+      tag)))
+
+(defn java-static-return-type
+  "Inspect static methods named `method-name` on `cls-name` with `n-args`
+  arguments. If all matching overloads share the same return type, return a
+  corresponding D0 type descriptor; otherwise return nil."
+  [cls-name method-name n-args]
+  (try
+    (let [cls (Class/forName cls-name)
+          methods (filter (fn [^java.lang.reflect.Method m]
+                            (and (Modifier/isStatic (.getModifiers m))
+                                 (= (.getName m) method-name)
+                                 (let [cnt (count (.getParameterTypes m))]
+                                   (if (.isVarArgs m)
+                                     (>= n-args (dec cnt))
+                                     (= n-args cnt)))))
+                          (.getMethods cls))
+          ret-types (distinct (map #(.getReturnType ^java.lang.reflect.Method %) methods))]
+      (when (= (count ret-types) 1)
+        (let [^Class rt (first ret-types)]
+          (cond
+            (#{Long/TYPE Integer/TYPE Short/TYPE Byte/TYPE} rt)
+            {:kind :primitive :name 'd0.core/Int64}
+            (#{Double/TYPE Float/TYPE} rt)
+            {:kind :primitive :name 'd0.core/Float64}
+            (= Boolean/TYPE rt)
+            {:kind :primitive :name 'd0.core/Bool}
+            (= String rt)
+            {:kind :primitive :name 'd0.core/String}
+            (and (not (.isPrimitive rt)) (not= Object rt))
+            {:kind :java :class (.getName rt)}
+            :else nil))))
+    (catch Throwable _
+      nil)))
+
 (defn intern-record!
-  "Register a deterministic `defrecord` for a `:tuple` or `:struct` type
-  descriptor in `(:shared state)`, deduplicated by canonical shape. Returns
-  `{:name rec-sym :ctor ctor-sym :fields [field-sym ...] :form form}`."
+  "Register a deterministic type-hinted `defrecord` for a `:tuple` or `:struct`
+  type descriptor in `(:shared state)`, deduplicated by canonical shape and
+  field JVM types. Returns `{:name :ctor :fields :field-tags :form}`."
   [type-desc state]
   (let [shared (:shared state)
-        [canon-key field-syms base-name]
+        [canon-key field-syms field-tags base-name]
         (case (:kind type-desc)
-          :tuple (let [n (count (:elements type-desc))
-                       fs (mapv #(symbol (str "f" %)) (range n))]
-                   [[:tuple n] fs (str "Tuple" n)])
-          :struct (let [fs (mapv #(symbol (:name %)) (:fields type-desc))
+          :tuple (let [elems (:elements type-desc)
+                       n (count elems)
+                       fs (mapv #(symbol (str "f" %)) (range n))
+                       tags (mapv #(d0-type->field-tag % state) elems)]
+                   [[:tuple tags] fs tags (str "Tuple" n)])
+          :struct (let [fds (:fields type-desc)
+                        fs (mapv #(symbol (:name %)) fds)
+                        tags (mapv #(d0-type->field-tag (:type %) state) fds)
                         suffix (if (empty? fs)
                                  "empty"
                                  (str/join "_" (map sanitize-ident fs)))]
-                    [[:struct fs] fs (str "Struct_" suffix)]))]
+                    [[:struct fs tags] fs tags (str "Struct_" suffix)]))]
     (if-let [existing (get-in @shared [:records-by-key canon-key])]
       existing
       (let [used (set (map :name (vals (:records-by-key @shared))))
             rec-name (alloc-record-name used base-name)
             ctor-sym (symbol (str "->" rec-name))
-            form `(defrecord ~rec-name ~field-syms)
-            entry {:name rec-name :ctor ctor-sym :fields field-syms :form form}]
+            hinted-fields (mapv with-tag field-syms field-tags)
+            form `(defrecord ~rec-name ~hinted-fields)
+            entry {:name rec-name
+                   :ctor ctor-sym
+                   :fields hinted-fields
+                   :field-tags field-tags
+                   :form form}]
         (swap! shared (fn [s]
                         (-> s
                             (assoc-in [:records-by-key canon-key] entry)

@@ -35,46 +35,64 @@
 ;; Evaluates a vector of initializer expressions into a flat tuple for struct `new`.
 (deftrait expr-tuple []
   (decltype InitTuple)
-  (declmethod eval-tuple [] Int64))
+  (declmethod eval-tuple [] (java "java.lang.Object")))
 
 ;; Evaluates function call argument lists into nested 2-tuples (cons-list)
 ;; so arbitrary-arity functions (including recursive ones) take a single tuple argument.
 (deftrait args-cons []
-  (declmethod eval-args-cons [] Int64))
+  (declmethod eval-args-cons [] (java "java.lang.Object")))
 
 ;; Unpacks nested 2-tuple arguments and binds each parameter via `with`.
 (deftrait param-list []
-  (declmethod bind-from-cons [Int64 Int64] Int64))
+  (declmethod bind-from-cons [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
+
+(deftrait cons-ops []
+  (declmethod cons-head [(tuple (java "java.lang.Object") (java "java.lang.Object"))]
+              (java "java.lang.Object"))
+  (declmethod cons-tail [(tuple (java "java.lang.Object") (java "java.lang.Object"))]
+              (java "java.lang.Object")))
 
 (deftrait arg-def []
-  (declmethod bind-one-param [Int64 Int64] Int64))
+  (declmethod bind-one-param [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
 
 ;; Core expression evaluation trait.
 (deftrait c0-expr []
-  (declmethod eval [] Int64))
+  (declmethod eval [] (java "java.lang.Object")))
 
-;; Typed expression evaluation (used for untyped initializer lists that rely on
-;; c0.y0's `expr-of-type` target type).
+;; Evaluates a tagged-union expression with its concrete Struct_tag_val type.
+(deftrait c0-union-expr []
+  (declmethod eval-union [] (struct "tag" String "val" (java "java.lang.Object"))))
+
+;; Typed expression evaluation via c0.y0's `typeof` predicate (used for
+;; `qualified_expr` receivers, `implicit_vardef` initializers, and root calls).
+(deftrait typeof [t]
+  (declmethod eval-typeof [] (RunType t)))
+
+;; Typed expression evaluation via c0.y0's `expr-of-type` predicate (used for
+;; untyped initializer lists and explicit `vardef` initializers).
 (deftrait expr-of-type [t]
+  (declmethod eval-typed [] (RunType t))
   (declmethod eval-init-list [] (RunType t)))
 
 ;; Function invocation via c0.y0's `function` predicate and `match-def` on `:func_def`.
 (deftrait function [params ret]
-  (declmethod invoke-fn [Int64] (RunType ret)))
+  (declmethod invoke-fn [(java "java.lang.Object")] (RunType ret)))
 
 ;; Statements and statement sequences (continuation-passing style).
 (deftrait c0-stmt []
-  (declmethod exec-stmt [Int64] Int64))
+  (declmethod exec-stmt [(java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait c0-stmts []
-  (declmethod exec-stmts [] Int64))
+  (declmethod exec-stmts [] (java "java.lang.Object")))
 
 ;; Case expression branches for tagged unions.
 (deftrait c0-case []
-  (declmethod eval-case [String Int64] Int64))
+  (declmethod eval-case [String (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait c0-cases []
-  (declmethod eval-cases [String] Int64))
+  (declmethod eval-cases [String] (java "java.lang.Object")))
 
 ;; ## C0 Types
 
@@ -102,7 +120,7 @@
 
 (impl [uname opts] (struct-member) [:union_def uname & opts]
   (defconst member-name (literal-name uname))
-  (deftype MemberType (struct "tag" String "val" Int64)))
+  (deftype MemberType (struct "tag" String "val" (java "java.lang.Object"))))
 
 (impl [fd fds] (field-defs) [fd & fds]
   (deftype FieldsStruct
@@ -122,13 +140,29 @@
     (new (tuple))))
 
 (impl [e es] (expr-tuple) [e & es]
-  (deftype InitTuple (tuple Int64 & (InitTuple es)))
+  (deftype InitTuple (tuple (java "java.lang.Object") & (InitTuple es)))
   (defmethod eval-tuple []
-    (new (tuple Int64 & (InitTuple es)) (eval e) & (eval-tuple es))))
+    (new (tuple (java "java.lang.Object") & (InitTuple es)) (eval e) & (eval-tuple es))))
+
+(impl [x t] (typeof t) x
+  (defmethod eval-typeof []
+    (eval x)))
+
+(impl [u] (c0-union-expr) u
+  (defmethod eval-union []
+    (eval u)))
 
 (impl [t xs] (expr-of-type t) [:initializer_list & xs]
+  (defmethod eval-typed []
+    (new (RunType t) & (eval-tuple xs)))
   (defmethod eval-init-list []
     (new (RunType t) & (eval-tuple xs))))
+
+(impl [x t] (expr-of-type t) x
+  (defmethod eval-typed []
+    (eval x))
+  (defmethod eval-init-list []
+    (eval x)))
 
 ;; ## Function Argument Passing (Cons-Tuple)
 
@@ -138,7 +172,13 @@
 
 (impl [a as] (args-cons) [a & as]
   (defmethod eval-args-cons []
-    (new (tuple Int64 Int64) (eval a) (eval-args-cons as))))
+    (new (tuple (java "java.lang.Object") (java "java.lang.Object"))
+         (eval a)
+         (eval-args-cons as))))
+
+(impl [x] (cons-ops) x
+  (defmethod cons-head [cell] (get cell 0))
+  (defmethod cons-tail [cell] (get cell 1)))
 
 (impl [ps] (param-list) [:arg_defs & ps]
   (defmethod bind-from-cons [tup body]
@@ -146,8 +186,8 @@
 
 (impl [p ps] (param-list) [p & ps]
   (defmethod bind-from-cons [tup body]
-    (bind-one-param p (get tup 0)
-      (bind-from-cons ps (get tup 1) body))))
+    (bind-one-param p (cons-head p tup)
+      (bind-from-cons ps (cons-tail p tup) body))))
 
 (impl [] (param-list) []
   (defmethod bind-from-cons [tup body]
@@ -196,15 +236,17 @@
 (impl [a] (c0-expr) [:minus a]
   (defmethod eval [] (- (eval a))))
 
-;; Struct field access (`s.x`)
+;; Struct field access (`s.x`) — uses `eval-typeof` so `get` knows the receiver's exact struct type.
 (impl [x m] (c0-expr) [:qualified_expr x m]
   (defmethod eval []
-    (get (eval x) (literal-name m))))
+    (get (eval-typeof x) (literal-name m))))
 
 ;; Tagged union option initializer (`opt = expr`)
 (impl [opt val] (c0-expr) [:option_initializer opt val]
   (defmethod eval []
-    (new (struct "tag" String "val" Int64) (literal-name opt) (eval val))))
+    (new (struct "tag" String "val" (java "java.lang.Object"))
+         (literal-name opt)
+         (eval val))))
 
 ;; Untyped initializer list `{ ... }` falls through to expr-of-type so the whole
 ;; `[:initializer_list ...]` node retains its `expr-of-type` target type decoration.
@@ -220,7 +262,7 @@
 ;; Case expression on a tagged union field
 (impl [v x cases] (c0-expr) [:case_expr v x & cases]
   (defmethod eval []
-    (let [scrut (eval x)]
+    (let [scrut (eval-union x)]
       (with (impl [] (c0-expr) v
               (defmethod eval [] (get scrut "val")))
         (eval-cases cases (get scrut "tag"))))))
@@ -262,14 +304,14 @@
 
 (impl [t v x] (c0-stmt) [:vardef t v x]
   (defmethod exec-stmt [cont]
-    (let [val (eval x)]
+    (let [val (eval-typed x)]
       (with (impl [] (c0-expr) v
               (defmethod eval [] val))
         cont))))
 
 (impl [v x] (c0-stmt) [:implicit_vardef v x]
   (defmethod exec-stmt [cont]
-    (let [val (eval x)]
+    (let [val (eval-typeof x)]
       (with (impl [] (c0-expr) v
               (defmethod eval [] val))
         cont))))
@@ -286,7 +328,7 @@
 ;; ## Root Entry Points
 
 (root-expr test [node]
-  (eval node))
+  (eval-typeof node))
 
 (root-expr main [node]
-  (eval node))
+  (eval-typeof node))

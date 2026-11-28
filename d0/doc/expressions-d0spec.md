@@ -18,7 +18,7 @@ And here is an example:
 int32 test() { return 999; }
 ```
 ```clojure
-(clojure.core/defn test [] 42)
+(clojure.core/defn test ^long [] 42)
 ```
 
 ## Literals
@@ -37,7 +37,7 @@ And here is an example:
 float64 test() { return 0.0; }
 ```
 ```clojure
-(clojure.core/defn test [] 3.141592)
+(clojure.core/defn test ^double [] 3.141592)
 ```
 
 ## `let` Expressions
@@ -58,7 +58,7 @@ And here is an example:
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (clojure.core/let [a 1
                      b a]
     b))
@@ -80,7 +80,7 @@ And here is an example:
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (if 1 2 3))
 ```
 
@@ -97,7 +97,7 @@ Boolean literals `true` and `false` are compiled directly as Clojure booleans.
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (if true 1 2))
 ```
 

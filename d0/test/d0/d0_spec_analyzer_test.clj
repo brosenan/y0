@@ -1,5 +1,5 @@
 (ns d0.d0-spec-analyzer-test
-  (:require [midje.sweet :refer [fact => provided anything contains throws]]
+  (:require [midje.sweet :refer [fact => provided anything contains throws truthy]]
             [d0.compiler :refer [compile]]
             [d0.d0-spec-analyzer :refer [process-d0-spec
                                          analyze-d0 analyze-c0 parse-clojure
@@ -444,3 +444,43 @@
  (d0-test :root-expr :c0-ps :d0-ps ['(defn main [args] 42)]) => {:err ["compilation failed"]}
  (provided
   (compile :root-expr :c0-ps :d0-ps) => {:err ["compilation failed"]}))
+
+;; ### Comparing Metadata (Type Hints)
+;;
+;; `d0-test` compares semantic metadata (such as `:tag` type hints on symbols,
+;; parameter vectors, and sub-expressions) while ignoring parser source-location
+;; metadata (`:row`, `:col`, etc.).
+
+;; Matching type hints succeed even when the expected forms carry parser
+;; location metadata.
+(fact
+ (def hinted-expected (:ok (parse-clojure "(clojure.core/defn main ^long [^long x] x)"))) => truthy
+ (d0-test :root-expr :c0-ps :d0-ps hinted-expected) => {:ok nil}
+ (provided
+  (compile :root-expr :c0-ps :d0-ps) =>
+  {:ok [(list 'clojure.core/defn 'main
+              (with-meta [(with-meta 'x {:tag 'long})] {:tag 'long})
+              'x)]}))
+
+;; Missing or mismatched type hints cause `d0-test` to fail with a diff
+;; highlighting the metadata difference.
+(fact
+ (def missing-hint-res
+   (d0-test :root-expr :c0-ps :d0-ps hinted-expected)) => #'missing-hint-res
+ (provided
+  (compile :root-expr :c0-ps :d0-ps) =>
+  {:ok ['(clojure.core/defn main [x] x)]})
+ (-> missing-hint-res :err first) => "The compiled code does not match the expected code:"
+ (-> missing-hint-res :err second) => string?)
+
+(fact
+ (def wrong-hint-expected (:ok (parse-clojure "(clojure.core/defn main ^long [^double x] x)"))) => truthy
+ (def wrong-hint-res
+   (d0-test :root-expr :c0-ps :d0-ps wrong-hint-expected)) => #'wrong-hint-res
+ (provided
+  (compile :root-expr :c0-ps :d0-ps) =>
+  {:ok [(list 'clojure.core/defn 'main
+              (with-meta [(with-meta 'x {:tag 'long})] {:tag 'long})
+              'x)]})
+ (-> wrong-hint-res :err first) => "The compiled code does not match the expected code:"
+ (-> wrong-hint-res :err second) => string?)

@@ -141,7 +141,7 @@ int64 test() {
 }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (clojure.core/let [val 10]
     (clojure.core/let [val_1 (clojure.core/+ val 5)]
       (clojure.core/* val val_1))))
@@ -159,7 +159,7 @@ int64 test() {
 }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (clojure.core/let [val 3]
     (clojure.core/let [arg val]
       (clojure.core/let [arg_1 4]
@@ -181,7 +181,7 @@ int64 test() {
 }
 ```
 ```clojure
-(clojure.core/defn test []
+(clojure.core/defn test ^long []
   (clojure.core/let [val 100]
     (clojure.core/let [arg 1]
       (clojure.core/let [arg_1 val]

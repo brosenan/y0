@@ -3,7 +3,7 @@
 Non-cyclic `D0` method calls inline directly along the AST. When a method call
 re-enters an active `(method, node)` frame on the compilation stack, the
 compiler automatically breaks the cycle by extracting the frame into a
-recursive Clojure function (`declare` + `defn`).
+type-hinted recursive Clojure function (`declare` + `defn`).
 
 ## Self-Recursive Method Extraction
 
@@ -28,11 +28,11 @@ int64 test() { return 0; }
 ```
 ```clojure
 (clojure.core/declare fact)
-(clojure.core/defn fact [k]
+(clojure.core/defn fact ^long [^long k]
   (if (clojure.core/<= k 1)
     1
     (clojure.core/* k (fact (clojure.core/- k 1)))))
-(clojure.core/defn test [x]
+(clojure.core/defn test ^long [x]
   (fact x))
 ```
 
@@ -64,7 +64,7 @@ int64 test() { return 0; }
 ```
 ```clojure
 (clojure.core/declare is-even)
-(clojure.core/defn is-even [k]
+(clojure.core/defn is-even [^long k]
   (if (clojure.core/= k 0)
     true
     (if (clojure.core/= (clojure.core/- k 1) 0)
@@ -96,6 +96,6 @@ A non-cyclic method call does not emit any auxiliary `defn`.
 int64 test() { return 0; }
 ```
 ```clojure
-(clojure.core/defn test [x]
+(clojure.core/defn test ^long [x]
   (clojure.core/+ x x))
 ```
