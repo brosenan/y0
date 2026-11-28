@@ -18,6 +18,7 @@
     (instance? clojure.lang.Atom term) (recur @term)
     (int? term) :int
     (double? term) :float
+    (boolean? term) :bool
     (string? term) :string
     (symbol? term) :symbol
     (keyword? term) :keyword

@@ -349,6 +349,23 @@ In addition to keywords, patterns can also be symbols.
 Success
 ```
 
+If a bare symbol pattern is listed in the free-variables list, it acts as a
+wildcard matching any tree node and binds that variable as a tree-node in the
+body of the `impl` block.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod foo [] String))
+
+(impl [v] (my-trait) v
+  (defmethod foo [] (literal v)))
+```
+```status
+Success
+```
+
 #### Complex Patterns
 
 Patterns can consist of vectors (`[]`) or lists (`()`). For each, they can be
@@ -571,7 +588,7 @@ trait.
 (impl [] (my-trait) [])
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vetor :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:vetor :empty}}) in predicate impl with arity 1
+ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vector :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:vector :empty}}) in predicate impl with arity 1
 ```
 
 ```clojure
@@ -625,6 +642,21 @@ uniqueness.
 ```
 ```status
 ERROR: The rule for (impl {:trait example/my-trait, :pattern {:list :nonempty, :head :any, :tail :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:list :nonempty, :head :any, :tail :empty}}) in predicate impl with arity 1
+```
+
+Similarly, two wildcard free-variable patterns for the same trait conflict
+regardless of the variable name.
+
+```clojure
+(ns example)
+
+(deftrait my-trait [])
+
+(impl [v] (my-trait) v)
+(impl [w] (my-trait) w)
+```
+```status
+ERROR: The rule for (impl {:trait example/my-trait, :pattern :any}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern :any}) in predicate impl with arity 1
 ```
 
 ```clojure
@@ -1512,7 +1544,7 @@ ERROR: Invalid expression invalid-expression in definition of method foo in (imp
 
 ### Literals
 
-Numeric and string literals are valid expressions.
+Numeric, boolean and string literals are valid expressions.
 
 ```clojure
 (ns example)
@@ -1520,11 +1552,15 @@ Numeric and string literals are valid expressions.
 (deftrait my-trait []
   (declmethod int-literal [] Int64)
   (declmethod float-literal [] Float64)
+  (declmethod bool-true [] Bool)
+  (declmethod bool-false [] Bool)
   (declmethod string-literal [] String))
 
 (impl [] (my-trait) :pattern
   (defmethod int-literal [] 42)
   (defmethod float-literal [] 3.1415)
+  (defmethod bool-true [] true)
+  (defmethod bool-false [] false)
   (defmethod string-literal [] "foobar"))
 ```
 ```status
@@ -2442,6 +2478,7 @@ Literals of all types are constant expressions.
 (deftrait my-trait []
   (declmethod int-const [] Int64)
   (declmethod float-const [] Float64)
+  (declmethod bool-const [] Bool)
   (declmethod str-const [] String))
 
 (impl [] (my-trait) :pattern
@@ -2449,6 +2486,8 @@ Literals of all types are constant expressions.
     (const 42))
   (defmethod float-const []
     (const 3.141592))
+  (defmethod bool-const []
+    (const true))
   (defmethod str-const []
     (const "Hello")))
 ```

@@ -23,10 +23,15 @@
      (assert (trait-params params))
      (assert (given (def-tree-nodes params)
                     (trait-decls decls)))
-     (def-trait-decls decls)
+     (def-trait-decls name decls)
      (fact (trait-decls-list name decls))
+     (fact (d0.pred/trait name params decls))
      (all [args] (trait (name & args) name args) <-
           (trait-args args params name)))
+
+(all [name params decls]
+     (d0.pred/trait name params decls
+                    ! name "is not a defined trait"))
 
 (all [tr n args] (trait tr n args ! tr "is not a trait"))
 
@@ -84,45 +89,60 @@
 (all [] (method-param-decls []))
 
 ;; #### Trait Declarations as Global Definitions
-(all [d ds] (def-trait-decls (d & ds)) =>
-     d
-     (def-trait-decls ds))
-(all [t]
-     (d0.core/decltype t) =>
+(all [tr-name d ds] (def-trait-decls tr-name (d & ds)) =>
+     (def-trait-decl tr-name d)
+     (def-trait-decls tr-name ds))
+(all [tr-name t]
+     (def-trait-decl tr-name (d0.core/decltype t)) =>
      (all [node] (type (t node)) <-
-          (tree-node node)))
-(all [name params ret]
-     (d0.core/declmethod name params ret) =>
-     (fact (method-decl name params ret)))
+          (tree-node node))
+     (fact (d0.pred/decltype t tr-name)))
+(all [tr-name name params ret]
+     (def-trait-decl tr-name (d0.core/declmethod name params ret)) =>
+     (fact (method-decl name params ret))
+     (fact (d0.pred/declmethod name tr-name params ret)))
 
 ;; #### Constant Declarations
 (all [name] (trait-decl (d0.core/declconst name)) <-
      (inspect name :symbol ! "Invalid constant name." name "is not a symbol"))
 
-(all [name] (d0.core/declconst name) =>
+(all [tr-name name] (def-trait-decl tr-name (d0.core/declconst name)) =>
      (all [n] (const-expr (name n)))
      (all [n] (expression (name n)) <-
-          (tree-node n ! "referencing constant" name)))
+          (tree-node n ! "referencing constant" name))
+     (fact (d0.pred/declconst name tr-name)))
+
+(all [t tr-name]
+     (d0.pred/decltype t tr-name ! t "is not a declared associated type"))
+(all [name tr-name params ret]
+     (d0.pred/declmethod name tr-name params ret ! name "is not a declared method"))
+(all [name tr-name]
+     (d0.pred/declconst name tr-name ! name "is not a declared constant"))
 
 ;; ## Implementation Blocks
-(all [vars tr tr-name pattern defs pattern-map]
+(all [vars tr tr-name tr-args pattern defs pattern-map]
      (d0.core/impl vars tr pattern & defs) =>
-     (assert (given (def-free-vars vars)
-                    (exist [tr-args]
+     (assert (exist [pattern-vars]
+                    (given (def-free-vars vars)
                            (trait tr tr-name tr-args)
-                           (exist [pattern-vars]
-                                  (tree-node-pattern pattern pattern-map pattern-vars)
-                                  (exist [decls]
-                                         (trait-decls-list tr-name decls)
-                                         (exist [tr-args-vec]
-                                                (to-vec tr-args tr-args-vec)
-                                                (given (def-tree-nodes tr-args-vec)
-                                                       (given (def-tree-nodes pattern-vars)
-                                                              (defs-match-decls defs decls)))))))))
+                           (tree-node-pattern pattern pattern-map pattern-vars))
+                    (exist [decls]
+                           (trait-decls-list tr-name decls)
+                           (exist [tr-args-vec]
+                                  (to-vec tr-args tr-args-vec)
+                                  (given (def-tree-nodes tr-args-vec)
+                                         (given (def-tree-nodes pattern-vars)
+                                                (defs-match-decls defs decls)))))))
      (fact (impl {:trait tr-name
-                  :pattern pattern-map})))
+                  :pattern pattern-map}))
+     (fact (d0.pred/impl {:trait tr-name
+                          :pattern pattern-map}
+                         vars tr-args pattern defs)))
 
 (all [m] (impl m))
+(all [key vars tr-args pattern defs]
+     (d0.pred/impl key vars tr-args pattern defs
+                   ! key "is not a defined implementation"))
 
 ;; ### Matching definitions to declarations
 (all [defs decls]
@@ -219,6 +239,7 @@
 (all [v vs] (def-free-vars [v & vs]) =>
      (fact (free-var v))
      (all [vs] (form-header v :any vs [v & vs]))
+     (fact (symbol-pattern v :any [v]))
      (def-free-vars vs))
 
 ;; ### Tree node patterns
@@ -231,11 +252,14 @@
      (tree-node-pattern-kind k p m vs
                              ! k "is not a valid tree-node pattern given" p))
 (all [p] (tree-node-pattern-kind :keyword p {:keyword p} []))
-(all [p] (tree-node-pattern-kind :symbol p {:symbol p} []))
+(all [p m vs] (tree-node-pattern-kind :symbol p m vs) <-
+     (symbol-pattern p m vs))
 (all [p m vs] (tree-node-pattern-kind :list p m vs) <-
      (form-or-list-pattern p m vs))
 (all [p m vs] (tree-node-pattern-kind :vector p m vs) <-
      (form-or-vec-pattern p m vs))
+
+(all [p] (symbol-pattern p {:symbol p} []))
 
 (all [p m vs] (form-or-list-pattern p m vs ! p "is an invalid form or list pattern"))
 (all [a as hm arity vs] (form-or-list-pattern (a & as) {:list :nonempty
@@ -253,7 +277,7 @@
                                                        :tail arity} vs) <-
      (form-tail as arity)
      (form-header a hm as vs))
-(fact (form-or-vec-pattern [] {:vetor :empty} []))
+(fact (form-or-vec-pattern [] {:vector :empty} []))
 
 
 (all [h vs' vs] (form-header h {:value h} vs' vs) <-
@@ -348,6 +372,7 @@
 (all [k x] (expression-kind k x ! "Invalid expression" x))
 (all [x] (expression-kind :int x))
 (all [x] (expression-kind :float x))
+(all [x] (expression-kind :bool x))
 (all [x] (expression-kind :string x))
 
 ;; ### Method calls
@@ -383,7 +408,7 @@
      (expression (d0.core/let bindings expr)) <-
      (let-bindings bindings expr))
 
-(all [bindings expr] (let-bindings bindings expr ! "Invalid let bindings" binding))
+(all [bindings expr] (let-bindings bindings expr ! "Invalid let bindings" bindings))
 (all [var vexpr bindings expr]
      (let-bindings [var vexpr & bindings] expr) <-
      (inspect var :symbol ! "Invalid variable name" var "(symbol expected) in binding of let expression")
@@ -475,6 +500,7 @@
 (all [k x] (const-expr-kind k x ! x "is not a constant expression"))
 (all [x] (const-expr-kind :int x))
 (all [x] (const-expr-kind :float x))
+(all [x] (const-expr-kind :bool x))
 (all [x] (const-expr-kind :string x))
 
 (all [class method args] (const-expr (d0.core/call class method & args)) <-
