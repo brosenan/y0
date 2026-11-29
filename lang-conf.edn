@@ -165,6 +165,12 @@
        :file-ext "c0"
        ;; The modules that define the language's semantics
        :y0-modules ["c0"]
+       ;; The modules that define the language's dynamic semantics (D0)
+       :d0-modules ["c0"]
+       ;; Synthetic entry module template for compiling standalone executables
+       :d0-entry {:import "import %s;\n"
+                  :code "void d0_entry() { %s(); }"
+                  :extract [:last 4 1 1]}
        ;; Read files using Clojure's slurp function.
        :reader :slurp
        ;; Stringify by extracting text from the source file

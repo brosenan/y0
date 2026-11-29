@@ -1,0 +1,222 @@
+* [Executable JAR Compilation (`d0.loader`, `d0.jar-builder`,-`d0.cli`)](#executable-jar-compilation-(`d0.loader`,-`d0.jar-builder`,-`d0.cli`))
+  * [Single-File-C0-Program-Compiled to a Standalone Executable JAR](#single-file-c0-program-compiled-to a standalone executable jar)
+  * [Multi-File-C0-Program-with Cross-File-Imports](#multi-file-c0-program-with-cross-file-imports)
+  * [Language Directory Packaged as a `.zip` Archive](#language-directory-packaged-as-a `.zip` archive)
+  * [Language-Agnostic-Compilation-(Custom-Mini-Language-with-CLI-Arguments)](#language-agnostic-compilation-(custom-mini-language-with-cli-arguments))
+  * [CLI Validation & Static Error Reporting](#cli-validation-&-static-error reporting)
+```clojure
+(ns d0.jar-builder-test
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :refer [sh]]
+            [clojure.string :as str]
+            [d0.cli :as cli]
+            [d0.loader :as loader]
+            [midje.sweet :refer [fact =>]])
+  (:import [java.io File FileOutputStream]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]
+           [java.util.zip ZipEntry ZipOutputStream]))
+
+(defn- make-temp-dir [prefix]
+  (.toFile (Files/createTempDirectory prefix (into-array FileAttribute []))))
+
+(defn- zip-dir! [^File src-dir ^File zip-file]
+  (let [root-path (.toPath src-dir)]
+    (with-open [zos (ZipOutputStream. (FileOutputStream. zip-file))]
+      (doseq [^File f (file-seq src-dir)
+              :when (.isFile f)]
+        (let [rel (str (.relativize root-path (.toPath f)))]
+          (.putNextEntry zos (ZipEntry. rel))
+          (with-open [is (io/input-stream f)]
+            (io/copy is zos))
+          (.closeEntry zos))))))
+
+(defn- run-jar [jar-path & args]
+  (apply sh "java" "-jar" jar-path args))
+
+(def ^:private c0-lang-dir
+  (.getAbsolutePath (io/file "examples/c0-lang")))
+
+```
+# Executable JAR Compilation (`d0.loader`, `d0.jar-builder`, `d0.cli`)
+
+## Single-File C0 Program Compiled to a Standalone Executable JAR
+
+```clojure
+(fact "compiles a C0 program with while/if/structs into a standalone executable JAR and runs it"
+      (let [tmp (make-temp-dir "d0-jar-c0-")]
+        (try
+          (let [src (io/file tmp "collatz.c0")
+                out (io/file tmp "collatz.jar")]
+            (spit src
+                  "int64 collatz_steps(int64 start) {
+                     int64 n = start;
+                     int64 steps = 0;
+                     while (n != 1) {
+                       if (n % 2 == 0) {
+                         n = n / 2;
+                       } else {
+                         n = 3 * n + 1;
+                       }
+                       steps = steps + 1;
+                     }
+                     return steps;
+                   }
+                   int64 main() {
+                     return collatz_steps(27);
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 0
+              (.exists out) => true
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                (str/trim out) => "111"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## Multi-File C0 Program with Cross-File Imports
+
+```clojure
+(fact "compiles a multi-file C0 program using imports into an executable JAR"
+      (let [tmp (make-temp-dir "d0-jar-multi-")]
+        (try
+          (let [lib (io/file tmp "mathlib.c0")
+                app (io/file tmp "app.c0")
+                out (io/file tmp "app.jar")]
+            (spit lib
+                  "type Pair = struct { int64 a; int64 b; };
+                   int64 dot(Pair p) {
+                     return p.a * p.a + p.b * p.b;
+                   }")
+            (spit app
+                  "import mathlib;
+                   int64 main() {
+                     Pair p = { 3, 4 };
+                     return dot(p);
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath lib)
+                                    (.getAbsolutePath app)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                (str/trim out) => "25"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## Language Directory Packaged as a `.zip` Archive
+
+```clojure
+(fact "accepts a .zip archive as --language-dir"
+      (let [tmp (make-temp-dir "d0-jar-zip-")]
+        (try
+          (let [zip-file (io/file tmp "c0-lang.zip")
+                src (io/file tmp "hello.c0")
+                out (io/file tmp "hello.jar")]
+            (zip-dir! (io/file c0-lang-dir) zip-file)
+            (spit src "int64 main() { return 42; }")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath zip-file)
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                (str/trim out) => "42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## Language-Agnostic Compilation (Custom Mini-Language with CLI Arguments)
+
+```clojure
+(fact "compiles a custom non-C0 language from its own language directory and passes CLI args"
+      (let [tmp (make-temp-dir "d0-jar-custom-")]
+        (try
+          (let [lang-dir (io/file tmp "mini-lang")
+                src (io/file tmp "prog.mini")
+                out (io/file tmp "prog.jar")]
+            (.mkdirs lang-dir)
+            (spit (io/file lang-dir "lang-conf.edn")
+                  "{\"mini\" {:parser :edn
+                             :root-refer-map :root-symbols
+                             :root-symbols [defmain add entry]
+                             :root-namespace \"mini.core\"
+                             :resolver :prefix-list
+                             :relative-path-resolution :dots
+                             :file-ext \"mini\"
+                             :y0-modules [\"mini\"]
+                             :d0-modules [\"mini\"]
+                             :d0-entry {:code \"(ns d0_entry) (entry [:entry])\"
+                                        :extract [:last 1]}
+                             :reader :slurp
+                             :decorate :true
+                             :stylesheet [{}]}}")
+            (spit (io/file lang-dir "mini.y0")
+                  "(ns mini (:declare mini.core))
+                   (all [x e] (main-body x e ! \"No defmain defined\"))
+                   (all [e] (mini.core/defmain e) =>
+                        (fact (main-body [:entry] e)))
+                   (all [k] (mini.core/entry k) =>
+                        (assert (exist [e] (main-body k e))))")
+            (spit (io/file lang-dir "mini.d0")
+                  "(ns mini (:declare mini.core))
+                   (deftrait mini-expr []
+                     (declmethod eval-m [] Int64))
+                   (deftrait main-body [e]
+                     (declmethod run-main [(java \"java.lang.Object\")] String))
+                   (impl [n] (mini-expr) n
+                     (defmethod eval-m [] (literal n)))
+                   (impl [a b] (mini-expr) (mini.core/add a b)
+                     (defmethod eval-m [] (+ (eval-m a) (eval-m b))))
+                   (impl [e x] (main-body e) x
+                     (defmethod run-main [args]
+                       (call \"java.lang.String\" \"format\" \"%s:%d\"
+                             (call \"clojure.lang.RT\" \"first\" args)
+                             (eval-m e))))
+                   (root-expr main [node args]
+                     (run-main node args))")
+            (spit src "(ns prog) (defmain (add 20 22))")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath lang-dir)
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              ;; Verify compilation succeeds or inspect error
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "answer")]
+                exit => 0
+                (str/trim out) => "answer:42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## CLI Validation & Static Error Reporting
+
+```clojure
+(fact "CLI reports clear errors on missing flags or invalid source programs"
+      (:exit-code (cli/run-cli ["-h"])) => 0
+      (:exit-code (cli/run-cli ["-o" "/tmp/out.jar" "a.c0"])) => 1
+      (:exit-code (cli/run-cli ["--language-dir" c0-lang-dir "a.c0"])) => 1
+      (let [tmp (make-temp-dir "d0-jar-err-")]
+        (try
+          (let [bad-src (io/file tmp "bad.c0")
+                out (io/file tmp "bad.jar")]
+            (spit bad-src "int64 main() { bool x = 1; return 0; }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath bad-src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 1
+              (some? (:err res)) => true
+              (.exists out) => false))
+          (finally
+            (loader/delete-recursively! tmp)))))
+```
+
