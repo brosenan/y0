@@ -2740,3 +2740,113 @@ Success
 ```status
 ERROR: The rule for (root-expr main node ...) conflicts with a previous rule defining (root-expr main node ...) in predicate root-expr with arity 4
 ```
+
+## Mutable Values
+
+To support imperative source-language semantics (such as mutable variables and
+loop counters) without dropping down to raw Java interop, `D0` provides a
+parametric `(mutable T)` type, 1-argument `(get m)` to read a mutable cell, and
+`(let! [var vexpr ...] expr)` to mutate existing cells before evaluating `expr`.
+
+### The `mutable` Type
+
+`(mutable T)` is a valid type whenever `T` is a valid type.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod make-counter [Int64] (mutable Int64)))
+```
+```status
+Success
+```
+
+The inner type argument of `mutable` must be a valid type.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod make-counter [Int64] (mutable not-a-type)))
+```
+```status
+ERROR: not-a-type is not a declared type in (deftrait my-trait [] ...)
+```
+
+### Constructing, Reading, and Mutating Cells
+
+A mutable cell is constructed with `(new (mutable T) init-val)`, read with
+`(get cell)`, and updated with `(let! [cell new-val] expr)`.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod bump [Int64] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod bump [x]
+    (let [c (new (mutable Int64) x)]
+      (let! [c (+ (get c) 1)]
+        (get c)))))
+```
+```status
+Success
+```
+
+`let!` also accepts multiple sequential assignment pairs in its binding vector.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod swap-sum [Int64 Int64] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod swap-sum [x y]
+    (let [a (new (mutable Int64) x)
+          b (new (mutable Int64) y)]
+      (let! [a (+ (get a) 1)
+             b (+ (get b) 2)]
+        (+ (get a) (get b))))))
+```
+```status
+Success
+```
+
+Unlike `let`, `let!` does not introduce new variables: each assignment target
+must already be a valid expression in scope.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod bad [] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod bad []
+    (let! [missing 1]
+      0)))
+```
+```status
+ERROR: Invalid expression missing in target of let! assignment in definition of method bad in (impl [] (my-trait) ...)
+```
+
+The binding vector of `let!` must have an even number of elements.
+
+```clojure
+(ns example)
+
+(deftrait my-trait []
+  (declmethod bad [Int64] Int64))
+
+(impl [] (my-trait) :pattern
+  (defmethod bad [x]
+    (let [c (new (mutable Int64) x)]
+      (let! [c]
+        (get c)))))
+```
+```status
+ERROR: An odd number of elements in a let!-bindings block. c has no assigned value in definition of method bad in (impl [] (my-trait) ...)
+```

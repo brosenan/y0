@@ -340,6 +340,10 @@
      (expression cls)
      (const-expr cls ! "in class name expression"))
 
+;; ### Mutable Types
+(all [t] (type (d0.core/mutable t)) <-
+     (type t))
+
 ;; ## Parse-tree nodes
 (all [n] (tree-node n
                     ! n "does not represent a parse-tree node in this context"))
@@ -419,6 +423,22 @@
      (expression expr))
 (all [var expr] (let-bindings [var] expr
                          ! "An odd number of elements in a let-bindings block." var "has no assigned value"))
+
+;; ### Mutable Assignment (`let!`)
+(all [bindings expr]
+     (expression (d0.core/let! bindings expr)) <-
+     (let!-bindings bindings expr))
+
+(all [bindings expr] (let!-bindings bindings expr ! "Invalid let! bindings" bindings))
+(all [var vexpr bindings expr]
+     (let!-bindings [var vexpr & bindings] expr) <-
+     (expression var ! "in target of let! assignment")
+     (expression vexpr ! "in assignment to" var)
+     (let!-bindings bindings expr))
+(all [expr] (let!-bindings [] expr) <-
+     (expression expr))
+(all [var expr] (let!-bindings [var] expr
+                          ! "An odd number of elements in a let!-bindings block." var "has no assigned value"))
 
 ;; ### If Expressions
 (all [cond then else]
@@ -525,6 +545,9 @@
 (all [t args] (expression (d0.core/new t & args)) <-
      (type t)
      (expressions args))
+
+(all [expr] (expression (d0.core/get expr)) <-
+     (expression expr))
 
 (all [expr key] (expression (d0.core/get expr key)) <-
      (expression expr)

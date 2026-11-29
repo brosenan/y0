@@ -240,6 +240,12 @@
                  (ok {:kind :java :class cls-name})
                  {:err ["Java class name must evaluate to a string, got:" cls-name]}))
 
+        (= head-str "d0.core/mutable")
+        (if (= (count (rest type-expr)) 1)
+          (let-s [inner (eval-type (second type-expr) state)]
+                 (ok {:kind :mutable :inner inner}))
+          {:err ["mutable expects exactly 1 type argument, got:" (rest type-expr)]})
+
         (contains? (get-in state [:registry :type->decl]) head)
         (let [decl (get-in state [:registry :type->decl head])
               trait-sym (:trait decl)
@@ -310,6 +316,25 @@
   (when (and (string? cls) (not= cls "java.lang.Object"))
     (get java-array-class->tag cls (symbol cls))))
 
+(defn mutable-array-info
+  "Return JVM 1-element array backing metadata `{:tag :ctor :cast}` for a
+  `(mutable inner)` type descriptor."
+  [inner]
+  (if (= (:kind inner) :primitive)
+    (case (:name inner)
+      (d0.core/Int8 d0.core/Int16 d0.core/Int32 d0.core/Int64
+       d0.core/UInt8 d0.core/UInt16 d0.core/UInt32 d0.core/UInt64)
+      {:tag 'longs :ctor 'clojure.lang.Numbers/long_array :cast 'clojure.lang.RT/longCast}
+
+      (d0.core/Float32 d0.core/Float64)
+      {:tag 'doubles :ctor 'clojure.lang.Numbers/double_array :cast 'clojure.lang.RT/doubleCast}
+
+      d0.core/Bool
+      {:tag 'booleans :ctor 'clojure.lang.Numbers/boolean_array :cast 'clojure.lang.RT/booleanCast}
+
+      {:tag 'objects :ctor 'clojure.lang.RT/object_array :cast nil})
+    {:tag 'objects :ctor 'clojure.lang.RT/object_array :cast nil}))
+
 (defn d0-type->field-tag
   "Map a D0 type descriptor to the JVM type-hint symbol used on a `defrecord`
   field (interning nested struct/tuple records first so definitions stay in
@@ -338,12 +363,16 @@
     :java
     (java-class->tag (:class type-desc))
 
+    :mutable
+    (:tag (mutable-array-info (:inner type-desc)))
+
     nil))
 
 (defn d0-type->fn-tag
   "Map a D0 type descriptor to a Clojure `defn` parameter/return type hint
-  (`long`, `double`, `String`, record class, or Java class). Returns nil for
-  `Bool` (Clojure does not support `^boolean` fn hints) and `java.lang.Object`."
+  (`long`, `double`, `String`, record class, array tag, or Java class). Returns
+  nil for `Bool` (Clojure does not support `^boolean` fn hints) and
+  `java.lang.Object`."
   [type-desc state]
   (case (:kind type-desc)
     :primitive
@@ -359,6 +388,9 @@
 
     :java
     (java-class->tag (:class type-desc))
+
+    :mutable
+    (:tag (mutable-array-info (:inner type-desc)))
 
     nil))
 

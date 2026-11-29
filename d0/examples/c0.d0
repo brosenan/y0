@@ -5,7 +5,7 @@
 ;;   and type aliases (including chained aliases)
 ;; - Integer, floating-point, and boolean literals, unary - / !, binary +, -, *, /, %,
 ;;   comparisons (==, !=, <, <=, >, >=), and logical operators (&&, ||)
-;; - Mutable local variables (vardef + assign via unboxed 1-element typed arrays)
+;; - Mutable local variables (vardef + assign via D0's `mutable` type and `let!`)
 ;;   and immutable implicit variables (implicit_vardef)
 ;; - Control flow: `if`, `if ... else` / `else if`, and `while` blocks (with
 ;;   automatic cycle-breaking function extraction and lambda-lifting)
@@ -19,21 +19,13 @@
 
 ;; ## Trait Declarations
 
-;; Maps C0 type AST nodes to D0 runtime types and typed 1-element mutable cell operations.
+;; Maps C0 type AST nodes to D0 runtime types.
 (deftrait c0-type []
-  (decltype RunType)
-  (declmethod make-cell [(java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod read-cell [(java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod write-cell [(java "java.lang.Object") (java "java.lang.Object")]
-              (java "java.lang.Object")))
+  (decltype RunType))
 
 ;; Resolves C0 type aliases via c0.y0's (type-alias alias t) predicate.
 (deftrait type-alias [t]
-  (decltype AliasedRunType)
-  (declmethod alias-make-cell [(java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod alias-read-cell [(java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod alias-write-cell [(java "java.lang.Object") (java "java.lang.Object")]
-              (java "java.lang.Object")))
+  (decltype AliasedRunType))
 
 ;; Extracts field name and runtime type for each struct member (field_def or union_def).
 (deftrait struct-member []
@@ -128,91 +120,49 @@
 (deftrait c0-cases []
   (declmethod eval-cases [String] (java "java.lang.Object")))
 
-;; ## C0 Types & Typed Mutable Cells
+;; ## C0 Types
 
 (impl [] (c0-type) [:int8_type]
-  (deftype RunType Int8)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType Int8))
 
 (impl [] (c0-type) [:int16_type]
-  (deftype RunType Int16)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType Int16))
 
 (impl [] (c0-type) [:int32_type]
-  (deftype RunType Int32)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType Int32))
 
 (impl [] (c0-type) [:int64_type]
-  (deftype RunType Int64)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType Int64))
 
 (impl [] (c0-type) [:uint8_type]
-  (deftype RunType UInt8)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType UInt8))
 
 (impl [] (c0-type) [:uint16_type]
-  (deftype RunType UInt16)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType UInt16))
 
 (impl [] (c0-type) [:uint32_type]
-  (deftype RunType UInt32)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType UInt32))
 
 (impl [] (c0-type) [:uint64_type]
-  (deftype RunType UInt64)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType UInt64))
 
 (impl [] (c0-type) [:float32_type]
-  (deftype RunType Float32)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "doubleCast" v))))
+  (deftype RunType Float32))
 
 (impl [] (c0-type) [:float64_type]
-  (deftype RunType Float64)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "doubleCast" v))))
+  (deftype RunType Float64))
 
 (impl [] (c0-type) [:bool_type]
-  (deftype RunType Bool)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "boolean_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "booleanCast" v))))
+  (deftype RunType Bool))
 
 (impl [] (c0-type) [:void_type]
-  (deftype RunType Int64)
-  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
+  (deftype RunType Int64))
 
 (impl [a t] (type-alias t) a
-  (deftype AliasedRunType (RunType t))
-  (defmethod alias-make-cell [init] (make-cell t init))
-  (defmethod alias-read-cell [cell] (read-cell t cell))
-  (defmethod alias-write-cell [cell v] (write-cell t cell v)))
+  (deftype AliasedRunType (RunType t)))
 
 (impl [a] (c0-type) [:type_alias a]
-  (deftype RunType (AliasedRunType a))
-  (defmethod make-cell [init] (alias-make-cell a init))
-  (defmethod read-cell [cell] (alias-read-cell a cell))
-  (defmethod write-cell [cell v] (alias-write-cell a cell v)))
+  (deftype RunType (AliasedRunType a)))
 
 (impl [t v] (struct-member) [:field_def t v]
   (defconst member-name (literal-name v))
@@ -230,13 +180,7 @@
   (deftype FieldsStruct (struct)))
 
 (impl [fds] (c0-type) [:struct_type & fds]
-  (deftype RunType (FieldsStruct fds))
-  (defmethod make-cell [init]
-    (let [arr (call "clojure.lang.RT" "object_array" 1)
-          ignored (call "clojure.lang.RT" "aset" arr 0 init)]
-      arr))
-  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (deftype RunType (FieldsStruct fds)))
 
 ;; ## Initializer Tuples & Struct Construction
 
@@ -468,15 +412,15 @@
   (defmethod exec-stmt [cont]
     (eval x)))
 
-;; Mutable variable declaration: backed by a 1-element typed primitive/object array.
+;; Mutable variable declaration: backed by a D0 `(mutable (RunType t))` cell.
 (impl [t v x] (c0-stmt) [:vardef t v x]
   (defmethod exec-stmt [cont]
-    (let [cell (make-cell t (eval-typed x))]
+    (let [cell (new (mutable (RunType t)) (eval-typed x))]
       (with (impl [] (c0-expr) v
-              (defmethod eval [] (read-cell t cell)))
+              (defmethod eval [] (get cell)))
         (with (impl [] (c0-assign) v
                 (defmethod assign-val [new-val next-cont]
-                  (let [ignored (write-cell t cell new-val)]
+                  (let! [cell new-val]
                     next-cont)))
           cont)))))
 

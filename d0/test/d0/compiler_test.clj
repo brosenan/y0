@@ -499,3 +499,58 @@
           (finally
             (remove-ns tns)
             (in-ns (ns-name orig-ns))))))
+
+;; ## Mutable Cells (`mutable`, 1-arg `get`, `let!`)
+
+(fact "mutable primitive and struct cells execute cleanly with zero reflection"
+      (compile-and-run "(ns ex)
+                        (root-expr test [node x]
+                          (let [a (new (mutable Int64) x)
+                                b (new (mutable Float64) 2.5)
+                                flag (new (mutable Bool) false)]
+                            (let! [a (+ (get a) 10)
+                                   b (+ (get b) 1.5)
+                                   flag true]
+                              (if (get flag)
+                                (+ (get a) (call \"clojure.lang.RT\" \"longCast\" (get b)))
+                                0))))"
+                       "int64 test() { return 0; }"
+                       [5]) => {:ok 19}
+
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod bump [(mutable Int64) Int64] Int64))
+                        (impl [n t] (typeof t) n
+                          (defmethod bump [c delta]
+                            (let! [c (+ (get c) delta)]
+                              (get c))))
+                        (root-expr test [node x]
+                          (let [c (new (mutable Int64) x)]
+                            (bump node c 7)))"
+                       "int64 test() { return 0; }"
+                       [35]) => {:ok 42}
+
+      (compile-and-run "(ns ex)
+                        (root-expr test [node]
+                          (let [p (new (mutable (struct \"x\" Int64 \"y\" Int64))
+                                       (new (struct \"x\" Int64 \"y\" Int64) 3 4))]
+                            (let! [p (new (struct \"x\" Int64 \"y\" Int64)
+                                          (* (get (get p) \"x\") 10)
+                                          (* (get (get p) \"y\") 10))]
+                              (+ (get (get p) \"x\") (get (get p) \"y\")))))"
+                       "int64 test() { return 0; }") => {:ok 70})
+
+(fact "mutable misuse produces clear compiler errors"
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (root-expr test [node]
+                                      (let [x 5]
+                                        (let! [x 6] x)))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (root-expr test [node]
+                                      (let [x 5]
+                                        (get x)))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))

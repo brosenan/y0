@@ -104,11 +104,11 @@
                       (= h 'quote) nil
 
                       (= h 'clojure.core/let)
-                      (let [[_ bindings body] x]
+                      (let [[_ bindings & body-forms] x]
                         (loop [bs bindings
                                b bound]
                           (if (empty? bs)
-                            (walk body b)
+                            (doseq [bf body-forms] (walk bf b))
                             (let [[var vexpr & more] bs]
                               (walk vexpr b)
                               (recur more (conj b var))))))
@@ -270,6 +270,9 @@
                           st)]
                 (recur more st')))))
 
+        (= head-str "d0.core/let!")
+        (infer-expr-type (nth expr 2) state)
+
         (= head-str "d0.core/if")
         (let [t-res (infer-expr-type (nth expr 2) state)]
           (if (:ok t-res)
@@ -282,21 +285,26 @@
           (infer-expr-type body (update state :local-impls #(cons entry %))))
 
         (= head-str "d0.core/get")
-        (let [[_ target key-expr] expr]
-          (let-s [ttype (infer-expr-type target state)
-                  k (ct/eval-const key-expr state)]
-                 (cond
-                   (and (= (:kind ttype) :struct) (string? k))
-                   (if-let [f (some #(when (= (:name %) k) %) (:fields ttype))]
-                     (ok (:type f))
-                     {:err ["Struct has no field named" k]})
+        (if (= (count expr) 2)
+          (let-s [ttype (infer-expr-type (second expr) state)]
+                 (if (= (:kind ttype) :mutable)
+                   (ok (:inner ttype))
+                   {:err ["1-arg get expects a mutable type, got:" ttype]}))
+          (let [[_ target key-expr] expr]
+            (let-s [ttype (infer-expr-type target state)
+                    k (ct/eval-const key-expr state)]
+                   (cond
+                     (and (= (:kind ttype) :struct) (string? k))
+                     (if-let [f (some #(when (= (:name %) k) %) (:fields ttype))]
+                       (ok (:type f))
+                       {:err ["Struct has no field named" k]})
 
-                   (and (= (:kind ttype) :tuple) (integer? k))
-                   (if (< -1 k (count (:elements ttype)))
-                     (ok (nth (:elements ttype) k))
-                     {:err ["Tuple index out of bounds:" k]})
+                     (and (= (:kind ttype) :tuple) (integer? k))
+                     (if (< -1 k (count (:elements ttype)))
+                       (ok (nth (:elements ttype) k))
+                       {:err ["Tuple index out of bounds:" k]})
 
-                   :else {:err ["Cannot get" k "from type" ttype]})))
+                     :else {:err ["Cannot get" k "from type" ttype]}))))
 
         (contains? (get-in state [:registry :method->decl]) head)
         (let [decl (get-in state [:registry :method->decl head])
@@ -317,7 +325,7 @@
                   infer-stack (or (:infer-stack state) #{})]
               (cond
                 (and (:ok decl-res)
-                     (#{:tuple :struct :java} (:kind (:ok decl-res)))
+                     (#{:tuple :struct :java :mutable} (:kind (:ok decl-res)))
                      (not (java-object-type? (:ok decl-res))))
                 decl-res
 
@@ -356,7 +364,7 @@
                             (and (:ok decl-res) (java-object-type? (:ok decl-res)) (:ok body-res))
                             body-res
 
-                            (and (:ok body-res) (#{:tuple :struct} (:kind (:ok body-res))))
+                            (and (:ok body-res) (#{:tuple :struct :mutable} (:kind (:ok body-res))))
                             body-res
 
                             :else decl-res))
@@ -777,7 +785,7 @@
                          param-type-map (into {}
                                               (map (fn [param ptype arg-expr]
                                                      [param (if (and ptype
-                                                                     (#{:tuple :struct :java} (:kind ptype))
+                                                                     (#{:tuple :struct :java :mutable} (:kind ptype))
                                                                      (not (java-object-type? ptype)))
                                                               ptype
                                                               (fn [use-state]
@@ -813,9 +821,43 @@
 (defmethod compile-form :default [f]
   (constantly {:err ["Unsupported form" (first f)]}))
 
+(defn- coerce-mutable-val [val-form cast-sym]
+  (cond
+    (nil? cast-sym) val-form
+    (and (seq? val-form) (= (first val-form) cast-sym)) val-form
+    (and (= cast-sym 'clojure.lang.RT/longCast) (integer? val-form)) val-form
+    (and (= cast-sym 'clojure.lang.RT/doubleCast) (float? val-form)) val-form
+    (and (= cast-sym 'clojure.lang.RT/booleanCast) (boolean? val-form)) val-form
+    :else (list cast-sym val-form)))
+
+(defn- compile-let! [d0-bindings expr state set-forms]
+  (if (empty? d0-bindings)
+    (let-s [expr' (compile-expr expr state)]
+           (cond
+             (empty? set-forms) (ok expr')
+             (and (seq? expr') (= (first expr') 'do))
+             (ok (apply list 'do (concat set-forms (rest expr'))))
+             :else
+             (ok (apply list 'do (concat set-forms [expr'])))))
+    (let [[target vexpr & others] d0-bindings]
+      (let-s [ttype (infer-expr-type target state)
+              target' (compile-expr target state)
+              vexpr' (compile-expr vexpr state)]
+             (if (= (:kind ttype) :mutable)
+               (let [{:keys [tag cast]} (ct/mutable-array-info (:inner ttype))
+                     target'' (hint-if-needed target' tag state)
+                     val-form (coerce-mutable-val vexpr' cast)
+                     set-form (list 'clojure.lang.RT/aset target'' 0 val-form)]
+                 (compile-let! others expr state (conj set-forms set-form)))
+               {:err ["let! target must have a (mutable T) type, got:" ttype]})))))
+
 (defmethod compile-form "d0.core/let" [[_let bindings expr]]
   (fn [state]
     (compile-let bindings expr state [])))
+
+(defmethod compile-form "d0.core/let!" [[_let! bindings expr]]
+  (fn [state]
+    (compile-let! bindings expr state [])))
 
 (defmethod compile-form "d0.core/if" [[_if cond then else]]
   (fn [state]
@@ -841,18 +883,27 @@
   (fn [state]
     (ct/eval-const cexpr state)))
 
-(defmethod compile-form "d0.core/get" [[_ target-expr key-expr]]
+(defmethod compile-form "d0.core/get" [[_ target-expr & more]]
   (fn [state]
-    (let-s [k (ct/eval-const key-expr state)
-            target' (compile-expr target-expr state)]
-           (let [ttype-res (infer-expr-type target-expr state)
-                 ref-tag (when (:ok ttype-res)
-                           (ct/d0-type->ref-tag (:ok ttype-res) state))
-                 target'' (hint-if-needed target' ref-tag state)]
-             (cond
-               (string? k) (ok (list (field-access-sym k) target''))
-               (integer? k) (ok (list (symbol (str ".f" k)) target''))
-               :else {:err ["get key must be a string field name or integer index, got:" k]})))))
+    (if (empty? more)
+      (let-s [ttype (infer-expr-type target-expr state)
+              target' (compile-expr target-expr state)]
+             (if (= (:kind ttype) :mutable)
+               (let [ref-tag (ct/d0-type->ref-tag ttype state)
+                     target'' (hint-if-needed target' ref-tag state)]
+                 (ok (list 'clojure.lang.RT/aget target'' 0)))
+               {:err ["1-arg get expects a mutable type, got:" ttype]}))
+      (let [key-expr (first more)]
+        (let-s [k (ct/eval-const key-expr state)
+                target' (compile-expr target-expr state)]
+               (let [ttype-res (infer-expr-type target-expr state)
+                     ref-tag (when (:ok ttype-res)
+                               (ct/d0-type->ref-tag (:ok ttype-res) state))
+                     target'' (hint-if-needed target' ref-tag state)]
+                 (cond
+                   (string? k) (ok (list (field-access-sym k) target''))
+                   (integer? k) (ok (list (symbol (str ".f" k)) target''))
+                   :else {:err ["get key must be a string field name or integer index, got:" k]})))))))
 
 (defmethod compile-form "d0.core/new" [[_ type-expr & args]]
   (fn [state]
@@ -878,6 +929,23 @@
              (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
                     (ok (wrap-let let-bindings
                                   (apply list 'new (symbol (:class t)) args))))
+
+             :mutable
+             (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
+                    (if (= (count args) 1)
+                      (let [{:keys [tag ctor cast]} (ct/mutable-array-info (:inner t))
+                            init' (first args)]
+                        (if (= tag 'objects)
+                          (let [[tmp _] (alloc-local-name (:used-names state) 'cell)
+                                tmp-binding (ct/with-tag tmp 'objects)]
+                            (ok (wrap-let let-bindings
+                                          `(let [~tmp-binding (clojure.lang.RT/object_array 1)]
+                                             (do
+                                               (clojure.lang.RT/aset ~tmp 0 ~init')
+                                               ~tmp)))))
+                          (ok (wrap-let let-bindings
+                                        (list ctor 1 (coerce-mutable-val init' cast))))))
+                      {:err ["Mutable constructor expected 1 argument, got" (count args)]}))
 
              {:err ["Cannot instantiate type with new:" t]}))))
 
