@@ -134,73 +134,73 @@
   (deftype RunType Int8)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:int16_type]
   (deftype RunType Int16)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:int32_type]
   (deftype RunType Int32)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:int64_type]
   (deftype RunType Int64)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:uint8_type]
   (deftype RunType UInt8)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:uint16_type]
   (deftype RunType UInt16)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:uint32_type]
   (deftype RunType UInt32)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:uint64_type]
   (deftype RunType UInt64)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [] (c0-type) [:float32_type]
   (deftype RunType Float32)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "doubleCast" v))))
 
 (impl [] (c0-type) [:float64_type]
   (deftype RunType Float64)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "doubleCast" v))))
 
 (impl [] (c0-type) [:bool_type]
   (deftype RunType Bool)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "boolean_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "booleanCast" v))))
 
 (impl [] (c0-type) [:void_type]
   (deftype RunType Int64)
   (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
   (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
-  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 (call "clojure.lang.RT" "longCast" v))))
 
 (impl [a t] (type-alias t) a
   (deftype AliasedRunType (RunType t))

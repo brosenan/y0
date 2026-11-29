@@ -410,6 +410,23 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
                    }
                  }
                  return p.x + p.y;
-               }") => {:ok 63})
+               }") => {:ok 63}
+
+      (run-c0 "int64 collatz_steps(int64 start) {
+                 int64 n = start;
+                 int64 steps = 0;
+                 while (n != 1) {
+                   if (n % 2 == 0) {
+                     n = n / 2;
+                   } else {
+                     n = 3 * n + 1;
+                   }
+                   steps = steps + 1;
+                 }
+                 return steps;
+               }
+               int64 test() {
+                 return collatz_steps(27);
+               }") => {:ok 111})
 ```
 
