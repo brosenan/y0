@@ -36,11 +36,13 @@ int64 test() { return 0; }
   (fact x))
 ```
 
-## Mutual Recursion
+## Mutual Recursion and Tail-Call Optimization (`recur`)
 
 When `is-even` calls `is-odd` and `is-odd` calls `is-even` on the same node,
 cycle detection extracts the entry frame into a recursive function while
-inlining the intermediate step cleanly.
+inlining the intermediate step cleanly. Direct self-calls in tail position are
+automatically rewritten to Clojure `recur` so loops and tail-recursive
+functions execute in $O(1)$ stack space.
 
 ```wisp
 (ns example)
@@ -69,9 +71,42 @@ int64 test() { return 0; }
     true
     (if (clojure.core/= (clojure.core/- k 1) 0)
       false
-      (is-even (clojure.core/- (clojure.core/- k 1) 1)))))
+      (recur (clojure.core/- (clojure.core/- k 1) 1)))))
 (clojure.core/defn test [x]
   (is-even x))
+```
+
+Self-tail-calls inside `let` bodies also rewrite to `recur`.
+
+```wisp
+(ns example)
+
+(deftrait typeof [t]
+  (declmethod sum-acc [Int64 Int64] Int64))
+
+(impl [n t] (typeof t) n
+  (defmethod sum-acc [k acc]
+    (if (<= k 0)
+      acc
+      (let [next-acc (+ acc k)]
+        (sum-acc n (- k 1) next-acc)))))
+
+(root-expr test [node x]
+  (sum-acc node x 0))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/declare sum-acc)
+(clojure.core/defn sum-acc ^long [^long k ^long acc]
+  (if (clojure.core/<= k 0)
+    acc
+    (clojure.core/let [next-acc (clojure.core/+ acc k)]
+      (recur (clojure.core/- k 1) next-acc))))
+(clojure.core/defn test ^long [x]
+  (sum-acc x 0))
 ```
 
 ## Non-Cyclic Methods Continue to Inline

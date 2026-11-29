@@ -514,6 +514,112 @@
 (defn- restore-cyclic-state! [shared snap]
   (swap! shared merge snap))
 
+(defn- guaranteed-prim-type
+  "Conservatively returns `'long` or `'double` when Clojure is guaranteed to
+  infer that exact primitive type for `form` given the sets of known primitive
+  locals `long-locals` and `double-locals`, or `nil` otherwise."
+  [form long-locals double-locals]
+  (cond
+    (symbol? form)
+    (cond
+      (contains? long-locals form) 'long
+      (contains? double-locals form) 'double
+      :else nil)
+
+    (integer? form) 'long
+    (float? form) 'double
+
+    (seq? form)
+    (let [op (first form)
+          args (rest form)]
+      (cond
+        (= op 'clojure.lang.RT/longCast) 'long
+        (= op 'clojure.lang.RT/doubleCast) 'double
+
+        (and (#{'clojure.core/+ 'clojure.core/- 'clojure.core/* 'clojure.core/rem} op)
+             (seq args))
+        (let [arg-types (map #(guaranteed-prim-type % long-locals double-locals) args)]
+          (cond
+            (every? #(= % 'long) arg-types) 'long
+            (and (not= op 'clojure.core/rem)
+                 (every? #(#{'long 'double} %) arg-types)
+                 (some #(= % 'double) arg-types)) 'double
+            :else nil))
+
+        :else nil))
+
+    :else nil))
+
+(defn- coerce-recur-arg [arg param-tag long-locals double-locals]
+  (case param-tag
+    long (if (= (guaranteed-prim-type arg long-locals double-locals) 'long)
+           arg
+           (list 'clojure.lang.RT/longCast arg))
+    double (if (= (guaranteed-prim-type arg long-locals double-locals) 'double)
+             arg
+             (list 'clojure.lang.RT/doubleCast arg))
+    arg))
+
+(defn- rewrite-self-tail-calls
+  "Rewrite direct self-calls to `fn-sym` in tail position of `body` into
+  Clojure `(recur ...)` forms so outlined loops and tail-recursive functions
+  compile to O(1)-stack JVM jumps. Coerces arguments targeting primitive
+  `^long`/`^double` parameters when not already provably primitive."
+  [body fn-sym hinted-params]
+  (let [arity (count hinted-params)
+        param-tags (mapv #(:tag (meta %)) hinted-params)
+        init-longs (set (keep #(when (= (:tag (meta %)) 'long) %) hinted-params))
+        init-doubles (set (keep #(when (= (:tag (meta %)) 'double) %) hinted-params))]
+    (letfn [(walk [form shadowed long-locals double-locals]
+              (if-not (seq? form)
+                form
+                (let [op (first form)]
+                  (cond
+                    (= op 'if)
+                    (let [[_ test then & more] form]
+                      (if (seq more)
+                        (list 'if test
+                              (walk then shadowed long-locals double-locals)
+                              (walk (first more) shadowed long-locals double-locals))
+                        (list 'if test
+                              (walk then shadowed long-locals double-locals))))
+
+                    (and (#{'let 'clojure.core/let} op)
+                         (>= (count form) 3)
+                         (vector? (second form)))
+                    (let [[_ bindings & body-forms] form
+                          [shadowed' longs' doubles']
+                          (reduce (fn [[sh ls ds] [b v]]
+                                    (if (symbol? b)
+                                      (let [pt (guaranteed-prim-type v ls ds)]
+                                        [(conj sh b)
+                                         (if (= pt 'long) (conj ls b) (disj ls b))
+                                         (if (= pt 'double) (conj ds b) (disj ds b))])
+                                      [sh ls ds]))
+                                  [shadowed long-locals double-locals]
+                                  (partition 2 bindings))
+                          prefix (butlast body-forms)
+                          tail (walk (last body-forms) shadowed' longs' doubles')]
+                      (apply list op bindings (concat prefix [tail])))
+
+                    (and (= op 'do) (>= (count form) 2))
+                    (let [exprs (rest form)
+                          prefix (butlast exprs)
+                          tail (walk (last exprs) shadowed long-locals double-locals)]
+                      (apply list 'do (concat prefix [tail])))
+
+                    (and (= op fn-sym)
+                         (not (contains? shadowed fn-sym))
+                         (= (count (rest form)) arity))
+                    (let [args' (map (fn [arg tag]
+                                       (coerce-recur-arg arg tag long-locals double-locals))
+                                     (rest form)
+                                     param-tags)]
+                      (apply list 'recur args'))
+
+                    :else form))))]
+      (walk body #{} init-longs init-doubles))))
+
 (defn- outline-cyclic-frame!
   "Outline a cyclic method frame into a top-level Clojure `defn` (with JVM type
   hints from the D0 method declaration and lambda-lifting if the body captures
@@ -591,7 +697,8 @@
                                      all-param-types)
                  ret-tag (when ret-type (tag-fn ret-type state))
                  hinted-params-vec (ct/with-tag hinted-params ret-tag)
-                 defn-form `(defn ~fn-sym ~hinted-params-vec ~final-body)]
+                 tail-body (rewrite-self-tail-calls final-body fn-sym hinted-params)
+                 defn-form `(defn ~fn-sym ~hinted-params-vec ~tail-body)]
              (swap! shared (fn [s]
                              (-> s
                                  (assoc-in [:cyclic-frames frame-id :emitted?] true)

@@ -398,3 +398,27 @@
                int64 test() {
                  return collatz_steps(27);
                }") => {:ok 111})
+
+(fact "while loops and tail-recursive functions use recur and run in O(1) stack"
+      (run-c0 "int64 sum_large(int64 n) {
+                 int64 acc = 0;
+                 int64 i = 1;
+                 while (i <= n) {
+                   acc = acc + i;
+                   i = i + 1;
+                 }
+                 return acc;
+               }
+               int64 test() {
+                 return sum_large(100000);
+               }") => {:ok 5000050000}
+
+      (run-c0 "int64 sum_tail(int64 n, int64 acc) {
+                 if (n <= 0) {
+                   return acc;
+                 }
+                 return sum_tail(n - 1, acc + n);
+               }
+               int64 test() {
+                 return sum_tail(100000, 0);
+               }") => {:ok 5000050000})
