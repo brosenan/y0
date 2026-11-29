@@ -133,6 +133,50 @@
 
 (arith-uniop :minus)
 
+;; ### Booleans, Comparison and Logical Operators
+
+(fact (typeof [:true_lit] [:bool_type]))
+(fact (typeof [:false_lit] [:bool_type]))
+
+(all [op]
+     (rel-binop op) =>
+     (all [a b]
+          (typeof [op a b] [:bool_type]) <-
+          (exist [t1]
+                 (typeof a t1)
+                 (numeric-type t1 ! "in expression" ?)
+                 (expr-of-type b t1))))
+
+(rel-binop :lt)
+(rel-binop :le)
+(rel-binop :gt)
+(rel-binop :ge)
+
+(all [op]
+     (eq-binop op) =>
+     (all [a b]
+          (typeof [op a b] [:bool_type]) <-
+          (exist [t1]
+                 (typeof a t1)
+                 (expr-of-type b t1))))
+
+(eq-binop :eq)
+(eq-binop :neq)
+
+(all [op]
+     (log-binop op) =>
+     (all [a b]
+          (typeof [op a b] [:bool_type]) <-
+          (expr-of-type a [:bool_type])
+          (expr-of-type b [:bool_type])))
+
+(log-binop :log_and)
+(log-binop :log_or)
+
+(all [a]
+     (typeof [:log_not a] [:bool_type]) <-
+     (expr-of-type a [:bool_type]))
+
 ;; ### Pointers
 (all [x t]
      (typeof [:addressof x] [:pointer_type t]) <-
@@ -141,6 +185,8 @@
 ;; ## Types
 (all [t]
      (type t ! t "is not a type"))
+
+(fact (type [:bool_type]))
 
 (all [t]
      (type [:pointer_type t]) <-
@@ -262,6 +308,7 @@
 (def-assignable [:float64_type] [[:float32_type]
                                  [:uint8_type] [:uint16_type] [:uint32_type]
                                  [:int8_type] [:int16_type] [:int32_type]])
+(def-assignable [:bool_type] [])
 
 (all [t1 pt2]
      (assignable [:pointer_type t1] pt2) <-
@@ -629,6 +676,97 @@
      (statement [:return_stmt expr] stmts t) <-
      (expr-of-type expr t)
      (= stmts [] ! "Unreachable code after return statement:" stmts))
+
+;; ### Control Flow (`if` and `while` Blocks)
+
+(all [cond body stmts t]
+     (statement [:if_stmt cond body] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (branch-may-return body t)
+     (statements stmts t))
+
+(all [cond then else stmts t]
+     (statement [:if_else_stmt cond then else] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (if-else-tail stmts then else t))
+
+(all [cond body stmts t]
+     (statement [:while_stmt cond body] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (branch-may-return body t)
+     (statements stmts t))
+
+(all [stmts then else t]
+     (if-else-tail stmts then else t ! "Invalid statement vector:" stmts))
+(all [s ss then else t]
+     (if-else-tail [s & ss] then else t) <-
+     (branch-may-return then t)
+     (branch-may-return else t)
+     (statements [s & ss] t))
+(all [then else t]
+     (if-else-tail [] then else t) <-
+     (branch-must-return then t)
+     (branch-must-return else t))
+
+(all [br t]
+     (branch-must-return br t ! "Invalid branch:" br))
+(all [bs t]
+     (branch-must-return [:block & bs] t) <-
+     (statements bs t))
+(all [c th el t]
+     (branch-must-return [:if_else_stmt c th el] t) <-
+     (statement [:if_else_stmt c th el] [] t))
+(all [c th t]
+     (branch-must-return [:if_stmt c th] t) <-
+     (statement [:if_stmt c th] [] t))
+
+(all [br t]
+     (branch-may-return br t ! "Invalid branch:" br))
+(all [bs t]
+     (branch-may-return [:block & bs] t) <-
+     (block-statements bs t))
+(all [c th el t]
+     (branch-may-return [:if_else_stmt c th el] t) <-
+     (expr-of-type c [:bool_type])
+     (branch-may-return th t)
+     (branch-may-return el t))
+(all [c th t]
+     (branch-may-return [:if_stmt c th] t) <-
+     (expr-of-type c [:bool_type])
+     (branch-may-return th t))
+
+(all [stmts t]
+     (block-statements stmts t ! "Invalid statement vector:" stmts))
+(all [stmt stmts t]
+     (block-statements [stmt & stmts] t) <-
+     (block-statement stmt stmts t))
+(all [t]
+     (block-statements [] t))
+
+(all [stmt stmts t]
+     (block-statement stmt stmts t) <-
+     (given stmt
+            (block-statements stmts t)))
+(all [expr stmts t]
+     (block-statement [:return_stmt expr] stmts t) <-
+     (expr-of-type expr t)
+     (= stmts [] ! "Unreachable code after return statement:" stmts))
+(all [cond body stmts t]
+     (block-statement [:if_stmt cond body] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (branch-may-return body t)
+     (block-statements stmts t))
+(all [cond then else stmts t]
+     (block-statement [:if_else_stmt cond then else] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (branch-may-return then t)
+     (branch-may-return else t)
+     (block-statements stmts t))
+(all [cond body stmts t]
+     (block-statement [:while_stmt cond body] stmts t) <-
+     (expr-of-type cond [:bool_type])
+     (branch-may-return body t)
+     (block-statements stmts t))
 
 (all [x]
      [:expr_stmt x] =>

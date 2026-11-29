@@ -1,10 +1,14 @@
 ;; Dynamic semantics for the MVP subset of C0, written in D0.
 ;;
 ;; Supported C0 features:
-;; - Primitive numeric types (int8..int64, uint8..uint64, float32, float64, void)
+;; - Primitive numeric types (int8..int64, uint8..uint64, float32, float64, bool, void)
 ;;   and type aliases (including chained aliases)
-;; - Integer and floating-point literals, unary minus, binary +, -, *, /, %
-;; - Local variables (vardef, implicit_vardef) and lexical scoping
+;; - Integer, floating-point, and boolean literals, unary - / !, binary +, -, *, /, %,
+;;   comparisons (==, !=, <, <=, >, >=), and logical operators (&&, ||)
+;; - Mutable local variables (vardef + assign via unboxed 1-element typed arrays)
+;;   and immutable implicit variables (implicit_vardef)
+;; - Control flow: `if`, `if ... else` / `else if`, and `while` blocks (with
+;;   automatic cycle-breaking function extraction and lambda-lifting)
 ;; - Structs (struct_type, field_def, positional initializer lists,
 ;;   typed initializer lists, nested structs, and `.` field access)
 ;; - Tagged unions (union_def, option_initializer, and case_expr with options/default)
@@ -15,13 +19,21 @@
 
 ;; ## Trait Declarations
 
-;; Maps C0 type AST nodes to D0 runtime types.
+;; Maps C0 type AST nodes to D0 runtime types and typed 1-element mutable cell operations.
 (deftrait c0-type []
-  (decltype RunType))
+  (decltype RunType)
+  (declmethod make-cell [(java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod read-cell [(java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod write-cell [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
 
 ;; Resolves C0 type aliases via c0.y0's (type-alias alias t) predicate.
 (deftrait type-alias [t]
-  (decltype AliasedRunType))
+  (decltype AliasedRunType)
+  (declmethod alias-make-cell [(java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod alias-read-cell [(java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod alias-write-cell [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
 
 ;; Extracts field name and runtime type for each struct member (field_def or union_def).
 (deftrait struct-member []
@@ -61,6 +73,11 @@
 (deftrait c0-expr []
   (declmethod eval [] (java "java.lang.Object")))
 
+;; Assignment target trait (bound locally by `vardef` via `with`).
+(deftrait c0-assign []
+  (declmethod assign-val [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
+
 ;; Evaluates a tagged-union expression with its concrete Struct_tag_val type.
 (deftrait c0-union-expr []
   (declmethod eval-union [] (struct "tag" String "val" (java "java.lang.Object"))))
@@ -80,12 +97,29 @@
 (deftrait function [params ret]
   (declmethod invoke-fn [(java "java.lang.Object")] (RunType ret)))
 
-;; Statements and statement sequences (continuation-passing style).
+;; Statements, statement sequences, and control-flow blocks (continuation-passing style).
 (deftrait c0-stmt []
   (declmethod exec-stmt [(java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait c0-stmts []
   (declmethod exec-stmts [] (java "java.lang.Object")))
+
+(deftrait c0-stmts-cont []
+  (declmethod exec-stmts-cont [(java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait c0-branch []
+  (declmethod exec-branch [(java "java.lang.Object")] (java "java.lang.Object")))
+
+;; While-loop continuation and self-recursive loop driver (outlined by D0 cycle detection).
+(deftrait while-cont []
+  (declmethod run-after-while [] (java "java.lang.Object")))
+
+(deftrait c0-while-step []
+  (declmethod step-while [(java "java.lang.Object") (java "java.lang.Object")]
+              (java "java.lang.Object")))
+
+(deftrait c0-while-loop []
+  (declmethod eval-while [] (java "java.lang.Object")))
 
 ;; Case expression branches for tagged unions.
 (deftrait c0-case []
@@ -94,25 +128,91 @@
 (deftrait c0-cases []
   (declmethod eval-cases [String] (java "java.lang.Object")))
 
-;; ## C0 Types
+;; ## C0 Types & Typed Mutable Cells
 
-(impl [] (c0-type) [:int8_type]    (deftype RunType Int8))
-(impl [] (c0-type) [:int16_type]   (deftype RunType Int16))
-(impl [] (c0-type) [:int32_type]   (deftype RunType Int32))
-(impl [] (c0-type) [:int64_type]   (deftype RunType Int64))
-(impl [] (c0-type) [:uint8_type]   (deftype RunType UInt8))
-(impl [] (c0-type) [:uint16_type]  (deftype RunType UInt16))
-(impl [] (c0-type) [:uint32_type]  (deftype RunType UInt32))
-(impl [] (c0-type) [:uint64_type]  (deftype RunType UInt64))
-(impl [] (c0-type) [:float32_type] (deftype RunType Float32))
-(impl [] (c0-type) [:float64_type] (deftype RunType Float64))
-(impl [] (c0-type) [:void_type]    (deftype RunType Int64))
+(impl [] (c0-type) [:int8_type]
+  (deftype RunType Int8)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:int16_type]
+  (deftype RunType Int16)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:int32_type]
+  (deftype RunType Int32)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:int64_type]
+  (deftype RunType Int64)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:uint8_type]
+  (deftype RunType UInt8)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:uint16_type]
+  (deftype RunType UInt16)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:uint32_type]
+  (deftype RunType UInt32)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:uint64_type]
+  (deftype RunType UInt64)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:float32_type]
+  (deftype RunType Float32)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:float64_type]
+  (deftype RunType Float64)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "double_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:bool_type]
+  (deftype RunType Bool)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "boolean_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
+
+(impl [] (c0-type) [:void_type]
+  (deftype RunType Int64)
+  (defmethod make-cell [init] (call "clojure.lang.Numbers" "long_array" 1 init))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
 
 (impl [a t] (type-alias t) a
-  (deftype AliasedRunType (RunType t)))
+  (deftype AliasedRunType (RunType t))
+  (defmethod alias-make-cell [init] (make-cell t init))
+  (defmethod alias-read-cell [cell] (read-cell t cell))
+  (defmethod alias-write-cell [cell v] (write-cell t cell v)))
 
 (impl [a] (c0-type) [:type_alias a]
-  (deftype RunType (AliasedRunType a)))
+  (deftype RunType (AliasedRunType a))
+  (defmethod make-cell [init] (alias-make-cell a init))
+  (defmethod read-cell [cell] (alias-read-cell a cell))
+  (defmethod write-cell [cell v] (alias-write-cell a cell v)))
 
 (impl [t v] (struct-member) [:field_def t v]
   (defconst member-name (literal-name v))
@@ -130,7 +230,13 @@
   (deftype FieldsStruct (struct)))
 
 (impl [fds] (c0-type) [:struct_type & fds]
-  (deftype RunType (FieldsStruct fds)))
+  (deftype RunType (FieldsStruct fds))
+  (defmethod make-cell [init]
+    (let [arr (call "clojure.lang.RT" "object_array" 1)
+          ignored (call "clojure.lang.RT" "aset" arr 0 init)]
+      arr))
+  (defmethod read-cell [cell] (call "clojure.lang.RT" "aget" cell 0))
+  (defmethod write-cell [cell v] (call "clojure.lang.RT" "aset" cell 0 v)))
 
 ;; ## Initializer Tuples & Struct Construction
 
@@ -218,6 +324,12 @@
 (impl [n] (c0-expr) [:float n]
   (defmethod eval [] (literal n)))
 
+(impl [] (c0-expr) [:true_lit]
+  (defmethod eval [] true))
+
+(impl [] (c0-expr) [:false_lit]
+  (defmethod eval [] false))
+
 (impl [a b] (c0-expr) [:add a b]
   (defmethod eval [] (+ (eval a) (eval b))))
 
@@ -235,6 +347,33 @@
 
 (impl [a] (c0-expr) [:minus a]
   (defmethod eval [] (- (eval a))))
+
+(impl [a b] (c0-expr) [:eq a b]
+  (defmethod eval [] (= (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:neq a b]
+  (defmethod eval [] (not= (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:lt a b]
+  (defmethod eval [] (< (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:le a b]
+  (defmethod eval [] (<= (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:gt a b]
+  (defmethod eval [] (> (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:ge a b]
+  (defmethod eval [] (>= (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:log_and a b]
+  (defmethod eval [] (and (eval a) (eval b))))
+
+(impl [a b] (c0-expr) [:log_or a b]
+  (defmethod eval [] (or (eval a) (eval b))))
+
+(impl [a] (c0-expr) [:log_not a]
+  (defmethod eval [] (not (eval a))))
 
 ;; Struct field access (`s.x`) — uses `eval-typeof` so `get` knows the receiver's exact struct type.
 (impl [x m] (c0-expr) [:qualified_expr x m]
@@ -289,7 +428,11 @@
   (defmethod eval []
     (invoke-fn f (eval-args-cons args))))
 
-;; ## Statements
+;; ## Statements & Control Flow
+
+(impl [x] (c0-assign) [:expr x]
+  (defmethod assign-val [new-val next-cont]
+    (assign-val x new-val next-cont)))
 
 (impl [s ss] (c0-stmts) [s & ss]
   (defmethod exec-stmts []
@@ -298,23 +441,56 @@
 (impl [] (c0-stmts) []
   (defmethod exec-stmts [] 0))
 
+(impl [s ss] (c0-stmts-cont) [s & ss]
+  (defmethod exec-stmts-cont [cont]
+    (exec-stmt s (exec-stmts-cont ss cont))))
+
+(impl [] (c0-stmts-cont) []
+  (defmethod exec-stmts-cont [cont] cont))
+
+(impl [bs] (c0-branch) [:block & bs]
+  (defmethod exec-branch [cont]
+    (exec-stmts-cont bs cont)))
+
+(impl [c th el] (c0-branch) [:if_else_stmt c th el]
+  (defmethod exec-branch [cont]
+    (if (eval c)
+      (exec-branch th cont)
+      (exec-branch el cont))))
+
+(impl [c th] (c0-branch) [:if_stmt c th]
+  (defmethod exec-branch [cont]
+    (if (eval c)
+      (exec-branch th cont)
+      cont)))
+
 (impl [x] (c0-stmt) [:return_stmt x]
   (defmethod exec-stmt [cont]
     (eval x)))
 
+;; Mutable variable declaration: backed by a 1-element typed primitive/object array.
 (impl [t v x] (c0-stmt) [:vardef t v x]
   (defmethod exec-stmt [cont]
-    (let [val (eval-typed x)]
+    (let [cell (make-cell t (eval-typed x))]
       (with (impl [] (c0-expr) v
-              (defmethod eval [] val))
-        cont))))
+              (defmethod eval [] (read-cell t cell)))
+        (with (impl [] (c0-assign) v
+                (defmethod assign-val [new-val next-cont]
+                  (let [ignored (write-cell t cell new-val)]
+                    next-cont)))
+          cont)))))
 
+;; Immutable inferred variable declaration: direct unboxed Clojure `let` binding.
 (impl [v x] (c0-stmt) [:implicit_vardef v x]
   (defmethod exec-stmt [cont]
     (let [val (eval-typeof x)]
       (with (impl [] (c0-expr) v
               (defmethod eval [] val))
         cont))))
+
+(impl [lx x] (c0-stmt) [:assign lx x]
+  (defmethod exec-stmt [cont]
+    (assign-val lx (eval x) cont)))
 
 (impl [x] (c0-stmt) [:expr_stmt x]
   (defmethod exec-stmt [cont]
@@ -324,6 +500,37 @@
 (impl [alias t] (c0-stmt) [:type_alias_def alias t]
   (defmethod exec-stmt [cont]
     cont))
+
+(impl [cond body] (c0-stmt) [:if_stmt cond body]
+  (defmethod exec-stmt [cont]
+    (if (eval cond)
+      (exec-branch body cont)
+      cont)))
+
+(impl [cond then else] (c0-stmt) [:if_else_stmt cond then else]
+  (defmethod exec-stmt [cont]
+    (if (eval cond)
+      (exec-branch then cont)
+      (exec-branch else cont))))
+
+;; Wildcard statement catches `[:while_stmt cond body]` with the whole node intact
+;; so `eval-while` recurses on the exact `[:while_stmt ...]` node and is outlined
+;; automatically by D0's cycle detector.
+(impl [s] (c0-stmt) s
+  (defmethod exec-stmt [cont]
+    (with (impl [any] (while-cont) any
+            (defmethod run-after-while [] cont))
+      (eval-while s))))
+
+(impl [w] (c0-while-loop) w
+  (defmethod eval-while []
+    (step-while w (eval-while w) (run-after-while w))))
+
+(impl [cond body] (c0-while-step) [:while_stmt cond body]
+  (defmethod step-while [loop-next after-loop]
+    (if (eval cond)
+      (exec-branch body loop-next)
+      after-loop)))
 
 ;; ## Root Entry Points
 

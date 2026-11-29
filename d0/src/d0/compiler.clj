@@ -506,14 +506,26 @@
     {:param-types param-types
      :ret-type ret-type}))
 
+(defn- snapshot-cyclic-state [s]
+  {:cyclic-frames (:cyclic-frames s)
+   :emitted-fns (:emitted-fns s)
+   :used-fn-names (:used-fn-names s)})
+
+(defn- restore-cyclic-state! [shared snap]
+  (swap! shared merge snap))
+
 (defn- outline-cyclic-frame!
   "Outline a cyclic method frame into a top-level Clojure `defn` (with JVM type
   hints from the D0 method declaration and lambda-lifting if the body captures
-  outer Clojure locals). Returns a status with the call form."
-  [frame-id decl trait-info dast-match member impl callee-nodes arg-exprs state]
+  outer Clojure locals). Restores any inner cyclic frames created during
+  speculative or non-converged passes and iterates to a fixed point on captured
+  locals so nested/mutually-recursive loops always call outer frames with their
+  final lambda-lifted arity. Returns a status with the call form."
+  [frame-id spec-snap method-sym ast-node decl trait-info dast-match member impl callee-nodes arg-exprs state]
   (let [shared (:shared state)
-        entry (get-in @shared [:cyclic-frames frame-id])
-        fn-sym (:fn-sym entry)
+        _ (restore-cyclic-state! shared spec-snap)
+        fn-sym (alloc-fn-name! method-sym ast-node shared)
+        base-snap (snapshot-cyclic-state @shared)
         outer-locals (:used-names state)
         [clj-params eager-bindings body-used] (bind-params (:params member) outer-locals)
         {:keys [param-types ret-type]} (eval-decl-types decl trait-info dast-match state)
@@ -550,35 +562,44 @@
                                   :used-names body-used
                                   :call-stack (conj (:call-stack state) frame-id))]
             (compile-expr (:expr member) body-state)))]
-    (swap! shared assoc-in [:cyclic-frames frame-id :compiling?] true)
-    (let-s [body' (compile-outlined-body)]
-           (let [free-caps (free-locals-in body' outer-locals)]
-             (let-s [final-body (if (seq free-caps)
-                                  (do
-                                    (swap! shared assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
-                                    (compile-outlined-body))
-                                  (ok body'))
-                     init-args' (compile-exprs arg-exprs state)]
-                    (let [all-params (vec (concat free-caps clj-params))
-                          allow-prim? (<= (count all-params) 4)
-                          tag-fn (if allow-prim? ct/d0-type->fn-tag ct/d0-type->ref-tag)
-                          cap-types (mapv #(get (:local-d0-types state) %) free-caps)
-                          all-param-types (concat cap-types param-types)
-                          hinted-params (mapv (fn [p pt]
-                                                (ct/with-tag p (when pt (tag-fn pt state))))
-                                              all-params
-                                              all-param-types)
-                          ret-tag (when ret-type (tag-fn ret-type state))
-                          hinted-params-vec (ct/with-tag hinted-params ret-tag)
-                          defn-form `(defn ~fn-sym ~hinted-params-vec ~final-body)]
-                      (swap! shared (fn [s]
-                                      (-> s
-                                          (assoc-in [:cyclic-frames frame-id :emitted?] true)
-                                          (assoc-in [:cyclic-frames frame-id :compiling?] false)
-                                          (assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
-                                          (update :emitted-fns conj {:fn-sym fn-sym
-                                                                     :form defn-form}))))
-                      (ok (apply list fn-sym (concat free-caps init-args')))))))))
+    (let-s [[free-caps final-body]
+            (loop [extra-args []]
+              (swap! shared assoc-in [:cyclic-frames frame-id]
+                     {:fn-sym fn-sym
+                      :emitted? false
+                      :compiling? true
+                      :extra-args extra-args})
+              (let [body-res (compile-outlined-body)]
+                (if (:err body-res)
+                  body-res
+                  (let [body' (:ok body-res)
+                        free-caps (free-locals-in body' outer-locals)]
+                    (if (= free-caps extra-args)
+                      (ok [free-caps body'])
+                      (do
+                        (restore-cyclic-state! shared base-snap)
+                        (recur free-caps)))))))
+            init-args' (compile-exprs arg-exprs state)]
+           (let [all-params (vec (concat free-caps clj-params))
+                 allow-prim? (<= (count all-params) 4)
+                 tag-fn (if allow-prim? ct/d0-type->fn-tag ct/d0-type->ref-tag)
+                 cap-types (mapv #(get (:local-d0-types state) %) free-caps)
+                 all-param-types (concat cap-types param-types)
+                 hinted-params (mapv (fn [p pt]
+                                       (ct/with-tag p (when pt (tag-fn pt state))))
+                                     all-params
+                                     all-param-types)
+                 ret-tag (when ret-type (tag-fn ret-type state))
+                 hinted-params-vec (ct/with-tag hinted-params ret-tag)
+                 defn-form `(defn ~fn-sym ~hinted-params-vec ~final-body)]
+             (swap! shared (fn [s]
+                             (-> s
+                                 (assoc-in [:cyclic-frames frame-id :emitted?] true)
+                                 (assoc-in [:cyclic-frames frame-id :compiling?] false)
+                                 (assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
+                                 (update :emitted-fns conj {:fn-sym fn-sym
+                                                            :form defn-form}))))
+             (ok (apply list fn-sym (concat free-caps init-args')))))))
 
 (defn- compile-method-call [method-sym node-sym arg-exprs state]
   (let [registry (:registry state)
@@ -671,12 +692,14 @@
                                              :local-d0-types (merge (:captured-local-d0-types impl)
                                                                     (:local-d0-types state))
                                              :call-stack (conj base-call-stack frame-id))]
-                     (let-s [spec-res (compile-expr (:expr member) callee-state)]
-                            (let [after-entry (get-in @shared [:cyclic-frames frame-id])]
-                              (if (and after-entry (not (:emitted? after-entry)))
-                                (outline-cyclic-frame! frame-id decl trait-info dast-match
-                                                       member impl callee-nodes arg-exprs state)
-                                (ok spec-res))))))))))))
+                     (let [spec-snap (snapshot-cyclic-state @shared)]
+                       (let-s [spec-res (compile-expr (:expr member) callee-state)]
+                              (let [after-entry (get-in @shared [:cyclic-frames frame-id])]
+                                (if (and after-entry (not (:emitted? after-entry)))
+                                  (outline-cyclic-frame! frame-id spec-snap method-sym ast-node
+                                                         decl trait-info dast-match
+                                                         member impl callee-nodes arg-exprs state)
+                                  (ok spec-res)))))))))))))
 
 (defmulti compile-form #(-> % first str) :default :default)
 

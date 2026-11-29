@@ -42,7 +42,7 @@
                  <type> = pointer_type
                           | int8_type | int16_type | int32_type | int64_type
                           | uint8_type | uint16_type | uint32_type | uint64_type
-                          | float32_type | float64_type
+                          | float32_type | float64_type | bool_type
                           | void_type | type_alias | struct_type | array_type
                           | slice_type
                  pointer_type = <'*'> type
@@ -56,6 +56,7 @@
                  uint64_type  = <'uint64'>
                  float32_type = <'float32'>
                  float64_type = <'float64'>
+                 bool_type    = <'bool'>
                  void_type = <'void'>
                  type_alias = identifier | qname
                  struct_type = <'struct'> <'{'> struct_member_def* <'}'>
@@ -66,6 +67,7 @@
                  
                  <statement> = vardef | implicit_vardef | assign
                              | type_alias_def | expr_stmt | return_stmt
+                             | if_stmt | if_else_stmt | while_stmt
 
                  vardef = type identifier <'='> expr <';'>
                  implicit_vardef = <'var'> identifier <'='> expr <';'>
@@ -73,21 +75,41 @@
                  type_alias_def = <'type'> identifier <'='> type <';'>
                  expr_stmt = expr <';'>
                  return_stmt = <'return'> expr <';'>
+                 block = <'{'> statement* <'}'>
+                 if_stmt = <'if'> <'('> expr <')'> block
+                 if_else_stmt = <'if'> <'('> expr <')'> block <'else'> (block | if_stmt | if_else_stmt)
+                 while_stmt = <'while'> <'('> expr <')'> block
                  
                  <struct_member_def> = field_def | union_def
                  field_def = type identifier <';'>
                  union_def = <'union'> identifier <'{'> option_def* <'}'>
                  option_def = type identifier <';'>
 
-                 expr = sum_expr
+                 expr = or_expr
+                 <or_expr> = and_expr | log_or
+                 <and_expr> = eq_expr | log_and
+                 <eq_expr> = rel_expr | eq | neq
+                 <rel_expr> = sum_expr | lt | le | gt | ge
                  <sum_expr> = mult_expr | add | sub
                  <mult_expr> = unary_expr | mult | div | mod
-                 <unary_expr> = atomic_expr | addressof | deref | minus
+                 <unary_expr> = atomic_expr | addressof | deref | minus | log_not
                  <atomic_expr> = literal | identifier | null | initializer_list
                                | typed_initializer_list | qualified_expr
                                | case_expr | element_access | range_expr
                                | func_call | <'('> expr <')'>
-                 <literal> = (int / float) | string
+                 <literal> = (int / float) | string | true_lit | false_lit
+
+                 log_or  = or_expr <'||'> and_expr
+                 log_and = and_expr <'&&'> eq_expr
+                 eq      = eq_expr <'=='> rel_expr
+                 neq     = eq_expr <'!='> rel_expr
+                 lt      = rel_expr <'<'> sum_expr
+                 le      = rel_expr <'<='> sum_expr
+                 gt      = rel_expr <'>'> sum_expr
+                 ge      = rel_expr <'>='> sum_expr
+                 log_not = <'!'> unary_expr
+                 true_lit  = <'true'>
+                 false_lit = <'false'>
 
                  addressof = <'&'> unary_expr
                  deref = <'*'> unary_expr
@@ -118,8 +140,10 @@
 
                  keyword = 'int8' | 'int16' | 'int32' | 'int64'
                            | 'uint8' | 'uint16' | 'uint32' | 'uint64'
-                           | 'float32' | 'float64' | 'void' | 'null' | 'var'
+                           | 'float32' | 'float64' | 'bool' | 'true' | 'false'
+                           | 'void' | 'null' | 'var'
                            | 'type' | 'struct' | 'union' | 'case' | 'default'
+                           | 'if' | 'else' | 'while'
                  identifier = !(keyword #'[^a-zA-Z_0-9]') #'[a-zA-Z_][a-zA-Z_0-9]*'
                  int = #'0|(-?[1-9][0-9]*)'
                  float = #'-?(0|(-?[1-9][0-9]*))([.][0-9]+)?([eE][+\\-][0-9]+)?'

@@ -295,6 +295,21 @@
 
 (declare intern-record!)
 
+(def ^:private java-array-class->tag
+  {"[J" 'longs
+   "[D" 'doubles
+   "[Z" 'booleans
+   "[I" 'ints
+   "[S" 'shorts
+   "[B" 'bytes
+   "[F" 'floats
+   "[C" 'chars
+   "[Ljava.lang.Object;" 'objects})
+
+(defn- java-class->tag [cls]
+  (when (and (string? cls) (not= cls "java.lang.Object"))
+    (get java-array-class->tag cls (symbol cls))))
+
 (defn d0-type->field-tag
   "Map a D0 type descriptor to the JVM type-hint symbol used on a `defrecord`
   field (interning nested struct/tuple records first so definitions stay in
@@ -321,9 +336,7 @@
     (:name (intern-record! type-desc state))
 
     :java
-    (let [cls (:class type-desc)]
-      (when (and (string? cls) (not= cls "java.lang.Object"))
-        (symbol cls)))
+    (java-class->tag (:class type-desc))
 
     nil))
 
@@ -345,9 +358,7 @@
     (:name (intern-record! type-desc state))
 
     :java
-    (let [cls (:class type-desc)]
-      (when (and (string? cls) (not= cls "java.lang.Object"))
-        (symbol cls)))
+    (java-class->tag (:class type-desc))
 
     nil))
 

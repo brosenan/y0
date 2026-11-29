@@ -2112,3 +2112,211 @@ void foo() {
 ```status
 ERROR: bar is not a function within module m1 in m1::bar();
 ```
+
+## Booleans and Control Flow
+
+$C_0$ provides a `bool` type with literals `true` and `false`, comparison and
+logical operators, and structured `if` and `while` control-flow blocks.
+
+### Booleans, Comparisons, and Logical Operators
+
+Boolean values have type `bool`, and are produced by `true`, `false`, relational
+comparisons (`<`, `<=`, `>`, `>=`), equality comparisons (`==`, `!=`), and
+logical operators (`&&`, `||`, `!`).
+
+```c
+void foo() {
+    bool a = true;
+    bool b = false;
+    bool c = (1 < 2) && (3 >= 3) || !b;
+    bool d = (10 == 10) && (a != b);
+}
+```
+```status
+Success
+```
+
+Numeric values cannot be assigned to `bool`.
+
+```c
+void foo() {
+    bool a = 1;
+}
+```
+```status
+ERROR: bool is not a numeric type in bool a = 1;
+```
+
+Relational operators require numeric operands.
+
+```c
+void foo() {
+    bool a = true < false;
+}
+```
+```status
+ERROR: [:bool_type] is not a numeric type in expression true < false in bool a = true < false;
+```
+
+Logical operators require `bool` operands.
+
+```c
+void foo() {
+    bool a = !1;
+}
+```
+```status
+ERROR: [:bool_type] is not a numeric type in bool a = !1;
+```
+
+### `if` and `if ... else` Blocks
+
+An `if` block executes its body when its `bool` condition evaluates to `true`.
+
+```c
+int64 abs_val(int64 x) {
+    if (x < 0) {
+        return -x;
+    }
+    return x;
+}
+```
+```status
+Success
+```
+
+The condition of an `if` block must have type `bool`.
+
+```c
+void foo(int64 x) {
+    if (x) {
+        int64 y = 1;
+    }
+}
+```
+```status
+ERROR: Cannot assign expression x of type int64 as type [:bool_type] because type int64 cannot be safely cast into type [:bool_type] in void foo(int64 x) { ... }
+```
+
+Variables declared inside an `if` block are scoped to that block and are not
+visible after it.
+
+```c
+int64 foo(bool cond) {
+    if (cond) {
+        int64 x = 1;
+    }
+    return x;
+}
+```
+```status
+ERROR: Invalid expression x in int64 foo(bool cond) { ... }
+```
+
+An `if` block without an `else` branch may be skipped, so a non-`void` function
+must still return after it.
+
+```c
+int64 foo(bool cond) {
+    if (cond) {
+        return 1;
+    }
+}
+```
+```status
+ERROR: Function returning non-void type int64 ends without a return statement in int64 foo(bool cond) { ... }
+```
+
+When an `if ... else` (or `else if ... else`) chain is the final statement of a
+non-`void` function and every branch returns, no trailing `return` is needed.
+
+```c
+int64 sign(int64 x) {
+    if (x < 0) {
+        return -1;
+    } else if (x > 0) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+```
+```status
+Success
+```
+
+If any branch of a trailing `if ... else` fails to return in a non-`void`
+function, an error is reported.
+
+```c
+int64 bad_sign(int64 x) {
+    if (x < 0) {
+        return -1;
+    } else {
+        int64 y = 0;
+    }
+}
+```
+```status
+ERROR: Function returning non-void type int64 ends without a return statement in int64 bad_sign(int64 x) { ... }
+```
+
+### `while` Blocks
+
+A `while` block repeatedly executes its body while its `bool` condition holds.
+
+```c
+int64 sum_to(int64 n) {
+    int64 acc = 0;
+    int64 i = 1;
+    while (i <= n) {
+        acc = acc + i;
+        i = i + 1;
+    }
+    return acc;
+}
+```
+```status
+Success
+```
+
+The condition of a `while` block must have type `bool`.
+
+```c
+void foo(int64 n) {
+    while (n) {
+        n = n - 1;
+    }
+}
+```
+```status
+ERROR: Cannot assign expression n of type int64 as type [:bool_type] because type int64 cannot be safely cast into type [:bool_type] in void foo(int64 n) { ... }
+```
+
+Variables declared inside a `while` block are scoped to the loop body.
+
+```c
+int64 foo(bool cond) {
+    while (cond) {
+        int64 tmp = 42;
+    }
+    return tmp;
+}
+```
+```status
+ERROR: Invalid expression tmp in int64 foo(bool cond) { ... }
+```
+
+Because a `while` loop may execute zero times, a non-`void` function must still
+return after the loop even if the loop body contains a `return`.
+
+```c
+int64 foo(bool cond) {
+    while (cond) {
+        return 1;
+    }
+}
+```
+```status
+ERROR: Function returning non-void type int64 ends without a return statement in int64 foo(bool cond) { ... }
+```

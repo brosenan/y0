@@ -7,6 +7,7 @@
   * [6. Multi-Function-Composition,-Higher-Arity & Shadowing](#6.-multi-function-composition,-higher-arity & shadowing)
   * [7. Recursive C0 Functions (Automatic Cycle Extraction)](#7.-recursive-c0-functions-(automatic cycle extraction))
   * [8. Custom Root Entry Point & CLI Compile Mode](#8.-custom-root-entry-point & cli compile mode)
+  * [9. Booleans, `if` / `else if` / `else`, and `while` Blocks](#9.-booleans,-`if`-/-`else if` / `else`, and `while` blocks)
 ```clojure
 (ns d0.c0-e2e-test
   (:require [midje.sweet :refer [fact =>]]
@@ -300,5 +301,115 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
                   (in-ns (ns-name orig-ns))))))
           (finally
             (.delete tmp-file)))))
+
+```
+## 9. Booleans, `if` / `else if` / `else`, and `while` Blocks
+
+```clojure
+(fact "if, if-else, and else-if chains with comparison and logical operators"
+      (run-c0 "int64 classify(int64 x) {
+                 if (x < 0) {
+                   return -1;
+                 } else if (x == 0) {
+                   return 0;
+                 } else if (x > 0 && x <= 10) {
+                   return 1;
+                 } else {
+                   return 2;
+                 }
+               }
+               int64 test() {
+                 return classify(-5) * 1000
+                      + classify(0)  * 100
+                      + classify(7)  * 10
+                      + classify(42);
+               }") => {:ok -988})
+
+(fact "recursive factorial using if block compiles via automatic cycle extraction"
+      (run-c0 "int64 fact(int64 n) {
+                 if (n <= 1) {
+                   return 1;
+                 }
+                 return n * fact(n - 1);
+               }
+               int64 test() {
+                 return fact(6);
+               }") => {:ok 720})
+
+(fact "while loop with mutable local variables computes iterative sum and GCD"
+      (run-c0 "int64 sum_to(int64 n) {
+                 int64 acc = 0;
+                 int64 i = 1;
+                 while (i <= n) {
+                   acc = acc + i;
+                   i = i + 1;
+                 }
+                 return acc;
+               }
+               int64 test() {
+                 return sum_to(10);
+               }") => {:ok 55}
+
+      (run-c0 "int64 gcd(int64 a, int64 b) {
+                 int64 x = a;
+                 int64 y = b;
+                 while (y != 0) {
+                   var r = x % y;
+                   x = y;
+                   y = r;
+                 }
+                 return x;
+               }
+               int64 test() {
+                 return gcd(48, 18);
+               }") => {:ok 6})
+
+(fact "while loop with early return inside nested if and nested while loops"
+      (run-c0 "int64 first_over_limit(int64 limit) {
+                 int64 acc = 0;
+                 int64 i = 1;
+                 while (i <= 100) {
+                   acc = acc + i;
+                   if (acc > limit) {
+                     return i;
+                   }
+                   i = i + 1;
+                 }
+                 return -1;
+               }
+               int64 test() {
+                 return first_over_limit(20);
+               }") => {:ok 6}
+
+      (run-c0 "int64 mult_table_sum(int64 n, int64 m) {
+                 int64 total = 0;
+                 int64 i = 1;
+                 while (i <= n) {
+                   int64 j = 1;
+                   while (j <= m) {
+                     total = total + i * j;
+                     j = j + 1;
+                   }
+                   i = i + 1;
+                 }
+                 return total;
+               }
+               int64 test() {
+                 return mult_table_sum(3, 4);
+               }") => {:ok 60})
+
+(fact "mutable float64, bool, and struct variables work inside if and while blocks"
+      (run-c0 "type Pt = struct { int64 x; int64 y; };
+               int64 test() {
+                 Pt p = { 1, 2 };
+                 bool done = false;
+                 while (!done) {
+                   p = { p.x + 10, p.y + 20 };
+                   if (p.x >= 21) {
+                     done = true;
+                   }
+                 }
+                 return p.x + p.y;
+               }") => {:ok 63})
 ```
 
