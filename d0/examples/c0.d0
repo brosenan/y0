@@ -41,21 +41,14 @@
   (decltype InitTuple)
   (declmethod eval-tuple [] (java "java.lang.Object")))
 
-;; Evaluates function call argument lists into nested 2-tuples (cons-list)
-;; so arbitrary-arity functions (including recursive ones) take a single tuple argument.
-(deftrait args-cons []
-  (declmethod eval-args-cons [] (java "java.lang.Object")))
-
-;; Unpacks nested 2-tuple arguments and binds each parameter via `with`.
+;; Evaluates and binds function call arguments directly as typed locals via `let`,
+;; avoiding any boxed tuple allocation.
 (deftrait param-list []
-  (declmethod bind-from-cons [(java "java.lang.Object") (java "java.lang.Object")]
-              (java "java.lang.Object")))
+  (declmethod eval-with-args [Node Node] (java "java.lang.Object"))
+  (declmethod bind-args-cont [Node (java "java.lang.Object")] (java "java.lang.Object")))
 
-(deftrait cons-ops []
-  (declmethod cons-head [(tuple (java "java.lang.Object") (java "java.lang.Object"))]
-              (java "java.lang.Object"))
-  (declmethod cons-tail [(tuple (java "java.lang.Object") (java "java.lang.Object"))]
-              (java "java.lang.Object")))
+(deftrait arg-list []
+  (declmethod bind-first-arg [Node Node (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait arg-def []
   (declmethod bind-one-param [(java "java.lang.Object") (java "java.lang.Object")]
@@ -87,7 +80,7 @@
 
 ;; Function invocation via c0.y0's `function` predicate and `match-def` on `:func_def`.
 (deftrait function [params ret]
-  (declmethod invoke-fn [(java "java.lang.Object")] (RunType ret)))
+  (declmethod invoke-fn [Node] (RunType ret)))
 
 ;; Statements, statement sequences, and control-flow blocks (continuation-passing style).
 (deftrait c0-stmt []
@@ -214,47 +207,41 @@
   (defmethod eval-init-list []
     (eval x)))
 
-;; ## Function Argument Passing (Cons-Tuple)
-
-(impl [] (args-cons) []
-  (defmethod eval-args-cons []
-    (new (tuple))))
-
-(impl [a as] (args-cons) [a & as]
-  (defmethod eval-args-cons []
-    (new (tuple (java "java.lang.Object") (java "java.lang.Object"))
-         (eval a)
-         (eval-args-cons as))))
-
-(impl [x] (cons-ops) x
-  (defmethod cons-head [cell] (get cell 0))
-  (defmethod cons-tail [cell] (get cell 1)))
+;; ## Function Argument Passing (Direct Typed `let` Bindings)
 
 (impl [ps] (param-list) [:arg_defs & ps]
-  (defmethod bind-from-cons [tup body]
-    (bind-from-cons ps tup body)))
+  (defmethod eval-with-args [args body]
+    (bind-args-cont ps args (exec-stmts body)))
+  (defmethod bind-args-cont [args cont]
+    (bind-args-cont ps args cont)))
 
 (impl [p ps] (param-list) [p & ps]
-  (defmethod bind-from-cons [tup body]
-    (bind-one-param p (cons-head p tup)
-      (bind-from-cons ps (cons-tail p tup) body))))
+  (defmethod eval-with-args [args body]
+    (bind-first-arg args p ps (exec-stmts body)))
+  (defmethod bind-args-cont [args cont]
+    (bind-first-arg args p ps cont)))
 
 (impl [] (param-list) []
-  (defmethod bind-from-cons [tup body]
-    body))
+  (defmethod eval-with-args [args body]
+    (exec-stmts body))
+  (defmethod bind-args-cont [args cont]
+    cont))
+
+(impl [a as] (arg-list) [a & as]
+  (defmethod bind-first-arg [p ps cont]
+    (let [val (eval-typed a)]
+      (bind-args-cont ps as (bind-one-param p val cont)))))
 
 (impl [t v] (arg-def) [:arg_def t v]
   (defmethod bind-one-param [val body]
-    (let [arg val]
-      (with (impl [] (c0-expr) v
-              (defmethod eval [] arg))
-        body))))
+    (with (impl [] (c0-expr) v
+            (defmethod eval [] val))
+      body)))
 
 (impl [f params ret] (function params ret) f
   (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
-    (defmethod invoke-fn [args-tup]
-      (let [evaluated-args args-tup]
-        (bind-from-cons pdefs evaluated-args (exec-stmts stmts)))))
+    (defmethod invoke-fn [args]
+      (eval-with-args pdefs args stmts)))
   :no-default-defs)
 
 ;; ## Expressions
@@ -370,7 +357,7 @@
 ;; Function call
 (impl [f args] (c0-expr) [:func_call f & args]
   (defmethod eval []
-    (invoke-fn f (eval-args-cons args))))
+    (invoke-fn f args)))
 
 ;; ## Statements & Control Flow
 
@@ -410,7 +397,7 @@
 
 (impl [x] (c0-stmt) [:return_stmt x]
   (defmethod exec-stmt [cont]
-    (eval x)))
+    (eval-typed x)))
 
 ;; Mutable variable declaration: backed by a D0 `(mutable (RunType t))` cell.
 (impl [t v x] (c0-stmt) [:vardef t v x]

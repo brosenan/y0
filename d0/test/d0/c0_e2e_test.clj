@@ -422,3 +422,54 @@
                int64 test() {
                  return sum_tail(100000, 0);
                }") => {:ok 5000050000})
+
+(fact "direct typed argument passing handles swapped args, multi-call recursion, untyped struct args, and emits zero tuples"
+      (run-c0 "int64 sub_pair(int64 a, int64 b) {
+                 return a - b;
+               }
+               int64 swapped(int64 a, int64 b) {
+                 return sub_pair(b, a);
+               }
+               int64 test() {
+                 return swapped(3, 10);
+               }") => {:ok 7}
+
+      (run-c0 "int64 fact(int64 n) {
+                 if (n <= 1) {
+                   return 1;
+                 }
+                 return n * fact(n - 1);
+               }
+               int64 test() {
+                 return fact(3) + fact(5);
+               }") => {:ok 126}
+
+      (run-c0 "int64 f(int64 a, int64 b) {
+                 if (a <= 0) {
+                   return b;
+                 }
+                 return f(a - 1, b + 1);
+               }
+               int64 test() {
+                 int64 x = 7;
+                 return f(2, f(3, x));
+               }") => {:ok 12}
+
+      (run-c0 "type Pair = struct { int64 a; int64 b; };
+               int64 dot(Pair p) {
+                 return p.a * p.a + p.b * p.b;
+               }
+               int64 test() {
+                 return dot({ 3, 4 });
+               }") => {:ok 25}
+
+      ;; Verify compiled recursive `fact` emits NO Tuple defrecords (zero boxing)
+      (let [d0-ps @c0-d0-ps
+            [c0-ps tree] (:ok (analyze-c0 "int64 fact(int64 n) {
+                                             if (n <= 1) { return 1; }
+                                             return n * fact(n - 1);
+                                           }
+                                           int64 test() { return fact(5); }"))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            defrecords (filter #(and (seq? %) (= (first %) 'clojure.core/defrecord)) forms)]
+        (empty? defrecords) => true))

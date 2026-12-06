@@ -134,3 +134,133 @@ int64 test() { return 0; }
 (clojure.core/defn test ^long [x]
   (clojure.core/+ x x))
 ```
+
+## Node Parameters and Recursive Cycle Keys
+
+Method parameters declared with type `Node` receive parse-tree nodes at compile
+time and are included in the cycle-detection key (and omitted from the runtime
+Clojure `defn` parameter list).
+
+When a method recurses on the *same* `Node` argument, cycle detection outlines
+it into a recursive Clojure function taking only its runtime parameters:
+
+```wisp
+(ns example)
+
+(deftrait c0-expr []
+  (declmethod eval-lit [] Int64))
+
+(deftrait c0-stmt []
+  (declmethod run-stmt [Int64] Int64))
+
+(deftrait repeater []
+  (declmethod repeat-add [Node Int64] Int64))
+
+(deftrait function [params ret]
+  (declmethod run-with [Int64] Int64))
+
+(deftrait call-driver []
+  (declmethod drive [Int64] Int64))
+
+(impl [n] (c0-expr) [:int n]
+  (defmethod eval-lit [] (literal n)))
+
+(impl [x] (c0-expr) [:expr x]
+  (defmethod eval-lit [] (eval-lit x)))
+
+(impl [x] (c0-stmt) [:return_stmt x]
+  (defmethod run-stmt [k]
+    (repeat-add x x k)))
+
+(impl [n] (repeater) n
+  (defmethod repeat-add [body k]
+    (if (<= k 0)
+      0
+      (+ (eval-lit body) (repeat-add n body (- k 1))))))
+
+(impl [f params ret] (function params ret) f
+  (match-def [rt fn pdefs stmt] [:func_def rt fn pdefs stmt]
+    (defmethod run-with [k]
+      (run-stmt stmt k)))
+  :no-default-defs)
+
+(impl [f] (call-driver) [:func_call f]
+  (defmethod drive [k] (run-with f k)))
+
+(root-expr test [node x]
+  (drive node x))
+```
+
+```go
+int64 test() { return 7; }
+```
+```clojure
+(clojure.core/declare repeat-add)
+(clojure.core/defn repeat-add ^long [^long k]
+  (if (clojure.core/<= k 0)
+    0
+    (clojure.core/+ 7 (repeat-add (clojure.core/- k 1)))))
+(clojure.core/defn test ^long [x]
+  (repeat-add x))
+```
+
+When a method calls itself on the *same* receiver node with a *different* `Node`
+argument, the distinct `Node` argument produces a distinct cycle key, so it
+inlines cleanly without triggering a false cycle:
+
+```wisp
+(ns example)
+
+(deftrait step-node []
+  (declmethod visit [Node] Int64))
+
+(deftrait driver []
+  (declmethod run-pair [Node] Int64))
+
+(deftrait c0-stmt []
+  (declmethod run-ret [Node] Int64))
+
+(deftrait function [params ret]
+  (declmethod run-fn [] Int64))
+
+(deftrait call-driver []
+  (declmethod drive [] Int64))
+
+(impl [n] (step-node) [:int n]
+  (defmethod visit [ctx] (literal n)))
+
+(impl [a b] (step-node) [:add a b]
+  (defmethod visit [ctx]
+    (+ (run-pair ctx a) (run-pair ctx b))))
+
+(impl [x] (step-node) [:expr x]
+  (defmethod visit [ctx] (visit x ctx)))
+
+(impl [p] (driver) p
+  (defmethod run-pair [sub]
+    (visit sub p)))
+
+(impl [x] (c0-stmt) [:return_stmt x]
+  (defmethod run-ret [ctx]
+    (run-pair ctx x)))
+
+(impl [f params ret] (function params ret) f
+  (match-def [rt fn pdefs stmt] [:func_def rt fn pdefs stmt]
+    (defmethod run-fn []
+      (run-ret stmt f)))
+  :no-default-defs)
+
+(impl [f] (call-driver) [:func_call f]
+  (defmethod drive [] (run-fn f)))
+
+(root-expr test [node]
+  (drive node))
+```
+
+```go
+int64 test() { return 10 + 20; }
+```
+```clojure
+(clojure.core/defn test ^long []
+  (clojure.core/+ 10 20))
+```

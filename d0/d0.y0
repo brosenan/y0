@@ -84,9 +84,13 @@
      (method-param-decls params
                          ! params "is not a valid params declaration list"))
 (all [p ps] (method-param-decls [p & ps]) <-
-     (type p)
+     (method-param-decl-type p)
      (method-param-decls ps))
 (all [] (method-param-decls []))
+
+(all [t] (method-param-decl-type t) <-
+     (type t))
+(fact (method-param-decl-type d0.core/Node))
 
 ;; #### Trait Declarations as Global Definitions
 (all [tr-name d ds] (def-trait-decls tr-name (d & ds)) =>
@@ -181,7 +185,7 @@
                       ! "Definition for method" name "matches the wrong declaration" decl)
                    (= name name' ! "Expected definition of method" name' "but got definition for" name)
                    (method-params-for-types params param-types ! "in definition of method" name)
-                   (given (def-params params)
+                   (given (def-method-params params param-types)
                           (expression expr ! "in definition of method" name)))))
 
 (all [params param-types]
@@ -203,6 +207,25 @@
      (def-params [p & ps]) =>
      (fact (expression p))
      (def-params ps))
+
+(all [t]
+     (param-kind t :val))
+(fact (param-kind d0.core/Node :node))
+
+(all [p ps t ts k]
+     (def-method-params [p & ps] [t & ts]) =>
+     (assert! (param-kind t k))
+     (def-method-param k p)
+     (def-method-params ps ts))
+
+(all [p]
+     (def-method-param :val p) =>
+     (fact (expression p)))
+
+(all [p]
+     (def-method-param :node p) =>
+     (fact (tree-node p))
+     (fact (expression p ! p "is a tree-node placeholder, not an expression")))
 
 ;; ### Constant Definitions
 (all [name expr decls decls']
@@ -397,14 +420,16 @@
      (method-args (arg & args) types) <-
      (exist [type types']
             (= types [type & types'] ! "Too many arguments in method call. Arguments" (arg & args) "are extra")
-            (method-arg arg type)
+            (method-arg-for-type type arg)
             (method-args args types')))
 (all [types]
      (method-args () types) <-
      (= types [] ! "Too few arguments in method call. Missing values of types" types))
 
-(all [arg type] (method-arg arg type) <-
+(all [type arg] (method-arg-for-type type arg) <-
      (expression arg))
+(all [arg] (method-arg-for-type d0.core/Node arg) <-
+     (tree-node arg))
 
 ;; ### Let Expressions
 

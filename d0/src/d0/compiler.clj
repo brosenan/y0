@@ -3,6 +3,7 @@
             [d0.compile-time :as ct]
             [d0.core]
             [d0.dast :as dast]
+            [d0.pattern :as pattern]
             [y0.status :refer [let-s ok]]
             [y0.unify :refer [reify-term]]))
 
@@ -52,13 +53,54 @@
       [:loc (:path m) (:start m) (:end m) n]
       [:val n])))
 
+(defn- node-param-type? [t]
+  (= t 'd0.core/Node))
+
+(defn- partition-method-args
+  "Split method parameters and call-site argument expressions into compile-time
+  `Node` parameters (bound to AST nodes in `:nodes`) and runtime value
+  parameters."
+  [decl-param-types member-params arg-exprs state method-sym]
+  (loop [pts decl-param-types
+         mps member-params
+         aes arg-exprs
+         node-bindings {}
+         node-arg-vals []
+         val-params []
+         val-param-types []
+         val-arg-exprs []]
+    (if (empty? mps)
+      (ok {:node-bindings node-bindings
+           :node-arg-vals node-arg-vals
+           :val-params val-params
+           :val-param-types val-param-types
+           :val-arg-exprs val-arg-exprs})
+      (let [[pt & pts'] pts
+            [mp & mps'] mps
+            [ae & aes'] aes]
+        (if (node-param-type? pt)
+          (if (contains? (:nodes state) ae)
+            (let [ast-val (get (:nodes state) ae)]
+              (recur pts' mps' aes'
+                     (assoc node-bindings mp ast-val)
+                     (conj node-arg-vals ast-val)
+                     val-params val-param-types val-arg-exprs))
+            {:err ["Unknown tree node" ae "passed as Node argument to method" method-sym]})
+          (recur pts' mps' aes'
+                 node-bindings node-arg-vals
+                 (conj val-params mp)
+                 (conj val-param-types pt)
+                 (conj val-arg-exprs ae)))))))
+
 (defn- make-frame-id
-  "Construct an extensible frame identifier for inlining cycle detection."
-  [method-sym ast-node def-node used-match-def? impl]
+  "Construct an extensible frame identifier for inlining cycle detection,
+  including canonical keys for any `Node` method arguments."
+  [method-sym ast-node def-node used-match-def? impl node-arg-vals]
   {:method method-sym
    :node-key (canonical-node-key (if (and used-match-def? (some? def-node))
                                    def-node
                                    ast-node))
+   :node-arg-keys (mapv canonical-node-key node-arg-vals)
    :with-id (:with-id impl)})
 
 (defn- sanitize-fn-ident [s]
@@ -314,6 +356,12 @@
           (if-not (contains? (:nodes state) node-sym)
             {:err ["Unknown tree node" node-sym "in method call" head]}
             (let [ast-node (get (:nodes state) node-sym)
+                  arg-exprs (drop 2 expr)
+                  node-arg-vals (vec (keep (fn [[pt ae]]
+                                             (when (and (node-param-type? pt)
+                                                        (contains? (:nodes state) ae))
+                                               (get (:nodes state) ae)))
+                                           (map vector (:params decl) arg-exprs)))
                   dast-match (dast/query-dast-match ast-node trait-sym
                                                     (count (:params trait-info))
                                                     (:src-ps state))
@@ -321,7 +369,7 @@
                              (zipmap (:params trait-info) (:args dast-match))
                              {})
                   decl-res (ct/eval-type (:ret decl) (assoc state :nodes (merge (:nodes state) tr-nodes)))
-                  infer-key [head (canonical-node-key ast-node)]
+                  infer-key [head (canonical-node-key ast-node) (mapv canonical-node-key node-arg-vals)]
                   infer-stack (or (:infer-stack state) #{})]
               (cond
                 (and (:ok decl-res)
@@ -340,34 +388,38 @@
                                                             (:def dast-match) trait-sym ast-node)]
                       (if (:ok mem-res)
                         (let [{:keys [member def-bindings]} (:ok mem-res)
-                              callee-nodes (merge (:captured-nodes impl)
-                                                  (zipmap (:tr-args impl) (:args dast-match))
-                                                  pat-bindings
-                                                  def-bindings)
-                              arg-exprs (drop 2 expr)
-                              param-types (into {}
-                                                (map (fn [param arg-expr]
-                                                       [param (fn [use-state]
-                                                                (infer-expr-type arg-expr
-                                                                                 (assoc state
-                                                                                        :local-impls (:local-impls use-state)
-                                                                                        :infer-stack (:infer-stack use-state))))])
-                                                     (:params member)
-                                                     arg-exprs))
-                              callee-bt (merge (:captured-binding-types impl) param-types)
-                              body-res (infer-expr-type (:expr member)
-                                                        (assoc state
-                                                               :nodes callee-nodes
-                                                               :binding-types callee-bt
-                                                               :infer-stack (conj infer-stack infer-key)))]
-                          (cond
-                            (and (:ok decl-res) (java-object-type? (:ok decl-res)) (:ok body-res))
-                            body-res
+                              part-res (partition-method-args (:params decl) (:params member) arg-exprs state head)]
+                          (if (:ok part-res)
+                            (let [{:keys [node-bindings val-params val-arg-exprs]} (:ok part-res)
+                                  callee-nodes (merge (:captured-nodes impl)
+                                                      (zipmap (:tr-args impl) (:args dast-match))
+                                                      pat-bindings
+                                                      def-bindings
+                                                      node-bindings)
+                                  param-types (into {}
+                                                    (map (fn [param arg-expr]
+                                                           [param (fn [use-state]
+                                                                    (infer-expr-type arg-expr
+                                                                                     (assoc state
+                                                                                            :local-impls (:local-impls use-state)
+                                                                                            :infer-stack (:infer-stack use-state))))])
+                                                         val-params
+                                                         val-arg-exprs))
+                                  callee-bt (merge (:captured-binding-types impl) param-types)
+                                  body-res (infer-expr-type (:expr member)
+                                                            (assoc state
+                                                                   :nodes callee-nodes
+                                                                   :binding-types callee-bt
+                                                                   :infer-stack (conj infer-stack infer-key)))]
+                              (cond
+                                (and (:ok decl-res) (java-object-type? (:ok decl-res)) (:ok body-res))
+                                body-res
 
-                            (and (:ok body-res) (#{:tuple :struct :mutable} (:kind (:ok body-res))))
-                            body-res
+                                (and (:ok body-res) (#{:tuple :struct :mutable} (:kind (:ok body-res))))
+                                body-res
 
-                            :else decl-res))
+                                :else decl-res))
+                            decl-res))
                         decl-res))
                     decl-res))))))
 
@@ -504,15 +556,76 @@
         (recur ps (conj clj-params p') (assoc bindings p p') used')))))
 
 (defn- eval-decl-types
-  "Evaluate declared parameter types and return type for `decl` using
-  `trait-info` and `dast-match`."
-  [decl trait-info dast-match state]
+  "Evaluate declared runtime parameter types (excluding compile-time `Node`
+  parameters) and return type for `decl` using `trait-info` and `dast-match`."
+  [decl trait-info dast-match val-decl-param-types state]
   (let [tr-nodes (zipmap (:params trait-info) (:args dast-match))
         tstate (assoc state :nodes (merge (:nodes state) tr-nodes))
-        param-types (mapv #(let [r (ct/eval-type % tstate)] (:ok r)) (:params decl))
+        param-types (mapv #(let [r (ct/eval-type % tstate)] (:ok r)) val-decl-param-types)
         ret-type (:ok (ct/eval-type (:ret decl) tstate))]
     {:param-types param-types
      :ret-type ret-type}))
+
+(defn- resolve-with-local-binding
+  "If local `with` impl `entry` defines 0-arg method `mname` whose body is a
+  symbol bound in `(:captured-bindings entry)`, resolve that binding to its
+  compiled Clojure local symbol (or nil)."
+  [entry mname state]
+  (when-let [m (get-in entry [:parsed-defs :defaults :methods mname])]
+    (let [mexpr (:expr m)]
+      (when (and (empty? (:params m))
+                 (symbol? mexpr)
+                 (contains? (:captured-bindings entry) mexpr))
+        (let [b (get (:captured-bindings entry) mexpr)
+              resolved (if (fn? b)
+                         (:ok (b (assoc state
+                                        :bindings (:captured-bindings entry))))
+                         b)]
+          (when (symbol? resolved)
+            resolved))))))
+
+(defn- find-with-origin
+  "If `local-sym` is the compiled result of an active concrete-node local `with`
+  impl in `state`, return a descriptor `{:local :trait :concrete-node :method
+  :orig-with-id}` so call sites that rebind that `(trait, concrete-node)` via a
+  newer `with` pass the rebound local instead of the stale captured one."
+  [local-sym state]
+  (let [seen-keys (atom #{})]
+    (some (fn [entry]
+            (when (contains? entry :concrete-node)
+              (let [cnode (:concrete-node entry)
+                    k [(:trait entry) (canonical-node-key cnode)]]
+                (when-not (contains? @seen-keys k)
+                  (swap! seen-keys conj k)
+                  (let [methods (get-in entry [:parsed-defs :defaults :methods])]
+                    (when (= (count methods) 1)
+                      (let [[mname _] (first methods)]
+                        (when (= (resolve-with-local-binding entry mname state) local-sym)
+                          {:local local-sym
+                           :trait (:trait entry)
+                           :concrete-node cnode
+                           :method mname
+                           :orig-with-id (:with-id entry)}))))))))
+          (:local-impls state))))
+
+(defn- resolve-extra-arg
+  "Resolve one captured `extra-arg` spec at call site `call-state`. If the
+  captured local originated from a concrete-node `with` impl and `call-state`
+  has a newer matching `with` impl, return the newly bound local; otherwise
+  return `(:local spec)`."
+  [spec call-state]
+  (if-let [tr (:trait spec)]
+    (let [cnode (:concrete-node spec)
+          matching (some (fn [entry]
+                           (when (and (= (:trait entry) tr)
+                                      (pattern/match-impl entry cnode))
+                             entry))
+                         (:local-impls call-state))]
+      (if (and matching (not= (:with-id matching) (:orig-with-id spec)))
+        (or (resolve-with-local-binding matching (:method spec) call-state)
+            (:local spec))
+        (:local spec)))
+    (:local spec)))
 
 (defn- snapshot-cyclic-state [s]
   {:cyclic-frames (:cyclic-frames s)
@@ -635,23 +748,24 @@
   speculative or non-converged passes and iterates to a fixed point on captured
   locals so nested/mutually-recursive loops always call outer frames with their
   final lambda-lifted arity. Returns a status with the call form."
-  [frame-id spec-snap method-sym ast-node decl trait-info dast-match member impl callee-nodes arg-exprs state]
+  [frame-id spec-snap method-sym ast-node decl trait-info dast-match member impl
+   callee-nodes val-params val-decl-param-types val-arg-exprs state]
   (let [shared (:shared state)
         _ (restore-cyclic-state! shared spec-snap)
         fn-sym (alloc-fn-name! method-sym ast-node shared)
         base-snap (snapshot-cyclic-state @shared)
         outer-locals (:used-names state)
-        [clj-params eager-bindings body-used] (bind-params (:params member) outer-locals)
-        {:keys [param-types ret-type]} (eval-decl-types decl trait-info dast-match state)
+        [clj-params eager-bindings body-used] (bind-params val-params outer-locals)
+        {:keys [param-types ret-type]} (eval-decl-types decl trait-info dast-match val-decl-param-types state)
         eager-param-types (into {}
                                 (map (fn [param ptype arg-expr]
                                        [param (if (and ptype (not (java-object-type? ptype)))
                                                 ptype
                                                 (fn [_use-state]
                                                   (infer-expr-type arg-expr state)))])
-                                     (:params member)
+                                     val-params
                                      param-types
-                                     arg-exprs))
+                                     val-arg-exprs))
         param-hinted-locals (into {}
                                   (keep (fn [[p' ptype]]
                                           (when-let [rt (when ptype (ct/d0-type->ref-tag ptype state))]
@@ -661,39 +775,43 @@
                                    (keep (fn [[p' ptype]]
                                            (when ptype [p' ptype]))
                                          (map vector clj-params param-types)))
-        compile-outlined-body
-        (fn []
-          (let [body-state (assoc state
-                                  :nodes callee-nodes
-                                  :bindings (merge (:captured-bindings impl) eager-bindings)
-                                  :binding-types (merge (:captured-binding-types impl) eager-param-types)
-                                  :hinted-locals (merge (:captured-hinted-locals impl)
-                                                        (:hinted-locals state)
-                                                        param-hinted-locals)
-                                  :local-d0-types (merge (:captured-local-d0-types impl)
-                                                         (:local-d0-types state)
-                                                         param-local-d0-types)
-                                  :used-names body-used
-                                  :call-stack (conj (:call-stack state) frame-id))]
-            (compile-expr (:expr member) body-state)))]
-    (let-s [[free-caps final-body]
+        body-state (assoc state
+                          :nodes callee-nodes
+                          :bindings (merge (:captured-bindings impl) eager-bindings)
+                          :binding-types (merge (:captured-binding-types impl) eager-param-types)
+                          :hinted-locals (merge (:captured-hinted-locals impl)
+                                                (:hinted-locals state)
+                                                param-hinted-locals)
+                          :local-d0-types (merge (:captured-local-d0-types impl)
+                                                 (:local-d0-types state)
+                                                 param-local-d0-types)
+                          :used-names body-used
+                          :call-stack (conj (:call-stack state) frame-id))
+        compile-outlined-body #(compile-expr (:expr member) body-state)
+        effective-ret-type (if (and ret-type (not (java-object-type? ret-type)))
+                             ret-type
+                             (or (:ok (infer-expr-type (:expr member) body-state))
+                                 ret-type))]
+    (let-s [[free-caps extra-arg-specs final-body]
             (loop [extra-args []]
-              (swap! shared assoc-in [:cyclic-frames frame-id]
-                     {:fn-sym fn-sym
-                      :emitted? false
-                      :compiling? true
-                      :extra-args extra-args})
-              (let [body-res (compile-outlined-body)]
-                (if (:err body-res)
-                  body-res
-                  (let [body' (:ok body-res)
-                        free-caps (free-locals-in body' outer-locals)]
-                    (if (= free-caps extra-args)
-                      (ok [free-caps body'])
-                      (do
-                        (restore-cyclic-state! shared base-snap)
-                        (recur free-caps)))))))
-            init-args' (compile-exprs arg-exprs state)]
+              (let [specs (mapv #(or (find-with-origin % state) {:local %}) extra-args)]
+                (swap! shared assoc-in [:cyclic-frames frame-id]
+                       {:fn-sym fn-sym
+                        :emitted? false
+                        :compiling? true
+                        :extra-args extra-args
+                        :extra-arg-specs specs})
+                (let [body-res (compile-outlined-body)]
+                  (if (:err body-res)
+                    body-res
+                    (let [body' (:ok body-res)
+                          free-caps (free-locals-in body' outer-locals)]
+                      (if (= free-caps extra-args)
+                        (ok [free-caps specs body'])
+                        (do
+                          (restore-cyclic-state! shared base-snap)
+                          (recur free-caps))))))))
+            init-args' (compile-exprs val-arg-exprs state)]
            (let [all-params (vec (concat free-caps clj-params))
                  allow-prim? (<= (count all-params) 4)
                  tag-fn (if allow-prim? ct/d0-type->fn-tag ct/d0-type->ref-tag)
@@ -703,7 +821,7 @@
                                        (ct/with-tag p (when pt (tag-fn pt state))))
                                      all-params
                                      all-param-types)
-                 ret-tag (when ret-type (tag-fn ret-type state))
+                 ret-tag (when effective-ret-type (tag-fn effective-ret-type state))
                  hinted-params-vec (ct/with-tag hinted-params ret-tag)
                  tail-body (rewrite-self-tail-calls final-body fn-sym hinted-params)
                  defn-form `(defn ~fn-sym ~hinted-params-vec ~tail-body)]
@@ -712,6 +830,7 @@
                                  (assoc-in [:cyclic-frames frame-id :emitted?] true)
                                  (assoc-in [:cyclic-frames frame-id :compiling?] false)
                                  (assoc-in [:cyclic-frames frame-id :extra-args] free-caps)
+                                 (assoc-in [:cyclic-frames frame-id :extra-arg-specs] extra-arg-specs)
                                  (update :emitted-fns conj {:fn-sym fn-sym
                                                             :form defn-form}))))
              (ok (apply list fn-sym (concat free-caps init-args')))))))
@@ -731,10 +850,13 @@
                                                method-sym
                                                (:def dast-match)
                                                trait-sym
-                                               ast-node)]
+                                               ast-node)
+                {:keys [node-bindings node-arg-vals val-params val-param-types val-arg-exprs]}
+                (partition-method-args (:params decl) (:params member) arg-exprs state method-sym)]
                (let [used-match-def? (and (some? (:def dast-match))
                                           (seq (:match-defs (:parsed-defs impl))))
-                     frame-id (make-frame-id method-sym ast-node (:def dast-match) used-match-def? impl)
+                     frame-id (make-frame-id method-sym ast-node (:def dast-match)
+                                             used-match-def? impl node-arg-vals)
                      shared (:shared state)
                      cyclic-entry (get-in @shared [:cyclic-frames frame-id])
                      base-call-stack (if (contains? impl :captured-call-stack)
@@ -743,9 +865,11 @@
                  (cond
                    ;; Already outlined or currently compiling its outlined body: emit direct call.
                    (and cyclic-entry (or (:emitted? cyclic-entry) (:compiling? cyclic-entry)))
-                   (let-s [args' (compile-exprs arg-exprs state)]
-                          (ok (apply list (:fn-sym cyclic-entry)
-                                     (concat (:extra-args cyclic-entry) args'))))
+                   (let-s [args' (compile-exprs val-arg-exprs state)]
+                          (let [resolved-extras (mapv #(resolve-extra-arg % state)
+                                                      (:extra-arg-specs cyclic-entry))]
+                            (ok (apply list (:fn-sym cyclic-entry)
+                                       (concat resolved-extras args')))))
 
                    ;; Cycle back-edge detected on active call stack: mark cyclic & emit direct call.
                    (contains? base-call-stack frame-id)
@@ -756,9 +880,10 @@
                                            {:fn-sym s
                                             :emitted? false
                                             :compiling? false
-                                            :extra-args []})
+                                            :extra-args []
+                                            :extra-arg-specs []})
                                     s))]
-                     (let-s [args' (compile-exprs arg-exprs state)]
+                     (let-s [args' (compile-exprs val-arg-exprs state)]
                             (ok (apply list fn-sym args'))))
 
                    ;; Normal call: inline speculatively; if a cycle was discovered while inlining,
@@ -767,8 +892,9 @@
                    (let [callee-nodes (merge (:captured-nodes impl)
                                              (zipmap (:tr-args impl) (:args dast-match))
                                              pat-bindings
-                                             def-bindings)
-                         {:keys [param-types]} (eval-decl-types decl trait-info dast-match state)
+                                             def-bindings
+                                             node-bindings)
+                         {:keys [param-types]} (eval-decl-types decl trait-info dast-match val-param-types state)
                          param-thunks (into {}
                                             (map (fn [param arg-expr]
                                                    [param (fn [use-state]
@@ -780,8 +906,8 @@
                                                                                                        (:hinted-locals use-state))
                                                                                  :local-d0-types (merge (:local-d0-types state)
                                                                                                         (:local-d0-types use-state)))))])
-                                                 (:params member)
-                                                 arg-exprs))
+                                                 val-params
+                                                 val-arg-exprs))
                          param-type-map (into {}
                                               (map (fn [param ptype arg-expr]
                                                      [param (if (and ptype
@@ -793,9 +919,9 @@
                                                                                          (assoc state
                                                                                                 :local-impls (:local-impls use-state)))]
                                                                   (if (:ok r) r (if ptype (ok ptype) r)))))])
-                                                   (:params member)
+                                                   val-params
                                                    param-types
-                                                   arg-exprs))
+                                                   val-arg-exprs))
                          callee-bindings (merge (:captured-bindings impl) param-thunks)
                          callee-binding-types (merge (:captured-binding-types impl) param-type-map)
                          callee-state (assoc state
@@ -813,7 +939,8 @@
                                 (if (and after-entry (not (:emitted? after-entry)))
                                   (outline-cyclic-frame! frame-id spec-snap method-sym ast-node
                                                          decl trait-info dast-match
-                                                         member impl callee-nodes arg-exprs state)
+                                                         member impl callee-nodes
+                                                         val-params val-param-types val-arg-exprs state)
                                   (ok spec-res)))))))))))))
 
 (defmulti compile-form #(-> % first str) :default :default)

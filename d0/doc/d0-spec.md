@@ -2850,3 +2850,94 @@ The binding vector of `let!` must have an even number of elements.
 ```status
 ERROR: An odd number of elements in a let!-bindings block. c has no assigned value in definition of method bad in (impl [] (my-trait) ...)
 ```
+
+## Node Parameters in Methods
+
+A method declaration may specify `Node` as the type of one or more parameters.
+A `Node` parameter receives a parse-tree node at compile time (rather than a
+runtime value) and acts as a `tree-node` placeholder inside the method body.
+
+```clojure
+(ns example)
+
+(deftrait expr []
+  (declmethod eval [] Int64))
+
+(deftrait wrapper []
+  (declmethod apply-to [Node Int64] Int64))
+
+(impl [] (wrapper) :w
+  (defmethod apply-to [body x]
+    (+ (eval body) x)))
+```
+```status
+Success
+```
+
+`Node` is only valid as a method parameter type, not as a runtime return type.
+
+```clojure
+(ns example)
+
+(deftrait bad []
+  (declmethod foo [] Node))
+```
+```status
+ERROR: Node is not a declared type in (deftrait bad [] ...)
+```
+
+Inside a method body, a `Node` parameter is a tree-node placeholder and cannot
+be used directly as a runtime expression.
+
+```clojure
+(ns example)
+
+(deftrait wrapper []
+  (declmethod bad [Node] Int64))
+
+(impl [] (wrapper) :w
+  (defmethod bad [body]
+    (+ body 1)))
+```
+```status
+ERROR: body is a tree-node placeholder, not an expression in definition of method bad in (impl [] (wrapper) ...)
+```
+
+At a method call site, an argument passed to a `Node` parameter must be a
+parse-tree node, not a runtime expression.
+
+```clojure
+(ns example)
+
+(deftrait wrapper []
+  (declmethod apply-to [Node] Int64)
+  (declmethod run [] Int64))
+
+(impl [x] (wrapper) [:w x]
+  (defmethod apply-to [body]
+    (literal body))
+  (defmethod run []
+    (apply-to x 42)))
+```
+```status
+ERROR: 42 does not represent a parse-tree node in this context in call to method apply-to in definition of method run in (impl [x] (wrapper) ...)
+```
+
+Passing a tree-node placeholder to a `Node` parameter succeeds.
+
+```clojure
+(ns example)
+
+(deftrait wrapper []
+  (declmethod apply-to [Node] Int64)
+  (declmethod run [] Int64))
+
+(impl [x] (wrapper) [:w x]
+  (defmethod apply-to [body]
+    (literal body))
+  (defmethod run []
+    (apply-to x x)))
+```
+```status
+Success
+```
