@@ -15,5 +15,6 @@ pom.xml.asc
 /.lsp
 /?
 /lsp/target
+/d0/target
 .nrepl-port
 .lein-repl-history
