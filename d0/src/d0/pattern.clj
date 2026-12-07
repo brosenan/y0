@@ -36,6 +36,18 @@
       [tier exact? (count fixed)])
     :else [0 0 0]))
 
+(defn- inherit-matches-meta
+  "Carry `:matches` decoration from a parent sequence node onto a variadic `&`
+  tail slice so traits parameterized on a node (e.g. `(param-list t)` on
+  `[:arg_defs & ps]`) remain available while recursing over `[p & ps]` and `[]`."
+  [parent child]
+  (if-let [matches (when (instance? clojure.lang.IObj parent)
+                     (:matches (meta parent)))]
+    (if (instance? clojure.lang.IObj child)
+      (vary-meta child assoc :matches matches)
+      child)
+    child))
+
 (defn- match-seq-elements
   [head tail free-vars node tail-ctor]
   (let [nhead (first node)
@@ -53,7 +65,7 @@
           (some? rest-var)
           (when (>= ntail-count nfixed)
             (let [fixed-bindings (zipmap fixed (take nfixed ntail))
-                  rest-val (tail-ctor (drop nfixed ntail))]
+                  rest-val (inherit-matches-meta node (tail-ctor (drop nfixed ntail)))]
               {:bindings (assoc (merge head-bindings fixed-bindings) rest-var rest-val)}))
 
           (= ntail-count nfixed)

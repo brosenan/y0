@@ -42,17 +42,17 @@
   (declmethod eval-tuple [] (java "java.lang.Object")))
 
 ;; Evaluates and binds function call arguments directly as typed locals via `let`,
-;; avoiding any boxed tuple allocation.
-(deftrait param-list []
-  (declmethod eval-with-args [Node Node] (java "java.lang.Object"))
-  (declmethod bind-args-cont [Node (java "java.lang.Object")] (java "java.lang.Object")))
+;; avoiding any boxed tuple allocation. Parametric on the function return type `t`
+;; (and each parameter's type `pt`) via c0.y0's `param-list` and `param-def` predicates.
+(deftrait param-list [t]
+  (declmethod eval-with-args [Node Node] (RunType t))
+  (declmethod bind-args-cont [Node (RunType t)] (RunType t)))
 
 (deftrait arg-list []
   (declmethod bind-first-arg [Node Node (java "java.lang.Object")] (java "java.lang.Object")))
 
-(deftrait arg-def []
-  (declmethod bind-one-param [(java "java.lang.Object") (java "java.lang.Object")]
-              (java "java.lang.Object")))
+(deftrait param-def [pt t]
+  (declmethod bind-one-param [(RunType pt) (RunType t)] (RunType t)))
 
 ;; Core expression evaluation trait.
 (deftrait c0-expr []
@@ -209,19 +209,19 @@
 
 ;; ## Function Argument Passing (Direct Typed `let` Bindings)
 
-(impl [ps] (param-list) [:arg_defs & ps]
+(impl [ps t] (param-list t) [:arg_defs & ps]
   (defmethod eval-with-args [args body]
     (bind-args-cont ps args (exec-stmts body)))
   (defmethod bind-args-cont [args cont]
     (bind-args-cont ps args cont)))
 
-(impl [p ps] (param-list) [p & ps]
+(impl [p ps t] (param-list t) [p & ps]
   (defmethod eval-with-args [args body]
     (bind-first-arg args p ps (exec-stmts body)))
   (defmethod bind-args-cont [args cont]
     (bind-first-arg args p ps cont)))
 
-(impl [] (param-list) []
+(impl [t] (param-list t) []
   (defmethod eval-with-args [args body]
     (exec-stmts body))
   (defmethod bind-args-cont [args cont]
@@ -232,7 +232,7 @@
     (let [val (eval-typed a)]
       (bind-args-cont ps as (bind-one-param p val cont)))))
 
-(impl [t v] (arg-def) [:arg_def t v]
+(impl [pt pt2 v t] (param-def pt t) [:arg_def pt2 v]
   (defmethod bind-one-param [val body]
     (with (impl [] (c0-expr) v
             (defmethod eval [] val))
