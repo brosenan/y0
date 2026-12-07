@@ -165,27 +165,38 @@
 
 (defn analyze-c0
   "Analyze c0 `code` returning a status containing `[predstore root-expr]`
-  where `root-expr` is a call to `root-name` (defaulting to \"test\")."
+  where `root-expr` is a call to `root-name` (defaulting to \"test\").
+  When `root-name` is \"main\", synthesizes a call passing a `[]string` CLI
+  arguments parameter matching `main([]string args)`."
   ([code]
    (analyze-c0 code "test"))
   ([code root-name]
    (let [lang "c0"
          lang-map (update @lang-map lang assoc :resolve (constantly (ok lang)))
-         fn-sym (symbol lang (if (symbol? root-name) (name root-name) (str root-name)))]
-     (let [stmts (decorate-tree [[:import
-                                  [:dep (symbol "/" lang)]]
-                                 [:expr_stmt [:func_call fn-sym]]])]
-       (let-s [mstore (load-with-deps [{:lang lang
-                                        :path lang
-                                        :text code}
-                                       {:lang lang
-                                        :path "/"
-                                        :statements stmts}]
-                                      lang-map)
-               mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
-              (ok [(-> mstore (get lang) :predstore)
-                   ;; The expression part of the second statement.
-                   (-> stmts second second)]))))))
+         rname (if (symbol? root-name) (name root-name) (str root-name))
+         fn-sym (symbol lang rname)
+         is-main? (= rname "main")
+         arg-sym (symbol "/" "args")
+         stmts (decorate-tree
+                (if is-main?
+                  [[:import [:dep (symbol "/" lang)]]
+                   [:func_def [:void_type] (symbol "/" "d0_entry")
+                    [:arg_defs [:arg_def [:slice_type [:string_type]] arg-sym]]
+                    [:expr_stmt [:func_call fn-sym [:expr arg-sym]]]]]
+                  [[:import [:dep (symbol "/" lang)]]
+                   [:expr_stmt [:func_call fn-sym]]]))]
+     (let-s [mstore (load-with-deps [{:lang lang
+                                      :path lang
+                                      :text code}
+                                     {:lang lang
+                                      :path "/"
+                                      :statements stmts}]
+                                    lang-map)
+             mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
+            (ok [(-> mstore (get lang) :predstore)
+                 (if is-main?
+                   (-> stmts second (nth 4) second)
+                   (-> stmts second second))])))))
 
 (defn parse-clojure
   "Parse `code` as a list of Clojure s-expressions, returning a status."

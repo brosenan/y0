@@ -2964,3 +2964,22 @@ trait (or in other traits) applied to `this`, such as `(InitTuple this)`.
 ```status
 Success
 ```
+
+### Null Literal (`null`)
+
+`null` is a valid D0 expression and constant expression that compiles to JVM
+`nil`.
+
+```clojure
+(ns example)
+
+(deftrait nullable []
+  (declmethod get-null [] (java "java.lang.Void")))
+
+(impl [] (nullable) [:null]
+  (defmethod get-null []
+    null))
+```
+```status
+Success
+```

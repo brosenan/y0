@@ -85,6 +85,40 @@
         node))
     node))
 
+(defn- unescape-string [s]
+  (let [inner (subs s 1 (dec (count s)))
+        sb (StringBuilder.)]
+    (loop [i 0]
+      (if (>= i (count inner))
+        (.toString sb)
+        (let [ch (.charAt inner i)]
+          (if (and (= ch \\) (< (inc i) (count inner)))
+            (let [nxt (.charAt inner (inc i))]
+              (.append sb (case nxt
+                            \n \newline
+                            \r \return
+                            \t \tab
+                            \\ \\
+                            \" \"
+                            nxt))
+              (recur (+ i 2)))
+            (do
+              (.append sb ch)
+              (recur (inc i)))))))))
+
+(defn convert-string-node [node]
+  (if (vector? node)
+    (let [[kw val] node]
+      (if (= kw :string)
+        (let [_ (check-form node)]
+          [kw (if (and (>= (count val) 2)
+                       (= (.charAt val 0) \")
+                       (= (.charAt val (dec (count val))) \"))
+                (unescape-string val)
+                val)])
+        node))
+    node))
+
 (defn instaparser [grammar id-kws dep-kw extra-deps]
   (let [parser (instaparse-grammar grammar)]
     (fn parse [path text resolve]
@@ -111,7 +145,8 @@
                                            (extract-deps deps-atom dep-kw
                                                          path resolve errs)
                                            convert-int-node
-                                           convert-float-node) statements))
+                                           convert-float-node
+                                           convert-string-node) statements))
                      deps (-> @deps-atom
                               (concat extra-deps)
                               vec)]

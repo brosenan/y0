@@ -2320,3 +2320,85 @@ int64 foo(bool cond) {
 ```status
 ERROR: Function returning non-void type int64 ends without a return statement in int64 foo(bool cond) { ... }
 ```
+
+## Strings and `len()`
+
+The `string` type represents UTF-16 strings (initialized with string literals or
+`null`), and `len(arr)` returns the `uint64` length of any array or slice.
+
+```c
+uint64 count_args([]string args) {
+    string greeting = "hello";
+    string empty = null;
+    if (len(args) > 0 && args[0] == greeting) {
+        return len(args);
+    }
+    return 0;
+}
+```
+```status
+Success
+```
+
+`len()` requires an indexable (array or slice) expression.
+
+```c
+uint64 bad_len(int64 x) {
+    return len(x);
+}
+```
+```status
+ERROR: int64 is not an indexable type in len() expression len(x) in uint64 bad_len(int64 x) { ... }
+```
+
+## Java Interop Declarations (`java_type` and `java_func`)
+
+External Java classes can be declared with `java_type Name = pkg.Class;` and
+static Java methods with `java_func ret name(param_types...) = pkg.Class.method;`.
+Parameter names in `java_func` are optional.
+
+```c
+java_type InputStream = java.io.InputStream;
+java_func InputStream empty_stream() = java.io.InputStream.nullInputStream;
+java_func int64 parse_long(string) = java.lang.Long.parseLong;
+java_func int64 max_long(int64 a, int64 b) = java.lang.Math.max;
+java_func void run_gc() = java.lang.System.gc;
+
+int64 use_interop([]string args) {
+    InputStream is = empty_stream();
+    InputStream nothing = null;
+    run_gc();
+    return max_long(parse_long(args[0]), 10);
+}
+```
+```status
+Success
+```
+
+Two distinct `java_type` declarations are not mutually assignable.
+
+```c
+java_type InputStream = java.io.InputStream;
+java_type OutputStream = java.io.OutputStream;
+java_func InputStream empty_stream() = java.io.InputStream.nullInputStream;
+
+void bad_java_assign() {
+    OutputStream os = empty_stream();
+}
+```
+```status
+ERROR: Cannot assign expression empty_stream() of type InputStream as type OutputStream because type java.io.OutputStream differs from type java.io.InputStream in OutputStream os = empty_stream();
+```
+
+Calling a `java_func` enforces both argument count and argument types.
+
+```c
+java_func int64 parse_long(string) = java.lang.Long.parseLong;
+
+int64 bad_call() {
+    return parse_long(42);
+}
+```
+```status
+ERROR: string is not a numeric type of function parse_long in int64 bad_call() { ... }
+```

@@ -123,6 +123,7 @@
   "Evaluate a D0 compile-time constant expression to a concrete value."
   [expr state]
   (cond
+    (or (nil? expr) (= expr 'd0.core/null)) (ok nil)
     (integer? expr) (ok (long expr))
     (number? expr) (ok expr)
     (boolean? expr) (ok expr)
@@ -314,7 +315,10 @@
 
 (defn- java-class->tag [cls]
   (when (and (string? cls) (not= cls "java.lang.Object"))
-    (get java-array-class->tag cls (symbol cls))))
+    (cond
+      (contains? java-array-class->tag cls) (get java-array-class->tag cls)
+      (str/starts-with? cls "[") cls
+      :else (symbol cls))))
 
 (defn mutable-array-info
   "Return JVM 1-element array backing metadata `{:tag :ctor :cast}` for a

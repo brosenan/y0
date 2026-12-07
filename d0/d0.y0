@@ -408,6 +408,7 @@
 (all [x] (expression-kind :float x))
 (all [x] (expression-kind :bool x))
 (all [x] (expression-kind :string x))
+(fact (expression d0.core/null))
 
 ;; ### Method calls
 (all [x] (expression-kind :list x) <-
@@ -554,6 +555,7 @@
 (all [x] (const-expr-kind :float x))
 (all [x] (const-expr-kind :bool x))
 (all [x] (const-expr-kind :string x))
+(fact (const-expr d0.core/null))
 
 (all [class method args] (const-expr (d0.core/call class method & args)) <-
      (const-exprs args))

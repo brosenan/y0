@@ -18,7 +18,8 @@
 
 (defn run-c0
   ([c0-code] (run-c0 c0-code "test"))
-  ([c0-code root-name]
+  ([c0-code root-name] (run-c0 c0-code root-name nil))
+  ([c0-code root-name cli-args]
    (let [c0-res (analyze-c0 c0-code root-name)]
      (if (:err c0-res)
        c0-res
@@ -40,7 +41,10 @@
                  (let [warnings (str err-writer)]
                    (if (seq warnings)
                      {:err ["Unexpected compiler warning:" warnings]}
-                     {:ok ((ns-resolve (the-ns temp-ns-sym) fn-sym))})))
+                     (let [f (ns-resolve (the-ns temp-ns-sym) fn-sym)]
+                       {:ok (if (= root-name "main")
+                              (f (into-array String (or cli-args [])))
+                              (f))}))))
                (catch Throwable e
                  {:err [(.getMessage e)]})
                (finally
@@ -245,12 +249,13 @@
 ;; ## 8. Custom Root Entry Point & CLI Compile Mode
 
 (fact "main entry point compiles and executes via both run-c0 and d0.main/compile-files"
-      (run-c0 "int64 main() { return 100 + 23; }" "main") => {:ok 123}
+      (run-c0 "int64 main([]string args) { return 100 + 23; }" "main") => {:ok 123}
+      (run-c0 "uint64 main([]string args) { return len(args); }" "main" ["a" "b" "c"]) => {:ok 3}
 
       (let [tmp-file (java.io.File/createTempFile "c0-cli-test" ".c0")]
         (try
           (spit tmp-file "type Pt = struct { int64 x; int64 y; };
-                          int64 main() { Pt p = { 17, 25 }; return p.x + p.y; }")
+                          int64 main([]string args) { Pt p = { 17, 25 }; return p.x + p.y; }")
           (let [res (main/compile-files {:d0-file "examples/c0.d0"
                                          :src-lang "c0"
                                          :src-file (.getAbsolutePath tmp-file)
@@ -267,7 +272,7 @@
                   (doseq [form (:ok res)]
                     (eval form))
                   (str err-writer) => ""
-                  ((ns-resolve (the-ns 'c0.cli.verify) 'main))) => 42
+                  ((ns-resolve (the-ns 'c0.cli.verify) 'main) (into-array String []))) => 42
                 (finally
                   (remove-ns 'c0.cli.verify)
                   (in-ns (ns-name orig-ns))))))
@@ -530,3 +535,51 @@
                  (x) = x + 37;
                  return x;
                }") => {:ok 42})
+
+;; ## 8. Strings, Java Types, and Static Java Functions
+
+(fact "string literals, escapes, equality, and null work cleanly"
+      (run-c0 "string test() {
+                 string a = \"hello\";
+                 string b = \"hello\";
+                 string n = null;
+                 if (a == b && n == null) {
+                   return \"ok\\n!\";
+                 }
+                 return \"bad\";
+               }") => {:ok "ok\n!"})
+
+(fact "java_func invokes static Java methods (including overloaded primitives, void, and strings) without reflection"
+      (run-c0 "java_func int64 parse_long(string) = java.lang.Long.parseLong;
+               java_func int64 max_l(int64 a, int64 b) = java.lang.Math.max;
+               java_func int32 abs32(int32) = java.lang.Math.abs;
+               java_func float64 abs_f(float64) = java.lang.Math.abs;
+               java_func string bool_str(bool) = java.lang.String.valueOf;
+               java_func void run_gc() = java.lang.System.gc;
+
+               int64 test() {
+                 run_gc();
+                 int64 n = parse_long(\"40\");
+                 int16 small = -2;
+                 int32 a = abs32(small);
+                 if (bool_str(true) == \"true\" && abs_f(-1.5) == 1.5) {
+                   return max_l(n + a, 10);
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+(fact "java_type declares Java reference types usable in variables, parameters, and return types"
+      (run-c0 "java_type InputStream = java.io.InputStream;
+               java_func InputStream empty_stream() = java.io.InputStream.nullInputStream;
+
+               bool is_empty_null(InputStream is) {
+                 return is == null;
+               }
+               int64 test() {
+                 InputStream s = empty_stream();
+                 InputStream n = null;
+                 if (!is_empty_null(s) && is_empty_null(n)) {
+                   return 1;
+                 }
+                 return 0;
+               }") => {:ok 1})

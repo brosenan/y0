@@ -18,7 +18,7 @@
   [form]
   (letfn [(fmt [x]
             (let [tag (when (instance? clojure.lang.IObj x) (:tag (meta x)))
-                  prefix (if tag (str "^" tag " ") "")
+                  prefix (if tag (str "^" (pr-str tag) " ") "")
                   body (cond
                          (vector? x) (str "[" (str/join " " (map fmt x)) "]")
                          (seq? x)    (str "(" (str/join " " (map fmt x)) ")")
@@ -56,7 +56,7 @@
                     (list root-fn-sym)
 
                     (= param-count 1)
-                    (list root-fn-sym '(clojure.core/vec args))
+                    (list root-fn-sym '(clojure.core/into-array java.lang.String args))
 
                     :else
                     (apply list root-fn-sym

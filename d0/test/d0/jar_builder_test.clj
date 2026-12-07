@@ -53,7 +53,7 @@
                      }
                      return steps;
                    }
-                   int64 main() {
+                   int64 main([]string args) {
                      return collatz_steps(27);
                    }")
             (let [res (cli/run-cli ["--language-dir" c0-lang-dir
@@ -83,7 +83,7 @@
                    }")
             (spit app
                   "import mathlib;
-                   int64 main() {
+                   int64 main([]string args) {
                      Pair p = { 3, 4 };
                      return dot(p);
                    }")
@@ -108,7 +108,7 @@
                 src (io/file tmp "hello.c0")
                 out (io/file tmp "hello.jar")]
             (zip-dir! (io/file c0-lang-dir) zip-file)
-            (spit src "int64 main() { return 42; }")
+            (spit src "int64 main([]string args) { return 42; }")
             (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath zip-file)
                                     (.getAbsolutePath src)
                                     "-o" (.getAbsolutePath out)])]
@@ -192,12 +192,92 @@
         (try
           (let [bad-src (io/file tmp "bad.c0")
                 out (io/file tmp "bad.jar")]
-            (spit bad-src "int64 main() { bool x = 1; return 0; }")
+            (spit bad-src "int64 main([]string args) { bool x = 1; return 0; }")
             (let [res (cli/run-cli ["--language-dir" c0-lang-dir
                                     (.getAbsolutePath bad-src)
                                     "-o" (.getAbsolutePath out)])]
               (:exit-code res) => 1
               (some? (:err res)) => true
               (.exists out) => false))
+          (finally
+            (loader/delete-recursively! tmp))))
+
+      ;; `main` without a `[]string` parameter is rejected statically
+      (let [tmp (make-temp-dir "d0-jar-bad-main-")]
+        (try
+          (let [bad-src (io/file tmp "bad_main.c0")
+                out (io/file tmp "bad_main.jar")]
+            (spit bad-src "int64 main() { return 0; }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath bad-src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 1
+              (some? (:err res)) => true
+              (.exists out) => false))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+;; ## C0 CLI Arguments (`main([]string args)`) & Java Interop in Executable JARs
+
+(fact "passes CLI arguments as a native String[] to C0 main and interoperates with java_func & java_type"
+      (let [tmp (make-temp-dir "d0-jar-cli-args-")]
+        (try
+          (let [interop (io/file tmp "jinterop.c0")
+                app (io/file tmp "sum_args.c0")
+                out (io/file tmp "sum_args.jar")]
+            (spit interop
+                  "java_type InputStream = java.io.InputStream;
+                   java_func int64 parse_long(string) = java.lang.Long.parseLong;
+                   java_func string arrays_to_str([]string) = java.util.Arrays.toString;
+                   java_func InputStream empty_stream() = java.io.InputStream.nullInputStream;")
+            (spit app
+                  "import jinterop;
+                   int64 main([]string args) {
+                     uint64 i = 0;
+                     int64 total = 0;
+                     while (i < len(args)) {
+                       total = total + parse_long(args[i]);
+                       i = i + 1;
+                     }
+                     InputStream is = empty_stream();
+                     if (is != null && arrays_to_str(args) == \"[10, 20, 12]\") {
+                       return total;
+                     }
+                     return -1;
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath interop)
+                                    (.getAbsolutePath app)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "10" "20" "12")]
+                exit => 0
+                (str/trim out) => "42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp))))
+
+      ;; `void main([]string args)` prints no spurious return value
+      (let [tmp (make-temp-dir "d0-jar-void-main-")]
+        (try
+          (let [src (io/file tmp "void_app.c0")
+                out (io/file tmp "void_app.jar")]
+            (spit src
+                  "java_func void run_gc() = java.lang.System.gc;
+                   void main([]string args) {
+                     if (len(args) == 0) {
+                       run_gc();
+                     }
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                out => ""
+                err => "")))
           (finally
             (loader/delete-recursively! tmp)))))

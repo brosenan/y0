@@ -32,17 +32,24 @@
                         | <'import'> identifier <'='> dep <';'>
                  dep = #'[a-z][a-z_0-9]*([.][a-z][a-z_0-9]*)*'
                  
-                 <definition> = func_decl | func_def | type_alias_def
+                 <definition> = func_decl | func_def | type_alias_def | java_func_def | java_type_def
                  func_decl = type identifier <'('> arg_defs <')'> <';'>
                  func_def = type identifier <'('> arg_defs <')'> <'{'> statement* <'}'>
-                 
+                 java_func_def = <'java_func'> type identifier <'('> java_arg_defs <')'> <'='> java_class_prefix <'.'> java_method <';'>
+                 java_type_def = <'java_type'> identifier <'='> java_class <';'>
+
                  arg_defs = ((arg_def <','>)* arg_def)?
                  arg_def = type identifier
+                 java_arg_defs = ((java_arg_def <','>)* java_arg_def)?
+                 java_arg_def = type identifier?
+                 java_class_prefix = #'[a-zA-Z_$][a-zA-Z0-9_$]*([.][a-zA-Z_$][a-zA-Z0-9_$]*)*(?=[.][a-zA-Z_$][a-zA-Z0-9_$]*(?![.a-zA-Z0-9_$]))'
+                 java_class = #'[a-zA-Z_$][a-zA-Z0-9_$]*([.][a-zA-Z_$][a-zA-Z0-9_$]*)*'
+                 java_method = #'[a-zA-Z_$][a-zA-Z0-9_$]*'
 
                  <type> = pointer_type
                           | int8_type | int16_type | int32_type | int64_type
                           | uint8_type | uint16_type | uint32_type | uint64_type
-                          | float32_type | float64_type | bool_type
+                          | float32_type | float64_type | bool_type | string_type
                           | void_type | type_alias | struct_type | array_type
                           | slice_type
                  pointer_type = <'*'> type
@@ -57,6 +64,7 @@
                  float32_type = <'float32'>
                  float64_type = <'float64'>
                  bool_type    = <'bool'>
+                 string_type  = <'string'>
                  void_type = <'void'>
                  type_alias = identifier | qname
                  struct_type = <'struct'> <'{'> struct_member_def* <'}'>
@@ -96,7 +104,7 @@
                  <atomic_expr> = literal | identifier | null | initializer_list
                                | typed_initializer_list | qualified_expr
                                | case_expr | element_access | range_expr
-                               | func_call | <'('> expr <')'>
+                               | len_expr | func_call | <'('> expr <')'>
                  <literal> = (int / float) | string | true_lit | false_lit
 
                  log_or  = or_expr <'||'> and_expr
@@ -132,6 +140,7 @@
                  default_case = <'default'> <':'> expr
                  element_access = atomic_expr <'['> expr <']'>
                  range_expr = atomic_expr <'['> expr <':'> expr <']'>
+                 len_expr = <'len'> <'('> expr <')'>
                  func_call = func_name <'('> (expr (<','> expr)* )? <')'>
 
                  <member_expr> = identifier
@@ -140,10 +149,10 @@
 
                  keyword = 'int8' | 'int16' | 'int32' | 'int64'
                            | 'uint8' | 'uint16' | 'uint32' | 'uint64'
-                           | 'float32' | 'float64' | 'bool' | 'true' | 'false'
+                           | 'float32' | 'float64' | 'bool' | 'string' | 'true' | 'false'
                            | 'void' | 'null' | 'var'
                            | 'type' | 'struct' | 'union' | 'case' | 'default'
-                           | 'if' | 'else' | 'while'
+                           | 'if' | 'else' | 'while' | 'len' | 'java_func' | 'java_type'
                  identifier = !(keyword #'[^a-zA-Z_0-9]') #'[a-zA-Z_][a-zA-Z_0-9]*'
                  int = #'0|(-?[1-9][0-9]*)'
                  float = #'-?(0|(-?[1-9][0-9]*))([.][0-9]+)?([eE][+\\-][0-9]+)?'
@@ -169,7 +178,7 @@
        :d0-modules ["c0"]
        ;; Synthetic entry module template for compiling standalone executables
        :d0-entry {:import "import %s;\n"
-                  :code "void d0_entry() { %s(); }"
+                  :code "void d0_entry([]string args) { %s(args); }"
                   :extract [:last 4 1 1]}
        ;; Read files using Clojure's slurp function.
        :reader :slurp

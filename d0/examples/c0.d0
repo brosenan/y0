@@ -23,9 +23,18 @@
 (deftrait c0-type []
   (decltype RunType))
 
-;; Resolves C0 type aliases via c0.y0's (type-alias alias t) predicate.
+;; Maps C0 element type AST nodes to native JVM array types for `[]T` and `[N]T`.
+(deftrait c0-elem-array-type []
+  (decltype ArrayType))
+
+;; Resolves C0 type aliases (and Java types) via c0.y0's (type-alias alias t) predicate.
 (deftrait type-alias [t]
-  (decltype AliasedRunType))
+  (decltype AliasedRunType)
+  (decltype AliasedArrayType))
+
+;; Extracts Java class or method name strings from [:java_class s] / [:java_method s].
+(deftrait java-ref []
+  (declconst java-name))
 
 ;; Extracts field name and runtime type for each struct member (field_def or union_def).
 (deftrait struct-member []
@@ -45,6 +54,20 @@
 (deftrait expr-tuple []
   (decltype InitTuple)
   (declmethod eval-tuple [] (InitTuple this)))
+
+;; Evaluates Java function call arguments into a strongly-typed tuple using each
+;; parameter's declared C0 type from c0.y0's (expr-of-type arg t).
+(deftrait expr-of-type [t]
+  (decltype ArgElemType)
+  (declmethod eval-arg-elem [] (RunType t)))
+
+(deftrait arg-tuple []
+  (decltype ArgTuple)
+  (declmethod eval-args-tuple [] (ArgTuple this)))
+
+;; Entry-point wrapper binding the `main([]string args)` CLI argument array.
+(deftrait c0-main-call [t]
+  (declmethod eval-main-with-args [Node (java "[Ljava.lang.String;")] (RunType t)))
 
 ;; Evaluates and binds function call arguments directly as typed locals via `let`,
 ;; avoiding any boxed tuple allocation. Parametric on the function return type `t`
@@ -138,14 +161,81 @@
 (impl [] (c0-type) [:bool_type]
   (deftype RunType Bool))
 
+(impl [] (c0-type) [:string_type]
+  (deftype RunType String))
+
 (impl [] (c0-type) [:void_type]
-  (deftype RunType Int64))
+  (deftype RunType (java "java.lang.Void")))
+
+(impl [cls] (c0-type) [:java_class cls]
+  (deftype RunType (java (literal cls))))
+
+(impl [et] (c0-type) [:slice_type et]
+  (deftype RunType (ArrayType et)))
+
+(impl [n et] (c0-type) [:array_type n et]
+  (deftype RunType (ArrayType et)))
+
+(impl [] (c0-elem-array-type) [:int8_type]
+  (deftype ArrayType (java "[B")))
+
+(impl [] (c0-elem-array-type) [:int16_type]
+  (deftype ArrayType (java "[S")))
+
+(impl [] (c0-elem-array-type) [:int32_type]
+  (deftype ArrayType (java "[I")))
+
+(impl [] (c0-elem-array-type) [:int64_type]
+  (deftype ArrayType (java "[J")))
+
+(impl [] (c0-elem-array-type) [:uint8_type]
+  (deftype ArrayType (java "[S")))
+
+(impl [] (c0-elem-array-type) [:uint16_type]
+  (deftype ArrayType (java "[I")))
+
+(impl [] (c0-elem-array-type) [:uint32_type]
+  (deftype ArrayType (java "[J")))
+
+(impl [] (c0-elem-array-type) [:uint64_type]
+  (deftype ArrayType (java "[J")))
+
+(impl [] (c0-elem-array-type) [:float32_type]
+  (deftype ArrayType (java "[F")))
+
+(impl [] (c0-elem-array-type) [:float64_type]
+  (deftype ArrayType (java "[D")))
+
+(impl [] (c0-elem-array-type) [:bool_type]
+  (deftype ArrayType (java "[Z")))
+
+(impl [] (c0-elem-array-type) [:string_type]
+  (deftype ArrayType (java "[Ljava.lang.String;")))
+
+(impl [cls] (c0-elem-array-type) [:java_class cls]
+  (deftype ArrayType (java (call "java.lang.String" "format" "[L%s;" (literal cls)))))
+
+(impl [a] (c0-elem-array-type) [:type_alias a]
+  (deftype ArrayType (AliasedArrayType a)))
+
+(impl [other] (c0-elem-array-type) other
+  (deftype ArrayType (java "[Ljava.lang.Object;")))
 
 (impl [a t] (type-alias t) a
-  (deftype AliasedRunType (RunType t)))
+  (deftype AliasedRunType (RunType t))
+  (deftype AliasedArrayType (ArrayType t)))
 
 (impl [a] (c0-type) [:type_alias a]
   (deftype RunType (AliasedRunType a)))
+
+(impl [s] (java-ref) [:java_class_prefix s]
+  (defconst java-name (literal s)))
+
+(impl [s] (java-ref) [:java_class s]
+  (defconst java-name (literal s)))
+
+(impl [s] (java-ref) [:java_method s]
+  (defconst java-name (literal s)))
 
 (impl [t v] (struct-member) [:field_def t v]
   (defconst member-name (literal-name v))
@@ -194,6 +284,22 @@
     (new (tuple (InitElemType e) & (InitTuple es))
          (eval-init-elem e) & (eval-tuple es))))
 
+(impl [e t] (expr-of-type t) e
+  (deftype ArgElemType (RunType t))
+  (defmethod eval-arg-elem []
+    (eval e)))
+
+(impl [] (arg-tuple) []
+  (deftype ArgTuple (tuple))
+  (defmethod eval-args-tuple []
+    (new (tuple))))
+
+(impl [a as] (arg-tuple) [a & as]
+  (deftype ArgTuple (tuple (ArgElemType a) & (ArgTuple as)))
+  (defmethod eval-args-tuple []
+    (new (tuple (ArgElemType a) & (ArgTuple as))
+         (eval-arg-elem a) & (eval-args-tuple as))))
+
 ;; ## Function Argument Passing (Direct Typed `let` Bindings)
 
 (impl [ps t] (param-list t) [:arg_defs & ps]
@@ -229,7 +335,16 @@
   (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
     (defmethod invoke-fn [args]
       (eval-with-args pdefs args stmts)))
+  (match-def [rt fn ptypes cls-node meth-node] [:java_func_def rt fn ptypes cls-node meth-node]
+    (defmethod invoke-fn [args]
+      (call (java-name cls-node) (java-name meth-node) & (eval-args-tuple args))))
   :no-default-defs)
+
+(impl [f arg t] (c0-main-call t) [:func_call f arg]
+  (defmethod eval-main-with-args [call-node cli-args]
+    (with (impl [et] (c0-expr et) arg
+            (defmethod eval [] cli-args))
+      (eval call-node))))
 
 ;; ## Expressions
 
@@ -241,6 +356,12 @@
 
 (impl [n t] (c0-expr t) [:float n]
   (defmethod eval [] (literal n)))
+
+(impl [s t] (c0-expr t) [:string s]
+  (defmethod eval [] (literal s)))
+
+(impl [t] (c0-expr t) [:null]
+  (defmethod eval [] null))
 
 (impl [t] (c0-expr t) [:true_lit]
   (defmethod eval [] true))
@@ -341,6 +462,15 @@
   (defmethod eval-last-case []
     (eval body)))
 
+;; Array / slice element access (`arr[idx]`) and length (`len(arr)`)
+(impl [arr idx t] (c0-expr t) [:element_access arr idx]
+  (defmethod eval []
+    (call "clojure.lang.RT" "aget" (eval arr) (call "clojure.lang.RT" "intCast" (eval idx)))))
+
+(impl [arr t] (c0-expr t) [:len_expr arr]
+  (defmethod eval []
+    (call "clojure.lang.RT" "alength" (eval arr))))
+
 ;; Function call
 (impl [f args t] (c0-expr t) [:func_call f & args]
   (defmethod eval []
@@ -357,7 +487,7 @@
     (exec-stmt s (exec-stmts ss))))
 
 (impl [t] (c0-stmts t) []
-  (defmethod exec-stmts [] 0))
+  (defmethod exec-stmts [] null))
 
 (impl [s ss t] (c0-stmts-cont t) [s & ss]
   (defmethod exec-stmts-cont [cont]
@@ -455,5 +585,5 @@
 (root-expr test [node]
   (eval node))
 
-(root-expr main [node]
-  (eval node))
+(root-expr main [node cli-args]
+  (eval-main-with-args node node cli-args))

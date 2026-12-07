@@ -207,6 +207,7 @@
 
 (defn- infer-const-type [v]
   (cond
+    (nil? v)     (ok {:kind :java :class "java.lang.Void"})
     (integer? v) (ok {:kind :primitive :name 'd0.core/Int64})
     (number? v)  (ok {:kind :primitive :name 'd0.core/Float64})
     (boolean? v) (ok {:kind :primitive :name 'd0.core/Bool})
@@ -253,6 +254,7 @@
   tuple/struct splicing and JVM type-hint generation)."
   [expr state]
   (cond
+    (or (nil? expr) (= expr 'd0.core/null)) (ok {:kind :java :class "java.lang.Void"})
     (integer? expr) (ok {:kind :primitive :name 'd0.core/Int64})
     (number? expr)  (ok {:kind :primitive :name 'd0.core/Float64})
     (boolean? expr) (ok {:kind :primitive :name 'd0.core/Bool})
@@ -489,51 +491,59 @@
 
 (defn- compile-spliced-args
   "Compile `args` (possibly ending with `d0.core/& suffix-expr`). Returns a
-  status with `{:let-bindings [...] :args [...]}` where `:let-bindings` is a
-  flat vector `[tmp suffix']` if unpacking was needed."
+  status with `{:let-bindings [...] :args [...] :arg-types [...]}` where
+  `:let-bindings` is a flat vector `[tmp suffix']` if unpacking was needed."
   [args expected-kind state]
-  (let [[prefix suffix] (split-amp-args args)]
+  (let [[prefix suffix] (split-amp-args args)
+        prefix-types (mapv #(:ok (infer-expr-type % state)) prefix)]
     (if (nil? suffix)
       (let-s [prefix' (compile-exprs prefix state)]
-             (ok {:let-bindings [] :args prefix'}))
+             (ok {:let-bindings [] :args prefix' :arg-types prefix-types}))
       (let-s [prefix' (compile-exprs prefix state)
               suffix-type (infer-expr-type suffix state)]
              (cond
                (and (= expected-kind :tuple) (= (:kind suffix-type) :tuple))
-               (let [n (count (:elements suffix-type))]
+               (let [elems (:elements suffix-type)
+                     n (count elems)]
                  (if (zero? n)
-                   (ok {:let-bindings [] :args prefix'})
+                   (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
                          ref-tag (ct/d0-type->ref-tag suffix-type state)
                          tmp-binding (ct/with-tag tmp ref-tag)]
                      (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
                             (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
                               (ok {:let-bindings [tmp-binding suffix']
-                                   :args (into prefix' unpacked)}))))))
+                                   :args (into prefix' unpacked)
+                                   :arg-types (into prefix-types elems)}))))))
 
                (and (= expected-kind :struct) (= (:kind suffix-type) :struct))
-               (let [fnames (mapv :name (:fields suffix-type))]
+               (let [fields (:fields suffix-type)
+                     fnames (mapv :name fields)
+                     ftypes (mapv :type fields)]
                  (if (empty? fnames)
-                   (ok {:let-bindings [] :args prefix'})
+                   (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
                          ref-tag (ct/d0-type->ref-tag suffix-type state)
                          tmp-binding (ct/with-tag tmp ref-tag)]
                      (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
                             (let [unpacked (mapv #(list (field-access-sym %) tmp) fnames)]
                               (ok {:let-bindings [tmp-binding suffix']
-                                   :args (into prefix' unpacked)}))))))
+                                   :args (into prefix' unpacked)
+                                   :arg-types (into prefix-types ftypes)}))))))
 
                (and (= expected-kind :struct) (= (:kind suffix-type) :tuple))
-               (let [n (count (:elements suffix-type))]
+               (let [elems (:elements suffix-type)
+                     n (count elems)]
                  (if (zero? n)
-                   (ok {:let-bindings [] :args prefix'})
+                   (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
                          ref-tag (ct/d0-type->ref-tag suffix-type state)
                          tmp-binding (ct/with-tag tmp ref-tag)]
                      (let-s [suffix' (compile-expr suffix (assoc state :used-names used'))]
                             (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
                               (ok {:let-bindings [tmp-binding suffix']
-                                   :args (into prefix' unpacked)}))))))
+                                   :args (into prefix' unpacked)
+                                   :arg-types (into prefix-types elems)}))))))
 
                :else
                {:err ["Incompatible type after &: expected" expected-kind
@@ -1080,13 +1090,29 @@
 
              {:err ["Cannot instantiate type with new:" t]}))))
 
+(defn- hint-call-arg
+  "Attach JVM type hints or sub-primitive casts to a `d0.core/call` argument so
+  Java overload resolution compiles without reflection."
+  [arg-form arg-type state]
+  (if (nil? arg-type)
+    arg-form
+    (if (= (:kind arg-type) :primitive)
+      (case (:name arg-type)
+        d0.core/Int8    (coerce-mutable-val arg-form 'clojure.lang.RT/byteCast)
+        d0.core/Int16   (coerce-mutable-val arg-form 'clojure.lang.RT/shortCast)
+        d0.core/Int32   (coerce-mutable-val arg-form 'clojure.lang.RT/intCast)
+        d0.core/Float32 (coerce-mutable-val arg-form 'clojure.lang.RT/floatCast)
+        d0.core/Bool    (coerce-mutable-val arg-form 'clojure.lang.RT/booleanCast)
+        d0.core/String  (hint-if-needed arg-form 'String state)
+        arg-form)
+      (hint-if-needed arg-form (ct/d0-type->ref-tag arg-type state) state))))
+
 (defmethod compile-form "d0.core/call" [[_ cls-expr method-expr & args]]
   (fn [state]
     (let-s [cls-name (ct/eval-const cls-expr state)
             method-name (ct/eval-const method-expr state)
-            {:keys [let-bindings args]} (compile-spliced-args args :tuple state)]
-           (let [[prefix suffix] (split-amp-args (drop 3 (list* nil cls-expr method-expr args)))
-                 _ (do prefix suffix) ;; silence unused
+            {:keys [let-bindings args arg-types]} (compile-spliced-args args :tuple state)]
+           (let [args (mapv #(hint-call-arg %1 %2 state) args arg-types)
                  cls-str (str cls-name)
                  method-str (str method-name)
                  va (ct/varargs-call-info cls-str method-str (count args) args)
@@ -1138,6 +1164,9 @@
 
           :else
           ((compile-form expr) state)))
+
+      (= expr 'd0.core/null)
+      (ok nil)
 
       (contains? bindings expr)
       (let [b (get bindings expr)]
