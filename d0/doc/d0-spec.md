@@ -2941,3 +2941,26 @@ Passing a tree-node placeholder to a `Node` parameter succeeds.
 ```status
 Success
 ```
+
+### Receiver Placeholder (`this`) in Trait Declarations
+
+Inside a `deftrait` block, `this` is bound as a tree-node placeholder referring
+to the AST node on which a method is invoked. This allows a `declmethod`
+signature to reference associated `decltype`s declared earlier in the same
+trait (or in other traits) applied to `this`, such as `(InitTuple this)`.
+
+```clojure
+(ns example)
+
+(deftrait expr-tuple []
+  (decltype InitTuple)
+  (declmethod eval-tuple [] (InitTuple this)))
+
+(impl [x] (expr-tuple) [:pair x]
+  (deftype InitTuple (tuple Int64))
+  (defmethod eval-tuple []
+    (new (tuple Int64) (literal x))))
+```
+```status
+Success
+```

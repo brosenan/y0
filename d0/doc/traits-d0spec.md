@@ -150,3 +150,104 @@ int32 test() { return 0; }
 ```clojure
 (clojure.core/defn test ^long [] 4)
 ```
+
+## Receiver Placeholder (`this`) in Trait Declarations
+
+A `declmethod` signature can reference an associated `decltype` declared in the
+same trait applied to `this`, giving the method a concrete per-node return type
+(such as a heterogeneously-typed tuple).
+
+```wisp
+(ns example)
+
+(deftrait c0-type []
+  (decltype RunType))
+
+(impl [] (c0-type) [:int64_type]
+  (deftype RunType Int64))
+
+(impl [] (c0-type) [:bool_type]
+  (deftype RunType Bool))
+
+(deftrait expr-of-type [t]
+  (decltype ExprType)
+  (declmethod eval-expr [] (RunType t)))
+
+(impl [n t] (expr-of-type t) [:int n]
+  (deftype ExprType (RunType t))
+  (defmethod eval-expr [] (literal n)))
+
+(impl [t] (expr-of-type t) [:true_lit]
+  (deftype ExprType (RunType t))
+  (defmethod eval-expr [] true))
+
+(impl [x t] (expr-of-type t) [:expr x]
+  (deftype ExprType (RunType t))
+  (defmethod eval-expr [] (eval-expr x)))
+
+(deftrait arg-tuple []
+  (decltype ArgTuple)
+  (declmethod eval-args [] (ArgTuple this)))
+
+(impl [] (arg-tuple) []
+  (deftype ArgTuple (tuple))
+  (defmethod eval-args []
+    (new (tuple))))
+
+(impl [a as] (arg-tuple) [a & as]
+  (deftype ArgTuple (tuple (ExprType a) & (ArgTuple as)))
+  (defmethod eval-args []
+    (new (tuple (ExprType a) & (ArgTuple as))
+         (eval-expr a) & (eval-args as))))
+
+(deftrait call-tuple []
+  (declmethod call-first [] Int64))
+
+(impl [f args] (call-tuple) [:func_call f & args]
+  (defmethod call-first []
+    (get (eval-args args) 0)))
+
+(impl [x] (call-tuple) [:expr x]
+  (defmethod call-first []
+    (call-first x)))
+
+(impl [x] (call-tuple) [:return_stmt x]
+  (defmethod call-first []
+    (call-first x)))
+
+(impl [s ss] (call-tuple) [s & ss]
+  (defmethod call-first []
+    (call-first s)))
+
+(deftrait function [params ret]
+  (declmethod run-fn [] Int64))
+
+(impl [f params ret] (function params ret) f
+  (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
+    (defmethod run-fn []
+      (call-first stmts)))
+  :no-default-defs)
+
+(deftrait entry []
+  (declmethod run-entry [] Int64))
+
+(impl [f args] (entry) [:func_call f & args]
+  (defmethod run-entry []
+    (run-fn f)))
+
+(root-expr test [node]
+  (run-entry node))
+```
+
+```go
+int64 foo(int64 a, bool b) { return a; }
+int64 test() { return foo(42, true); }
+```
+```clojure
+(clojure.core/defrecord Tuple1 [^boolean f0])
+(clojure.core/defrecord Tuple2 [^long f0 ^boolean f1])
+(clojure.core/defn test ^long []
+  (.f0
+    ^Tuple2 (clojure.core/let [^Tuple1 rest (new Tuple1 true)]
+              (new Tuple2 42 (.f0 rest)))))
+```

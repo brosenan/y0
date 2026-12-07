@@ -543,5 +543,33 @@ The same applies to builtin predicates.
   `y0/= {:args [`bar]
          :def nil
          :err [`foo "is not the same as" `bar "comparing node to bar"]}})
+
+```
+Inside the body of a `<-` deduction rule or `=>` translation rule, `?` is
+bound to the matched subject node itself, preserving its `:matches`
+decoration atom so helper predicates can decorate the subject directly.
+```clojure
+(fact
+ (let-s [ps (->s (ok {})
+                 (add-rule `(all [x t] (tag x t)) {})
+                 (add-rule `(all [x t] (p x t ! "not a pair")) {})
+                 (add-rule `(all [a b t]
+                                 (p [:pair a b] t) <-
+                                 (tag y0/? t)) {}))
+         node (ok [:pair `x `y] decorated)
+         _ (satisfy-goal ps `(p ~node `int) nil)]
+        (-> node meta :matches deref reify-term keys set)) =>
+ #{`p `tag})
+
+(fact
+ (let-s [ps (->s (ok {})
+                 (add-rule `(all [x t] (tag x t)) {})
+                 (add-rule `(all [a t]
+                                 [:def a t] y0/=>
+                                 (y0/assert (tag y0/? t))) {}))
+         node (ok [:def `foo `int] decorated)
+         _ (apply-statements [node] ps {})]
+        (-> node meta :matches deref reify-term)) =>
+ {`tag {:args [`int] :def nil}})
 ```
 

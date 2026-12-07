@@ -80,6 +80,15 @@
 (defn- resolve-subject [why-not]
   (replace {`? *subject*} why-not))
 
+(defn- subject-var
+  "Wrap `subj` in an atom (unless already an `IAtom`) so `replace-vars`
+  substitutes `?` without `postwalk-with-meta` overwriting `subj`'s `:matches`
+  decoration metadata."
+  [subj]
+  (if (instance? clojure.lang.IAtom subj)
+    subj
+    (atom subj)))
+
 (defn report-err [why-not]
   (when (some? *update-decor*)
     (*update-decor* #(assoc % :err why-not)))
@@ -111,7 +120,7 @@
                      (println *trace-indent* goal head (unify goal head)))
                    (if (unify goal head)
                      (with-bindings {#'*subject* (second goal)}
-                       (check-conditions conditions ps vars why-not))
+                       (check-conditions conditions ps (assoc vars `? (subject-var (second goal))) why-not))
                      (report-err why-not)))))
         body (with-meta body {:def def})]
     (store-rule ps head' body)))
@@ -309,7 +318,7 @@
                      vars (new-vars vars bindings)
                      head (replace-vars head vars)]
                  (if (unify statement head)
-                   (apply-statements terms ps vars)
+                   (apply-statements terms ps (assoc vars `? (subject-var statement)))
                    (ok ps))))]
     (->s (store-translation-rule ps head' body)
          (apply-rule-to-statements head' body))))

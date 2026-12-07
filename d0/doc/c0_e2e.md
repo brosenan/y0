@@ -503,5 +503,62 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
             forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
             defrecords (filter #(and (seq? %) (= (first %) 'clojure.core/defrecord)) forms)]
         (empty? defrecords) => true))
+
+(fact "concrete types eliminate Object boxing in struct initializers, cases, assignments, and void calls"
+      ;; Struct initializer with heterogeneous primitive fields emits typed Tuple fields (no Object)
+      (let [d0-ps @c0-d0-ps
+            code "type Mixed = struct { int64 a; float64 b; bool c; };
+                  int64 test() {
+                    Mixed m = { 7, 2.5, true };
+                    if (m.c) { return m.a; }
+                    return 0;
+                  }"
+            [c0-ps tree] (:ok (analyze-c0 code))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            tuple-defs (filter #(and (seq? %)
+                                     (= (first %) 'clojure.core/defrecord)
+                                     (.startsWith (name (second %)) "Tuple"))
+                               forms)
+            field-tags (for [td tuple-defs
+                             f (nth td 2)]
+                         (:tag (meta f)))]
+        (run-c0 code) => {:ok 7}
+        (every? #(#{'long 'double 'boolean} %) field-tags) => true)
+
+      ;; Case expression returning a struct or float64 without a default branch
+      (run-c0 "type Pair = struct { int64 a; int64 b; };
+               type Box = struct { union u { int64 i; float64 f; } };
+               Pair extract(Box b) {
+                 return case (v = b.u) {
+                   i: { v, v + 1 },
+                   f: { 0, 0 }
+                 };
+               }
+               int64 test() {
+                 Box b = { i = 10 };
+                 Pair p = extract(b);
+                 return p.a * 10 + p.b;
+               }") => {:ok 111}
+
+      (run-c0 "type Box = struct { union u { int64 i; float64 f; } };
+               float64 to_f(Box b) {
+                 return case (v = b.u) {
+                   i: 1.5,
+                   f: v + 0.5
+                 };
+               }
+               float64 test() {
+                 Box b = { f = 3.25 };
+                 return to_f(b);
+               }") => {:ok 3.75}
+
+      ;; Parenthesized lvalue assignment and void function call statement
+      (run-c0 "void noop() {}
+               int64 test() {
+                 int64 x = 5;
+                 noop();
+                 (x) = x + 37;
+                 return x;
+               }") => {:ok 42})
 ```
 

@@ -368,7 +368,10 @@
                   tr-nodes (if dast-match
                              (zipmap (:params trait-info) (:args dast-match))
                              {})
-                  decl-res (ct/eval-type (:ret decl) (assoc state :nodes (merge (:nodes state) tr-nodes)))
+                  decl-res (ct/eval-type (:ret decl)
+                                         (assoc state :nodes (merge (:nodes state)
+                                                                    tr-nodes
+                                                                    {'d0.core/this ast-node})))
                   infer-key [head (canonical-node-key ast-node) (mapv canonical-node-key node-arg-vals)]
                   infer-stack (or (:infer-stack state) #{})]
               (cond
@@ -557,10 +560,11 @@
 
 (defn- eval-decl-types
   "Evaluate declared runtime parameter types (excluding compile-time `Node`
-  parameters) and return type for `decl` using `trait-info` and `dast-match`."
-  [decl trait-info dast-match val-decl-param-types state]
+  parameters) and return type for `decl` using `trait-info`, `dast-match`, and
+  the receiver `ast-node` (bound to `d0.core/this`)."
+  [decl trait-info dast-match ast-node val-decl-param-types state]
   (let [tr-nodes (zipmap (:params trait-info) (:args dast-match))
-        tstate (assoc state :nodes (merge (:nodes state) tr-nodes))
+        tstate (assoc state :nodes (merge (:nodes state) tr-nodes {'d0.core/this ast-node}))
         param-types (mapv #(let [r (ct/eval-type % tstate)] (:ok r)) val-decl-param-types)
         ret-type (:ok (ct/eval-type (:ret decl) tstate))]
     {:param-types param-types
@@ -756,7 +760,7 @@
         base-snap (snapshot-cyclic-state @shared)
         outer-locals (:used-names state)
         [clj-params eager-bindings body-used] (bind-params val-params outer-locals)
-        {:keys [param-types ret-type]} (eval-decl-types decl trait-info dast-match val-decl-param-types state)
+        {:keys [param-types ret-type]} (eval-decl-types decl trait-info dast-match ast-node val-decl-param-types state)
         eager-param-types (into {}
                                 (map (fn [param ptype arg-expr]
                                        [param (if (and ptype (not (java-object-type? ptype)))
@@ -894,7 +898,7 @@
                                              pat-bindings
                                              def-bindings
                                              node-bindings)
-                         {:keys [param-types]} (eval-decl-types decl trait-info dast-match val-param-types state)
+                         {:keys [param-types]} (eval-decl-types decl trait-info dast-match ast-node val-param-types state)
                          param-thunks (into {}
                                             (map (fn [param arg-expr]
                                                    [param (fn [use-state]

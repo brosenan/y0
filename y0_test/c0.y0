@@ -8,14 +8,18 @@
      (assert
       (type t)
       (expr-of-type x t))
-     (fact (typeof v t)))
+     (all []
+          (typeof v t) <-
+          (c0-expr ? t)))
 
 (all [v x
       t]
      [:implicit_vardef v x] =>
      (assert
       (typeof x t))
-     (fact (typeof v t)))
+     (all []
+          (typeof v t) <-
+          (c0-expr ? t)))
 
 (all [alias t]
      [:type_alias_def alias t] =>
@@ -31,6 +35,9 @@
 
 ;; ## Expressions
 (all [x t]
+     (c0-expr x t))
+
+(all [x t]
      (expr-of-type x t) <-
      (exist [t-unaliased]
             (unalias t t-unaliased)
@@ -44,6 +51,7 @@
 
 (all [x t]
      (expr-of-type [:expr x] t) <-
+     (c0-expr ? t)
      (expr-of-type x t))
 
 (all [x y]
@@ -51,37 +59,45 @@
 
 (all [x t]
      (typeof [:expr x] t) <-
-     (typeof x t))
+     (typeof x t)
+     (c0-expr ? t))
 
 (all [n t]
      (expr-of-type [:float n] t) <-
-     (float-type t ! "when assigning floating point literal" n))
+     (float-type t ! "when assigning floating point literal" n)
+     (c0-expr ? t))
 
 (all [n t]
      (expr-of-type [:int n] t) <-
-     (numeric-type t))
+     (numeric-type t)
+     (c0-expr ? t))
 
-(all [n t]
-     (typeof [:int n] [:int64_type]))
+(all [n]
+     (typeof [:int n] [:int64_type]) <-
+     (c0-expr ? [:int64_type]))
 
-(all [n t]
-     (typeof [:float n] [:float64_type]))
+(all [n]
+     (typeof [:float n] [:float64_type]) <-
+     (c0-expr ? [:float64_type]))
 
 (all [t]
      (expr-of-type [:null] t) <-
      (exist [t']
             (= t [:pointer_type t']
-               ! ? "can only be assigned to a pointer type. Given " t "instead")))
+               ! ? "can only be assigned to a pointer type. Given " t "instead"))
+     (c0-expr ? t))
 
 (all [xs t]
      (expr-of-type [:initializer_list & xs] t) <-
-     (initializer-for-type t xs))
+     (initializer-for-type t xs)
+     (c0-expr ? t))
 (all [xs t]
      (typeof [:initializer_list & xs] t
              ! "Cannot infer the type of initializer list" ?))
 (all [xs t]
      (typeof [:typed_initializer_list t & xs] t) <-
-     (initializer-for-type t xs))
+     (initializer-for-type t xs)
+     (c0-expr ? t))
 
 ;; ### Initializers
 (all [t xs]
@@ -104,7 +120,8 @@
           (expr-of-type [op a b] t) <-
           (expr-of-type a t)
           (expr-of-type b t)
-          (numeric-type t ! "in expression" ?))
+          (numeric-type t ! "in expression" ?)
+          (c0-expr ? t))
      (all [t a b]
           (typeof [op a b] t) <-
           (exist [t']
@@ -113,17 +130,20 @@
                  (= t t'
                     ! "The two operands of" ? "do not agree on types."
                     a "has type" t "while" b "has type" t')
-                 (numeric-type t ! "in expression" ?))))
+                 (numeric-type t ! "in expression" ?)
+                 (c0-expr ? t))))
 (all [op]
      (arith-uniop op) =>
      (all [t a]
           (expr-of-type [op a] t) <-
           (expr-of-type a t)
-          (numeric-type t ! "in expression" ?))
+          (numeric-type t ! "in expression" ?)
+          (c0-expr ? t))
      (all [t a]
           (typeof [op a] t) <-
           (typeof a t)
-          (numeric-type t ! "in expression" ?)))
+          (numeric-type t ! "in expression" ?)
+          (c0-expr ? t)))
 
 (arith-binop :add)
 (arith-binop :sub)
@@ -135,8 +155,12 @@
 
 ;; ### Booleans, Comparison and Logical Operators
 
-(fact (typeof [:true_lit] [:bool_type]))
-(fact (typeof [:false_lit] [:bool_type]))
+(all []
+     (typeof [:true_lit] [:bool_type]) <-
+     (c0-expr ? [:bool_type]))
+(all []
+     (typeof [:false_lit] [:bool_type]) <-
+     (c0-expr ? [:bool_type]))
 
 (all [op]
      (rel-binop op) =>
@@ -145,7 +169,8 @@
           (exist [t1]
                  (typeof a t1)
                  (numeric-type t1 ! "in expression" ?)
-                 (expr-of-type b t1))))
+                 (expr-of-type b t1))
+          (c0-expr ? [:bool_type])))
 
 (rel-binop :lt)
 (rel-binop :le)
@@ -158,7 +183,8 @@
           (typeof [op a b] [:bool_type]) <-
           (exist [t1]
                  (typeof a t1)
-                 (expr-of-type b t1))))
+                 (expr-of-type b t1))
+          (c0-expr ? [:bool_type])))
 
 (eq-binop :eq)
 (eq-binop :neq)
@@ -168,19 +194,22 @@
      (all [a b]
           (typeof [op a b] [:bool_type]) <-
           (expr-of-type a [:bool_type])
-          (expr-of-type b [:bool_type])))
+          (expr-of-type b [:bool_type])
+          (c0-expr ? [:bool_type])))
 
 (log-binop :log_and)
 (log-binop :log_or)
 
 (all [a]
      (typeof [:log_not a] [:bool_type]) <-
-     (expr-of-type a [:bool_type]))
+     (expr-of-type a [:bool_type])
+     (c0-expr ? [:bool_type]))
 
 ;; ### Pointers
 (all [x t]
      (typeof [:addressof x] [:pointer_type t]) <-
-     (typeof x t))
+     (typeof x t)
+     (c0-expr ? [:pointer_type t]))
 
 ;; ## Types
 (all [t]
@@ -329,7 +358,8 @@
             (typeof x tx)
             (aggregate-type tx ! "when accessing a member of" x)
             (given (defmembers tx)
-                   (member m t ! "of" x))))
+                   (member m t ! "of" x)))
+     (c0-expr ? t))
 
 (all [t]
      (aggregate-type t ! t "is not an aggergate type"))
@@ -433,6 +463,12 @@
 
 ;; ### Case Expressions
 
+(all [cs t]
+     (c0-cases cs t))
+
+(all [c t]
+     (c0-case c t))
+
 (all [v x cases t]
      (expr-of-type [:case_expr v x & cases] t) <-
      (exist [tu]
@@ -443,7 +479,9 @@
                    (given (defall opts)
                           (all-options-are-uniquely-covered cases opts
                                                             ! "for" x)
-                          (all-cases-have-expressions-of-type cases v t)))))
+                          (all-cases-have-expressions-of-type cases v t))))
+     (c0-expr ? t)
+     (c0-cases ? t))
 
 (all [cases opts]
      (all-options-are-uniquely-covered cases opts
@@ -511,12 +549,16 @@
      (case-has-expression-of-type [:case_option fld x] v t) <-
      (exist [tfld]
             (option fld tfld)
-            (given (fact (typeof v tfld))
-                   (expr-of-type x t))))
+            (given (all []
+                        (typeof v tfld) <-
+                        (c0-expr ? tfld))
+                   (expr-of-type x t)))
+     (c0-case ? t))
 
 (all [x v t]
      (case-has-expression-of-type [:default_case x] v t) <-
-     (expr-of-type x t ! "in default case"))
+     (expr-of-type x t ! "in default case")
+     (c0-case ? t))
 
 ;; ## Arrays
 
@@ -559,7 +601,8 @@
      (exist [tarr]
             (typeof arr tarr)
             (indexable-type tarr t ! "trying to access element of" arr))
-     (expr-of-type idx [:uint64_type]))
+     (expr-of-type idx [:uint64_type])
+     (c0-expr ? t))
 
 (all [tarr telem]
      (indexable-type tarr telem ! tarr "is not an indexable type"))
@@ -616,9 +659,20 @@
             (typeof a tarr)
             (indexable-type tarr t)
             (expr-of-type b [:uint64_type])
-            (expr-of-type e [:uint64_type])))
+            (expr-of-type e [:uint64_type]))
+     (c0-expr ? [:slice_type t]))
 
 ;; ## Assignment and Mutability
+
+(all [k rt]
+     (current-return-type k rt ! "Unknown return-type scope" k))
+
+(all [lx vt rt]
+     (c0-assign lx vt rt))
+
+(all [x vt rt]
+     (c0-assign [:expr x] vt rt) <-
+     (c0-assign x vt rt))
 
 (all [lx x]
      [:assign lx x] =>
@@ -626,7 +680,10 @@
       (exist [t]
              (typeof lx t)
              (lexpr lx)
-             (expr-of-type x t))))
+             (expr-of-type x t)
+             (exist [rt]
+                    (current-return-type :fn rt)
+                    (c0-assign lx t rt)))))
 
 (all [x]
      (lexpr x ! x "is not a left-hand expression"))
@@ -642,14 +699,36 @@
 
 ;; ## Functions
 
+(all [stmts t]
+     (c0-stmts stmts t))
+(all [stmt t]
+     (c0-stmt stmt t))
+(all [stmts t]
+     (c0-stmts-cont stmts t))
+(all [br t]
+     (c0-branch br t))
+(all [w t]
+     (while-cont w t))
+(all [w t]
+     (c0-while-loop w t))
+(all [w t]
+     (c0-while-step w t))
+(all [w t]
+     (c0-while w t) <-
+     (while-cont w t)
+     (c0-while-loop w t)
+     (c0-while-step w t))
+
 (all [t f params stmts]
      [:func_def t f params & stmts] =>
      (fact
           (function f params t))
      (assert
       (param-list params t)
+      (c0-stmts ? t)
       (given params
-             (statements stmts t))))
+             (given (fact (current-return-type :fn t))
+                    (statements stmts t)))))
 
 (all [stmts t]
      (statements stmts t ! "Invalid statement vector:" stmts))
@@ -670,11 +749,13 @@
 
 (all [stmt stmts t]
      (statement stmt stmts t) <-
+     (c0-stmt stmt t)
      (given stmt
             (statements stmts t)))
 
 (all [expr stmts t]
      (statement [:return_stmt expr] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type expr t)
      (= stmts [] ! "Unreachable code after return statement:" stmts))
 
@@ -682,17 +763,21 @@
 
 (all [cond body stmts t]
      (statement [:if_stmt cond body] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type cond [:bool_type])
      (branch-may-return body t)
      (statements stmts t))
 
 (all [cond then else stmts t]
      (statement [:if_else_stmt cond then else] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type cond [:bool_type])
      (if-else-tail stmts then else t))
 
 (all [cond body stmts t]
      (statement [:while_stmt cond body] stmts t) <-
+     (c0-stmt ? t)
+     (c0-while ? t)
      (expr-of-type cond [:bool_type])
      (branch-may-return body t)
      (statements stmts t))
@@ -713,26 +798,34 @@
      (branch-must-return br t ! "Invalid branch:" br))
 (all [bs t]
      (branch-must-return [:block & bs] t) <-
+     (c0-branch ? t)
+     (c0-stmts-cont ? t)
      (statements bs t))
 (all [c th el t]
      (branch-must-return [:if_else_stmt c th el] t) <-
-     (statement [:if_else_stmt c th el] [] t))
+     (c0-branch ? t)
+     (statement ? [] t))
 (all [c th t]
      (branch-must-return [:if_stmt c th] t) <-
-     (statement [:if_stmt c th] [] t))
+     (c0-branch ? t)
+     (statement ? [] t))
 
 (all [br t]
      (branch-may-return br t ! "Invalid branch:" br))
 (all [bs t]
      (branch-may-return [:block & bs] t) <-
+     (c0-branch ? t)
+     (c0-stmts-cont ? t)
      (block-statements bs t))
 (all [c th el t]
      (branch-may-return [:if_else_stmt c th el] t) <-
+     (c0-branch ? t)
      (expr-of-type c [:bool_type])
      (branch-may-return th t)
      (branch-may-return el t))
 (all [c th t]
      (branch-may-return [:if_stmt c th] t) <-
+     (c0-branch ? t)
      (expr-of-type c [:bool_type])
      (branch-may-return th t))
 
@@ -746,25 +839,31 @@
 
 (all [stmt stmts t]
      (block-statement stmt stmts t) <-
+     (c0-stmt stmt t)
      (given stmt
             (block-statements stmts t)))
 (all [expr stmts t]
      (block-statement [:return_stmt expr] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type expr t)
      (= stmts [] ! "Unreachable code after return statement:" stmts))
 (all [cond body stmts t]
      (block-statement [:if_stmt cond body] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type cond [:bool_type])
      (branch-may-return body t)
      (block-statements stmts t))
 (all [cond then else stmts t]
      (block-statement [:if_else_stmt cond then else] stmts t) <-
+     (c0-stmt ? t)
      (expr-of-type cond [:bool_type])
      (branch-may-return then t)
      (branch-may-return else t)
      (block-statements stmts t))
 (all [cond body stmts t]
      (block-statement [:while_stmt cond body] stmts t) <-
+     (c0-stmt ? t)
+     (c0-while ? t)
      (expr-of-type cond [:bool_type])
      (branch-may-return body t)
      (block-statements stmts t))
@@ -775,12 +874,17 @@
       (exist [t]
              (expr-of-type x t))))
 
+(all [args t]
+     (arg-list args t))
+
 (all [f args t]
      (typeof [:func_call f & args] t) <-
      (exist [params]
             (function f params t)
             (match-params-args-count params args ! "in call to function" f)
-            (match-param-args-types params args ! "of function" f)))
+            (match-param-args-types params args ! "of function" f))
+     (c0-expr ? t)
+     (arg-list ? t))
 
 (all [f params rettype]
      (function f params rettype ! "Call to undefined function" f))
@@ -811,8 +915,9 @@
 
 (all [t p]
      [:arg_def t p] =>
-     (fact
-          (typeof p t)))
+     (all []
+          (typeof p t) <-
+          (c0-expr ? t)))
 
 (all [p c]
      (count-params p c ! p "is not a params list"))

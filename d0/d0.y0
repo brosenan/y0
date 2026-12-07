@@ -22,7 +22,8 @@
      (assert (class-name name))
      (assert (trait-params params))
      (assert (given (def-tree-nodes params)
-                    (trait-decls decls)))
+                    (given (fact (tree-node d0.core/this))
+                           (trait-decls decls))))
      (def-trait-decls name decls)
      (fact (trait-decls-list name decls))
      (fact (d0.pred/trait name params decls))
@@ -68,8 +69,14 @@
 (all [decls] (trait-decls decls ! decls "is not a list of declarations"))
 (all [d ds] (trait-decls (d & ds)) <-
      (trait-decl d)
-     (trait-decls ds))
+     (given (def-local-trait-decl d)
+            (trait-decls ds)))
 (all [] (trait-decls ()))
+
+(all [d] (def-local-trait-decl d) =>)
+(all [t] (def-local-trait-decl (d0.core/decltype t)) =>
+     (all [node] (type (t node)) <-
+          (tree-node node)))
 
 (all [decl] (trait-decl decl ! "invalid trait declaration" decl))
 (all [t] (trait-decl (d0.core/decltype t)) <-
