@@ -384,6 +384,10 @@
 (all [t ts] (fn-param-types [t & ts]) <-
      (type t)
      (fn-param-types ts))
+(all [ts] (fn-param-types [d0.core/& & ts]) <-
+     (exist [t]
+            (= ts [t] ! "Expected exactly one element after &, but got" ts)
+            (type t)))
 (fact (fn-param-types []))
 
 ;; ## Parse-tree nodes
@@ -510,6 +514,13 @@
      (inspect p :symbol ! "Invalid lambda parameter name" p "(symbol expected)")
      (given (fact (expression p))
             (fn-params ps expr)))
+(all [ps expr]
+     (fn-params [d0.core/& & ps] expr) <-
+     (exist [p]
+            (= ps [p] ! "Expected exactly one parameter name after &, but got" ps)
+            (inspect p :symbol ! "Invalid variadic lambda parameter name" p "(symbol expected)")
+            (given (fact (expression p))
+                   (expression expr))))
 (all [expr]
      (fn-params [] expr) <-
      (expression expr))

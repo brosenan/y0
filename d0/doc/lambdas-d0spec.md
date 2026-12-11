@@ -99,3 +99,67 @@ int64 test() { return 0; }
     (clojure.core/let [^Tuple2 rest__fde097 args]
       (.call ^fn-235e6f0f (.op h) (.f0 rest__fde097) (.f1 rest__fde097)))))
 ```
+
+## Variadic `Fn` Types and Zero-Allocation Variadic Lambdas
+
+A `Fn` parameter vector can end with `& TupleType` (including `(Fn [& TupleType] Ret)`),
+flattening the tuple's element types into the same canonical `fn-<hex8>`
+interface. A matching `(fn [p1 ... & args] expr)` binds `args` as a virtual
+tuple: `(get args i)` and `& args` compile directly to the underlying `call`
+parameters with zero `Tuple` allocation.
+
+```wisp
+(ns example)
+
+(deftrait typeof [t]
+  (decltype MyArgs)
+  (declmethod make-fn [] (Fn [& (MyArgs this)] Int64)))
+
+(impl [n t] (typeof t) n
+  (deftype MyArgs (tuple Int64 Int64))
+  (defmethod make-fn []
+    (fn [& args]
+      (+ (get args 0) (get args 1)))))
+
+(root-expr test [node a b]
+  (apply (make-fn node) a b))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/definterface fn-235e6f0f (^long call [^long a0 ^long a1]))
+(clojure.core/defn test ^long [a b]
+  (.call ^fn-235e6f0f (clojure.core/reify fn-235e6f0f
+                        (call [this__54c8b7 arg__97bdb9 arg__c7cd7a]
+                          (clojure.core/+ arg__97bdb9 arg__c7cd7a)))
+         a b))
+```
+
+```wisp
+(ns example)
+
+(deftrait typeof [t]
+  (declmethod make-fn [] (Fn [Int64 & (tuple Int64 Int64)] Int64)))
+
+(impl [n t] (typeof t) n
+  (defmethod make-fn []
+    (fn [first & rest]
+      (+ first & rest))))
+
+(root-expr test [node a b c]
+  (apply (make-fn node) a b c))
+```
+
+```go
+int64 test() { return 0; }
+```
+```clojure
+(clojure.core/definterface fn-02ddd744 (^long call [^long a0 ^long a1 ^long a2]))
+(clojure.core/defn test ^long [a b c]
+  (.call ^fn-02ddd744 (clojure.core/reify fn-02ddd744
+                        (call [this__54c8b7 first arg__97bdb9 arg__c7cd7a]
+                          (clojure.core/+ first arg__97bdb9 arg__c7cd7a)))
+         a b c))
+```

@@ -3080,3 +3080,49 @@ ERROR: Invalid lambda parameter name 42 (symbol expected) in definition of metho
 ```status
 ERROR: Invalid expression y in definition of method m in (impl [] (bad-lambda) ...)
 ```
+
+Both `Fn` parameter type vectors and `fn` parameter lists support a trailing `&`
+suffix: `(Fn [T1 ... & TupleType] Ret)` splices the elements of `TupleType` into
+the parameter list, and `(fn [p1 ... & args] expr)` binds `args` to a tuple of
+the remaining arguments.
+
+```clojure
+(ns example)
+
+(deftrait variadic []
+  (decltype ParamTuple)
+  (declmethod make-fn [] (Fn [& (ParamTuple this)] Int64)))
+
+(impl [] (variadic) :v
+  (deftype ParamTuple (tuple Int64 Int64))
+  (defmethod make-fn []
+    (fn [& args]
+      (+ (get args 0) (get args 1)))))
+```
+```status
+Success
+```
+
+```clojure
+(ns example)
+
+(deftrait bad-variadic []
+  (declmethod m [] (Fn [& Int64 Float64] Int64)))
+```
+```status
+ERROR: Expected exactly one element after &, but got [Int64 Float64] in parameter types of Fn in (deftrait bad-variadic [] ...)
+```
+
+```clojure
+(ns example)
+
+(deftrait bad-variadic-fn []
+  (declmethod m [] (Fn [Int64] Int64)))
+
+(impl [] (bad-variadic-fn) :v
+  (defmethod m []
+    (fn [& a b] a)))
+```
+```status
+ERROR: Expected exactly one parameter name after &, but got [a b] in definition of method m in (impl [] (bad-variadic-fn) ...)
+```

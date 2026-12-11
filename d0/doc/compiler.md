@@ -751,5 +751,99 @@
                                cell)))"
                        "int64 test() { return 0; }"
                        [3 4]) => {:ok 49})
+
+(fact "variadic Fn types and variadic fn lambdas unbox virtual tuples with zero allocation"
+      ;; `(Fn [& MyTuple] Int64)` produces the exact same interface as `(Fn [Int64 Int64] Int64)`,
+      ;; and passing `& args` through an inlined defmethod emits ZERO Tuple defrecords.
+      (let [d0-code "(ns ex)
+                     (deftrait typeof [t]
+                       (decltype MyArgs)
+                       (declmethod sum-args [(MyArgs this)] Int64)
+                       (declmethod make-var [] (Fn [& (MyArgs this)] Int64))
+                       (declmethod make-fixed [] (Fn [Int64 Int64] Int64)))
+                     (impl [n t] (typeof t) n
+                       (deftype MyArgs (tuple Int64 Int64))
+                       (defmethod sum-args [tup]
+                         (+ (get tup 0) (get tup 1)))
+                       (defmethod make-var []
+                         (fn [& args]
+                           (sum-args n args)))
+                       (defmethod make-fixed []
+                         (fn [a b] (+ a b))))
+                     (root-expr test [node a b]
+                       (+ (apply (make-var node) a b)
+                          (apply (make-fixed node) a b)))"
+            d0-ps (:ok (analyze-d0 d0-code))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            ifaces (filter #(and (seq? %) (= (first %) 'clojure.core/definterface)) forms)
+            records (filter #(and (seq? %) (= (first %) 'clojure.core/defrecord)) forms)]
+        (count ifaces) => 1
+        (empty? records) => true
+        (compile-and-run d0-code "int64 test() { return 0; }" [10 11]) => {:ok 42})
+
+      ;; Forwarding `& args` directly via `apply`, empty variadic tuple, structs in `& args`,
+      ;; and materializing `& args` as a real tuple when returned
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod wrap [(Fn [Int64 Float64] Float64)]
+                                      (Fn [& (tuple Int64 Float64)] Float64))
+                          (declmethod zero-var [] (Fn [& (tuple)] Int64))
+                          (declmethod pt-sum []
+                                      (Fn [& (tuple (struct \"x\" Int64 \"y\" Int64) Int64)] Int64))
+                          (declmethod pack [] (Fn [& (tuple Int64 Int64)] (tuple Int64 Int64))))
+                        (impl [n t] (typeof t) n
+                          (defmethod wrap [target]
+                            (fn [& args]
+                              (apply target & args)))
+                          (defmethod zero-var []
+                            (fn [& empty-args] 7))
+                          (defmethod pt-sum []
+                            (fn [& args]
+                              (+ (get (get args 0) \"x\")
+                                 (get (get args 0) \"y\")
+                                 (get args 1))))
+                          (defmethod pack []
+                            (fn [& args] args)))
+                        (root-expr test [node]
+                          (let [w (wrap node (fn [i d] (+ i d)))
+                                z (zero-var node)
+                                ps (pt-sum node)
+                                pk (pack node)
+                                tup (apply pk 3 4)]
+                            (+ (call \"clojure.lang.RT\" \"longCast\" (apply w 10 2.0))
+                               (apply z)
+                               (apply ps (new (struct \"x\" Int64 \"y\" Int64) 5 6) 5)
+                               (get tup 0)
+                               (get tup 1))))"
+                       "int64 test() { return 0; }") => {:ok 42}
+
+      ;; Error cases: non-tuple after `&` in Fn, too many fixed params, out-of-bounds get
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f [] (Fn [& Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f [] (fn [& a] 0)))
+                                    (root-expr test [node] (f node))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f [] (Fn [Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f [] (fn [a b & rest] a)))
+                                    (root-expr test [node] (f node))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f [] (Fn [Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f [] (fn [& args] (get args 2))))
+                                    (root-expr test [node] (f node))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))
 ```
 

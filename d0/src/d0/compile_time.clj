@@ -267,8 +267,18 @@
 (defn- eval-type-vec [type-exprs state]
   (loop [xs type-exprs
          acc []]
-    (if (empty? xs)
-      (ok acc)
+    (cond
+      (empty? xs) (ok acc)
+
+      (= (first xs) 'd0.core/&)
+      (if (= (count (rest xs)) 1)
+        (let-s [tail (eval-type (second xs) state)]
+               (if (= (:kind tail) :tuple)
+                 (ok (into acc (:elements tail)))
+                 {:err ["Expected tuple type after & in Fn, got:" tail]}))
+        {:err ["Expected exactly one tuple type after & in Fn, got:" (rest xs)]})
+
+      :else
       (let-s [t (eval-type (first xs) state)]
              (recur (rest xs) (conj acc t))))))
 
