@@ -118,13 +118,21 @@
 (deftrait c0-while-loop [t]
   (declmethod eval-while [] (RunType t)))
 
+;; Counts preceding union option definitions to assign 0-based integer tags.
+(deftrait option-index []
+  (declconst tag-index))
+
+;; Maps a union option identifier (via c0.y0's (option opt t prev)) to its integer tag.
+(deftrait option [t prev]
+  (declconst option-tag))
+
 ;; Case expression branches for tagged unions, parametric on the case result type `t`.
 (deftrait c0-case [t]
-  (declmethod eval-case [String (RunType t)] (RunType t))
+  (declmethod eval-case [Int64 (RunType t)] (RunType t))
   (declmethod eval-last-case [] (RunType t)))
 
 (deftrait c0-cases [t]
-  (declmethod eval-cases [String] (RunType t)))
+  (declmethod eval-cases [Int64] (RunType t)))
 
 ;; ## C0 Types
 
@@ -241,13 +249,22 @@
   (defconst member-name (literal-name v))
   (deftype MemberType (RunType t)))
 
-;; Tagged-union payloads use JVM Object polymorphism.
+;; Tagged-union payloads use JVM Object polymorphism with integer tags.
+(impl [] (option-index) []
+  (defconst tag-index 0))
+
+(impl [o prev] (option-index) [o prev]
+  (defconst tag-index (+ 1 (tag-index prev))))
+
+(impl [opt t prev] (option t prev) opt
+  (defconst option-tag (tag-index prev)))
+
 (impl [uname opts] (struct-member) [:union_def uname & opts]
   (defconst member-name (literal-name uname))
-  (deftype MemberType (struct "tag" String "val" (java "java.lang.Object"))))
+  (deftype MemberType (struct "tag" Int64 "val" (java "java.lang.Object"))))
 
 (impl [opts] (c0-type) (union-type opts)
-  (deftype RunType (struct "tag" String "val" (java "java.lang.Object"))))
+  (deftype RunType (struct "tag" Int64 "val" (java "java.lang.Object"))))
 
 (impl [fd fds] (field-defs) [fd & fds]
   (deftype FieldsStruct
@@ -265,7 +282,7 @@
   (deftype InitElemType (MemberType fd))
   (defmethod eval-init-elem []
     (new (MemberType fd)
-         (literal-name opt)
+         (option-tag opt)
          (eval val))))
 
 (impl [e fd] (member-initialization fd) e
@@ -450,7 +467,7 @@
 
 (impl [opt body t] (c0-case t) [:case_option opt body]
   (defmethod eval-case [tag else-val]
-    (if (= tag (literal-name opt))
+    (if (= tag (option-tag opt))
       (eval body)
       else-val))
   (defmethod eval-last-case []

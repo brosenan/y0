@@ -2581,6 +2581,25 @@ Success
 ERROR: x is not a constant expression in definition of method foo in (impl [] (my-trait) ...)
 ```
 
+Built-in operators (arithmetic, comparison, logical) and `if` are also constant
+expressions whenever their operands are constant expressions.
+
+```clojure
+(ns example)
+
+(deftrait counter []
+  (declconst count-elems))
+
+(impl [] (counter) []
+  (defconst count-elems 0))
+
+(impl [x xs] (counter) [x & xs]
+  (defconst count-elems (+ 1 (count-elems xs))))
+```
+```status
+Success
+```
+
 #### Literal Constants
 
 Constant expressions can depend on tree-nodes. The `literal` operator takes a

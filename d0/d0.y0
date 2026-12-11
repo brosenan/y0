@@ -486,10 +486,31 @@
      (given (d0.core/impl vars trait pattern & defs)
             (expression expr)))
 
+;; ### Constant Expressions (base rules)
+(all [x] (const-expr x) <-
+     (exist [k]
+            (inspect x k)
+            (const-expr-kind k x)))
+
+(all [k x] (const-expr-kind k x ! x "is not a constant expression"))
+(all [x] (const-expr-kind :int x))
+(all [x] (const-expr-kind :float x))
+(all [x] (const-expr-kind :bool x))
+(all [x] (const-expr-kind :string x))
+(fact (const-expr d0.core/null))
+
+(all [xs] (const-exprs xs ! xs "is an invalid list of const-exprs"))
+(all [x xs] (const-exprs (x & xs)) <-
+     (const-expr x)
+     (const-exprs xs))
+(fact (const-exprs ()))
+
 ;; ### Operators
 (all [op] (operator op) =>
      (all [args] (expression (op & args)) <-
-          (expressions args)))
+          (expressions args))
+     (all [args] (const-expr (op & args)) <-
+          (const-exprs args)))
 (operator d0.core/+)
 (operator d0.core/-)
 (operator d0.core/*)
@@ -506,6 +527,8 @@
             (= args (arg) 
                ! "Operator not expects one argument but" args "were given")
             (expression arg)))
+(all [arg] (const-expr (d0.core/not arg)) <-
+     (const-expr arg))
 
 (all [op] (comp-op op) =>
      (all [args] (expression (op & args)) <-
@@ -513,7 +536,9 @@
                  (= args (arg1 arg2) 
                     ! "Comparison operator" op "takes exactly 2 arguments, but" args "were given")
                  (expression arg1)
-                 (expression arg2))))
+                 (expression arg2)))
+     (all [args] (const-expr (op & args)) <-
+          (const-exprs args)))
 
 (comp-op d0.core/=)
 (comp-op d0.core/not=)
@@ -545,26 +570,16 @@
      (expression x)
      (const-expr x))
 
-(all [x] (const-expr x) <-
-     (exist [k]
-            (inspect x k)
-            (const-expr-kind k x)))
-
-(all [k x] (const-expr-kind k x ! x "is not a constant expression"))
-(all [x] (const-expr-kind :int x))
-(all [x] (const-expr-kind :float x))
-(all [x] (const-expr-kind :bool x))
-(all [x] (const-expr-kind :string x))
-(fact (const-expr d0.core/null))
-
 (all [class method args] (const-expr (d0.core/call class method & args)) <-
      (const-exprs args))
 
-(all [xs] (const-exprs xs ! xs "is an invalid list of const-exprs"))
-(all [x xs] (const-exprs (x & xs)) <-
-     (const-expr x)
-     (const-exprs xs))
-(fact (const-exprs ()))
+(all [x] (const-expr (d0.core/const x)) <-
+     (const-expr x))
+
+(all [c t e] (const-expr (d0.core/if c t e)) <-
+     (const-expr c)
+     (const-expr t)
+     (const-expr e))
 
 ;; #### Literal Constants
 

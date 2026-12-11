@@ -119,6 +119,22 @@
       (let-s [v (eval-const (first xs) state)]
              (recur (rest xs) (conj acc v))))))
 
+(def ^:private const-operator-fns
+  {"d0.core/+"    +
+   "d0.core/-"    -
+   "d0.core/*"    *
+   "d0.core//"    /
+   "d0.core/rem"  rem
+   "d0.core/min"  min
+   "d0.core/max"  max
+   "d0.core/="    =
+   "d0.core/not=" not=
+   "d0.core/>"    >
+   "d0.core/<"    <
+   "d0.core/>="   >=
+   "d0.core/<="   <=
+   "d0.core/not"  not})
+
 (defn eval-const
   "Evaluate a D0 compile-time constant expression to a concrete value."
   [expr state]
@@ -135,6 +151,38 @@
       (cond
         (= head-str "d0.core/const")
         (eval-const (second expr) state)
+
+        (= head-str "d0.core/if")
+        (let [[_ c-expr t-expr e-expr] expr]
+          (let-s [cv (eval-const c-expr state)]
+                 (eval-const (if cv t-expr e-expr) state)))
+
+        (= head-str "d0.core/and")
+        (loop [xs (rest expr)
+               last-val true]
+          (if (empty? xs)
+            (ok last-val)
+            (let-s [v (eval-const (first xs) state)]
+                   (if v
+                     (recur (rest xs) v)
+                     (ok v)))))
+
+        (= head-str "d0.core/or")
+        (loop [xs (rest expr)
+               last-val nil]
+          (if (empty? xs)
+            (ok last-val)
+            (let-s [v (eval-const (first xs) state)]
+                   (if v
+                     (ok v)
+                     (recur (rest xs) v)))))
+
+        (contains? const-operator-fns head-str)
+        (let-s [arg-vals (eval-consts (rest expr) state)]
+               (try
+                 (ok (apply (get const-operator-fns head-str) arg-vals))
+                 (catch Throwable e
+                   {:err ["Compile-time operator evaluation failed:" head (.getMessage e)]})))
 
         (= head-str "d0.core/literal")
         (literal-value (second expr) state)

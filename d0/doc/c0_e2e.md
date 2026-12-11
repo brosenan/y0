@@ -616,5 +616,41 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
                  }
                  return 0;
                }") => {:ok 1})
+
+(fact "union tags are compiled as primitive long integers counted via trait consts (0, 1, 2)"
+      (let [d0-ps @c0-d0-ps
+            code "type Choice = struct {
+                    union kind {
+                      int64 first;
+                      int64 second;
+                      int64 third;
+                    }
+                  };
+                  int64 eval_choice(Choice c) {
+                    return case (v = c.kind) {
+                      third: v * 100,
+                      first: v,
+                      second: v * 10
+                    };
+                  }
+                  int64 test() {
+                    Choice a = { first = 1 };
+                    Choice b = { second = 2 };
+                    Choice c = { third = 3 };
+                    return eval_choice(a) + eval_choice(b) + eval_choice(c);
+                  }"
+            [c0-ps tree] (:ok (analyze-c0 code))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            tag-rec (first (filter #(and (seq? %)
+                                         (= (first %) 'clojure.core/defrecord)
+                                         (= (second %) 'Struct_tag_val))
+                                   forms))
+            tag-field (first (nth tag-rec 2))
+            printed (pr-str forms)]
+        (run-c0 code) => {:ok 321}
+        (:tag (meta tag-field)) => 'long
+        (.contains printed "\"first\"") => false
+        (.contains printed "\"second\"") => false
+        (.contains printed "\"third\"") => false))
 ```
 
