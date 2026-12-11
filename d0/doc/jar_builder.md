@@ -361,5 +361,43 @@
                 err => "")))
           (finally
             (loader/delete-recursively! tmp)))))
+
+(fact "AOT-compiles a C0 program using lambdas, closures, higher-order functions, and CLI args into an executable JAR"
+      (let [tmp (make-temp-dir "d0-jar-c0-lambda-")]
+        (try
+          (let [src (io/file tmp "lambda_app.c0")
+                out (io/file tmp "lambda_app.jar")]
+            (spit src
+                  "java_func int64 parse_long(string) = java.lang.Long.parseLong;
+
+                   type IntOp = (int64) -> int64;
+
+                   int64 apply_twice(IntOp f, int64 x) {
+                     return f(f(x));
+                   }
+
+                   (int64) -> int64 make_adder(int64 k) {
+                     return lambda(int64 x) {
+                       return x + k;
+                     };
+                   }
+
+                   int64 main([]string args) {
+                     int64 base = parse_long(args[0]);
+                     var step = parse_long(args[1]);
+                     var adder = make_adder(step);
+                     return apply_twice(adder, base);
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "22" "10")]
+                exit => 0
+                (str/trim out) => "42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
 ```
 

@@ -2402,3 +2402,144 @@ int64 bad_call() {
 ```status
 ERROR: string is not a numeric type of function parse_long in int64 bad_call() { ... }
 ```
+
+## Lambdas and Function Types
+
+Function types are written `(ParamTypes, ...) -> RetType`, and lambda
+expressions are written `lambda(Type param, ...) { stmts... }`. Lambdas can be
+assigned to variables or parameters of a matching function type, or have their
+type inferred via `var`. Function-typed values can also be `null`.
+
+```c
+type IntUnary = (int64) -> int64;
+
+int64 apply_twice(IntUnary f, int64 x) {
+    return f(f(x));
+}
+
+(int64) -> int64 make_adder(int64 k) {
+    return lambda(int64 x) {
+        return x + k;
+    };
+}
+
+int64 use_lambdas() {
+    (int64, int64) -> int64 add = lambda(int64 a, int64 b) {
+        return a + b;
+    };
+    () -> int64 constant = lambda() {
+        return 7;
+    };
+    var inc = lambda(int64 x) {
+        return x + 1;
+    };
+    var noop = lambda(int64 x) {
+        int64 ignored = x;
+    };
+    noop(1);
+    IntUnary maybe = null;
+    if (maybe == null) {
+        return apply_twice(inc, add(constant(), make_adder(10)(23)));
+    }
+    return 0;
+}
+```
+```status
+Success
+```
+
+Lambda return type inference also handles `if`/`else` branches, local variables,
+nested lambdas, immediately-invoked lambdas, function-typed struct fields, and
+mutating captured variables inside a lambda with a different return type.
+
+```c
+type Calc = struct {
+    (int64, int64) -> int64 op;
+};
+
+int64 advanced_lambdas() {
+    int64 counter = 0;
+    var bump = lambda(int64 delta) {
+        counter = counter + delta;
+    };
+    bump(5);
+    var abs_fn = lambda(int64 x) {
+        if (x < 0) {
+            return -x;
+        } else {
+            return x;
+        }
+    };
+    Calc c = { lambda(int64 a, int64 b) { return a * b; } };
+    int64 immediate = lambda(int64 x) { return x + 1; }(abs_fn(-counter));
+    return c.op(immediate, 2);
+}
+```
+```status
+Success
+```
+
+Assigning a lambda to a non-function type is rejected.
+
+```c
+void bad_lambda_target() {
+    int64 f = lambda(int64 x) { return x; };
+}
+```
+```status
+ERROR: Cannot assign lambda expression lambda(int64 x) { return x; } as non-function type int64 in int64 f = lambda(int64 x) { return x; };
+```
+
+Lambda parameter types and arity must match the target function type.
+
+```c
+void bad_lambda_params() {
+    (int64, int64) -> int64 f = lambda(int64 x) { return x; };
+}
+```
+```status
+ERROR: because parameter counts differ in lambda expression lambda(int64 x) { return x; } in (int64, int64) -> int64 f = lambda(int64 x) { return x; };
+```
+
+Calling a function-typed value checks argument count and types.
+
+```c
+int64 bad_lambda_call() {
+    var f = lambda(int64 x) { return x + 1; };
+    return f(1, 2);
+}
+```
+```status
+ERROR: Expecterd 1 arguments, received 2 in call to function f in int64 bad_lambda_call() { ... }
+```
+
+Calling a non-callable expression (such as an `int64` struct field) is rejected.
+
+```c
+type Box = struct {
+    int64 val;
+};
+
+int64 bad_field_call(Box b) {
+    return b.val(1);
+}
+```
+```status
+ERROR: b.val of type int64 is not callable in int64 bad_field_call(Box b) { ... }
+```
+
+A non-`void` lambda must return a value along all control-flow paths, even when
+its return type is inferred.
+
+```c
+void bad_inferred_return() {
+    var f = lambda(int64 x) {
+        if (x > 0) {
+            return x;
+        }
+    };
+}
+```
+```status
+ERROR: Function returning non-void type int64 ends without a return statement in var f = lambda(int64 x) { ... };
+```

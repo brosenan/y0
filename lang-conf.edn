@@ -51,7 +51,7 @@
                           | uint8_type | uint16_type | uint32_type | uint64_type
                           | float32_type | float64_type | bool_type | string_type
                           | void_type | type_alias | struct_type | array_type
-                          | slice_type
+                          | slice_type | func_type
                  pointer_type = <'*'> type
                  int8_type    = <'int8'>
                  int16_type   = <'int16'>
@@ -70,6 +70,8 @@
                  struct_type = <'struct'> <'{'> struct_member_def* <'}'>
                  array_type = <'['> int <']'> type
                  slice_type = <'['> <']'> type
+                 func_type = <'('> param_types <')'> <'->'> type
+                 param_types = ((type <','>)* type)?
 
                  qname = identifier <'::'> identifier
                  
@@ -104,7 +106,7 @@
                  <atomic_expr> = literal | identifier | null | initializer_list
                                | typed_initializer_list | qualified_expr
                                | case_expr | element_access | range_expr
-                               | len_expr | func_call | <'('> expr <')'>
+                               | len_expr | lambda_expr | func_call | <'('> expr <')'>
                  <literal> = (int / float) | string | true_lit | false_lit
 
                  log_or  = or_expr <'||'> and_expr
@@ -141,18 +143,17 @@
                  element_access = atomic_expr <'['> expr <']'>
                  range_expr = atomic_expr <'['> expr <':'> expr <']'>
                  len_expr = <'len'> <'('> expr <')'>
-                 func_call = func_name <'('> (expr (<','> expr)* )? <')'>
+                 lambda_expr = <'lambda'> <'('> arg_defs <')'> <'{'> statement* <'}'>
+                 func_call = (atomic_expr | qname) <'('> (expr (<','> expr)* )? <')'>
 
                  <member_expr> = identifier
-
-                 <func_name> = identifier | qname
 
                  keyword = 'int8' | 'int16' | 'int32' | 'int64'
                            | 'uint8' | 'uint16' | 'uint32' | 'uint64'
                            | 'float32' | 'float64' | 'bool' | 'string' | 'true' | 'false'
                            | 'void' | 'null' | 'var'
                            | 'type' | 'struct' | 'union' | 'case' | 'default'
-                           | 'if' | 'else' | 'while' | 'len' | 'java_func' | 'java_type'
+                           | 'if' | 'else' | 'while' | 'len' | 'lambda' | 'java_func' | 'java_type'
                  identifier = !(keyword #'[^a-zA-Z_0-9]') #'[a-zA-Z_][a-zA-Z_0-9]*'
                  int = #'0|(-?[1-9][0-9]*)'
                  float = #'-?(0|(-?[1-9][0-9]*))([.][0-9]+)?([eE][+\\-][0-9]+)?'

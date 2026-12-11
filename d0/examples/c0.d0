@@ -23,6 +23,31 @@
 (deftrait c0-type []
   (decltype RunType))
 
+;; Recursively folds a [:param_types & ts] list into a D0 tuple of runtime types.
+(deftrait param-types-tuple []
+  (decltype ParamTypesTuple))
+
+;; Counts preceding lambda parameter definitions to assign 0-based tuple slots.
+(deftrait param-index []
+  (declconst p-index))
+
+;; Maps a single [:arg_def pt v] node to its D0 runtime type.
+(deftrait arg-def-type []
+  (decltype ArgDefType))
+
+;; Recursively folds a lambda's [:arg_defs & ps] into a D0 tuple of runtime types.
+(deftrait arg-defs-tuple []
+  (decltype LambdaParamTuple))
+
+;; Binds a single lambda parameter from its virtual-tuple slot.
+(deftrait lambda-param-def [pt ret prev]
+  (declconst param-slot)
+  (declmethod bind-lambda-param [(RunType pt) (RunType ret)] (RunType ret)))
+
+;; Binds all lambda parameters from the variadic `(fn [& args] ...)` virtual tuple.
+(deftrait lambda-params [all-pdefs ret]
+  (declmethod bind-lambda-params [(LambdaParamTuple all-pdefs) Node] (RunType ret)))
+
 ;; Maps C0 element type AST nodes to native JVM array types for `[]T` and `[N]T`.
 (deftrait c0-elem-array-type []
   (decltype ArrayType))
@@ -276,6 +301,18 @@
 (impl [fds] (c0-type) [:struct_type & fds]
   (deftype RunType (FieldsStruct fds)))
 
+(impl [ts] (param-types-tuple) [:param_types & ts]
+  (deftype ParamTypesTuple (ParamTypesTuple ts)))
+
+(impl [t ts] (param-types-tuple) [t & ts]
+  (deftype ParamTypesTuple (tuple (RunType t) & (ParamTypesTuple ts))))
+
+(impl [] (param-types-tuple) []
+  (deftype ParamTypesTuple (tuple)))
+
+(impl [ptypes ret] (c0-type) [:func_type ptypes ret]
+  (deftype RunType (Fn [& (ParamTypesTuple ptypes)] (RunType ret))))
+
 ;; ## Initializer Tuples & Struct Construction
 
 (impl [opt val fd] (member-initialization fd) [:option_initializer opt val]
@@ -355,7 +392,48 @@
   (match-def [rt fn ptypes cls-node meth-node] [:java_func_def rt fn ptypes cls-node meth-node]
     (defmethod invoke-fn [args]
       (call (java-name cls-node) (java-name meth-node) & (eval-args-tuple args))))
-  :no-default-defs)
+  (defmethod invoke-fn [args]
+    (apply (eval f) & (eval-args-tuple args))))
+
+;; ## Lambdas (Variadic Virtual-Tuple Parameter Binding)
+
+(impl [] (param-index) []
+  (defconst p-index 0))
+
+(impl [p prev] (param-index) [p prev]
+  (defconst p-index (+ 1 (p-index prev))))
+
+(impl [pt v] (arg-def-type) [:arg_def pt v]
+  (deftype ArgDefType (RunType pt)))
+
+(impl [ps] (arg-defs-tuple) [:arg_defs & ps]
+  (deftype LambdaParamTuple (LambdaParamTuple ps)))
+
+(impl [p ps] (arg-defs-tuple) [p & ps]
+  (deftype LambdaParamTuple (tuple (ArgDefType p) & (LambdaParamTuple ps))))
+
+(impl [] (arg-defs-tuple) []
+  (deftype LambdaParamTuple (tuple)))
+
+(impl [pt pt2 v ret prev] (lambda-param-def pt ret prev) [:arg_def pt2 v]
+  (defconst param-slot (p-index prev))
+  (defmethod bind-lambda-param [val body]
+    (with (impl [et] (c0-expr et) v
+            (defmethod eval [] val))
+      body)))
+
+(impl [ps all-pdefs ret] (lambda-params all-pdefs ret) [:arg_defs & ps]
+  (defmethod bind-lambda-params [tup body]
+    (bind-lambda-params ps tup body)))
+
+(impl [p ps all-pdefs ret] (lambda-params all-pdefs ret) [p & ps]
+  (defmethod bind-lambda-params [tup body]
+    (bind-lambda-param p (get tup (param-slot p))
+      (bind-lambda-params ps tup body))))
+
+(impl [all-pdefs ret] (lambda-params all-pdefs ret) []
+  (defmethod bind-lambda-params [tup body]
+    (exec-stmts body)))
 
 (impl [f arg t] (c0-main-call t) [:func_call f arg]
   (defmethod eval-main-with-args [call-node cli-args]
@@ -487,6 +565,12 @@
 (impl [arr t] (c0-expr t) [:len_expr arr]
   (defmethod eval []
     (call "clojure.lang.RT" "alength" (eval arr))))
+
+;; Lambda expression
+(impl [pdefs stmts t] (c0-expr t) [:lambda_expr pdefs & stmts]
+  (defmethod eval []
+    (fn [& args]
+      (bind-lambda-params pdefs args stmts))))
 
 ;; Function call
 (impl [f args t] (c0-expr t) [:func_call f & args]

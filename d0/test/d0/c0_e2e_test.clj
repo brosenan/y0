@@ -619,3 +619,109 @@
         (.contains printed "\"first\"") => false
         (.contains printed "\"second\"") => false
         (.contains printed "\"third\"") => false))
+
+;; ## Lambdas and Function Types
+
+(fact "basic typed and type-inferred lambdas with 0, 1, and 2 parameters execute cleanly without reflection"
+      (run-c0 "int64 test() {
+                 () -> int64 zero = lambda() { return 7; };
+                 (int64) -> int64 dbl = lambda(int64 x) { return x * 2; };
+                 var add = lambda(int64 a, int64 b) {
+                   int64 s = a + b;
+                   return s;
+                 };
+                 var scale = lambda(float64 x, float64 k) { return x * k; };
+                 if (scale(2.5, 4.0) == 10.0) {
+                   return add(dbl(zero()), 28);
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+(fact "closures capture immutable and mutable outer variables, including mutation from a void lambda"
+      (run-c0 "int64 test() {
+                 int64 acc = 10;
+                 var factor = 3;
+                 var bump = lambda(int64 delta) {
+                   acc = acc + delta * factor;
+                 };
+                 bump(4);
+                 bump(6);
+                 var read = lambda() { return acc + 2; };
+                 return read();
+               }") => {:ok 42})
+
+(fact "higher-order functions take and return lambdas (currying, type aliases, immediately-invoked lambdas)"
+      (run-c0 "type IntOp = (int64) -> int64;
+
+               int64 apply_twice(IntOp f, int64 x) {
+                 return f(f(x));
+               }
+
+               (int64) -> int64 make_adder(int64 k) {
+                 return lambda(int64 x) {
+                   return x + k;
+                 };
+               }
+
+               int64 test() {
+                 IntOp inc = lambda(int64 n) { return n + 1; };
+                 var curried = make_adder(10)(20);
+                 var direct = lambda(int64 x, int64 y) { return x + y; }(5, 5);
+                 return apply_twice(inc, curried + direct);
+               }") => {:ok 42})
+
+(fact "lambdas work in struct fields, tagged unions, null checks, and with internal if/else and while loops"
+      (run-c0 "type Point = struct { int64 x; int64 y; };
+               type OpBox = struct {
+                 (Point, int64) -> int64 compute;
+                 union maybe_fn {
+                   (int64) -> int64 func;
+                   int64 fallback;
+                 }
+               };
+
+               int64 test() {
+                 var sum_to = lambda(int64 n) {
+                   int64 total = 0;
+                   int64 i = 1;
+                   while (i <= n) {
+                     total = total + i;
+                     i = i + 1;
+                   }
+                   return total;
+                 };
+                 OpBox box = {
+                   lambda(Point p, int64 bonus) {
+                     if (p.x > p.y) {
+                       return p.x + bonus;
+                     } else {
+                       return p.y + bonus;
+                     }
+                   },
+                   func = sum_to
+                 };
+                 (int64) -> int64 empty = null;
+                 Point pt = { 12, 20 };
+                 int64 from_union = case (v = box.maybe_fn) {
+                   func: v(5),
+                   fallback: v
+                 };
+                 if (empty == null) {
+                   return box.compute(pt, 7) + from_union;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+(fact "C0 lambda definitions compile to definterface + reify with unboxed primitives and zero Tuple allocation"
+      (let [d0-ps @c0-d0-ps
+            code "(int64, int64) -> int64 test() {
+                    return lambda(int64 a, int64 b) {
+                      return a + b;
+                    };
+                  }"
+            [c0-ps tree] (:ok (analyze-c0 code))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            printed (pr-str forms)]
+        (boolean (some #(and (seq? %) (= (first %) 'clojure.core/definterface)) forms)) => true
+        (.contains printed "clojure.core/reify") => true
+        (.contains printed "Tuple_") => false))
