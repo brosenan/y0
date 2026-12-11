@@ -386,7 +386,9 @@
   (.mkdirs dest-dir)
   (let [src-dir (io/file c0-lang-dir)
         conf (edn/read-string (slurp (io/file src-dir "lang-conf.edn")))
-        conf' (update conf "c0" merge c0-overrides)]
+        conf' (-> conf
+                  (update "c0" dissoc :runtime-clj :runtime-jars :runtime-classes :stdlib-dirs)
+                  (update "c0" merge c0-overrides))]
     (spit (io/file dest-dir "lang-conf.edn") (pr-str conf'))
     (io/copy (io/file src-dir "c0.y0") (io/file dest-dir "c0.y0"))
     (io/copy (io/file src-dir "c0.d0") (io/file dest-dir "c0.d0"))
@@ -568,5 +570,31 @@
               (:exit-code res) => 1
               (some? (:err res)) => true
               (.exists out) => false))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+(fact "built-in C0 io standard library provides println out of the box"
+      (let [tmp (make-temp-dir "d0-jar-c0-io-")]
+        (try
+          (let [src (io/file tmp "greet.c0")
+                out (io/file tmp "greet.jar")]
+            (spit src
+                  "import io;
+                   void main([]string args) {
+                     uint64 i = 0;
+                     while (i < len(args)) {
+                       println(args[i]);
+                       i = i + 1;
+                     }
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "hello" "world")]
+                exit => 0
+                out => "hello\nworld\n"
+                err => "")))
           (finally
             (loader/delete-recursively! tmp)))))

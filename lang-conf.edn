@@ -177,6 +177,9 @@
        :y0-modules ["c0"]
        ;; The modules that define the language's dynamic semantics (D0)
        :d0-modules ["c0"]
+       ;; Native Clojure runtime libraries and C0 standard library directories
+       :runtime-clj ["runtime"]
+       :stdlib-dirs ["stdlib"]
        ;; Synthetic entry module template for compiling standalone executables
        :d0-entry {:import "import %s;\n"
                   :code "void d0_entry([]string args) { %s(args); }"
