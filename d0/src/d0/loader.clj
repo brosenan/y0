@@ -4,7 +4,8 @@
 
   A language directory contains:
   - `lang-conf.edn` — language configuration (y0 parser/resolver/y0-modules,
-    plus optional `:d0-modules` and `:d0-entry` keys)
+    plus optional `:d0-modules`, `:d0-entry`, `:stdlib-dirs`, `:runtime-jars`,
+    `:runtime-classes`, and `:runtime-clj` keys)
   - `<mod>.y0` — static semantics definitions listed in `:y0-modules`
   - `<mod>.d0` — dynamic semantics definitions listed in `:d0-modules`
     (defaults to `[lang]`)"
@@ -17,7 +18,7 @@
             [y0.resolvers :refer [prefix-list-resolver qname-to-rel-path-resolver]]
             [y0.rules :refer [*skip-recoverable-assertions* apply-statements]]
             [y0.status :refer [let-s ok]])
-  (:import [java.io File]
+  (:import [java.io File PushbackReader]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.util.zip ZipInputStream]))
@@ -38,8 +39,8 @@
       (throw (ex-info (str "Could not locate built-in D0 resource: " res-path)
                       {:res-path res-path :disk-paths disk-paths})))))
 
-(defn- evaluate-statements [ps statements is-main]
-  (binding [*skip-recoverable-assertions* (not is-main)]
+(defn- evaluate-all-statements [ps statements _is-main]
+  (binding [*skip-recoverable-assertions* false]
     (apply-statements statements ps {})))
 
 (def ^:private builtin-d0-lang-map
@@ -173,7 +174,7 @@
         lm (assoc-in @builtin-d0-lang-map ["d0" :resolve] d0-resolver)
         ms (mapv (fn [p] {:lang "d0" :path p}) d0-file-paths)]
     (let-s [mstore (load-with-deps ms lm)
-            mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
+            mstore (eval-mstore mstore evaluate-all-statements (add-builtins {}))]
            (ok (-> mstore (get (last d0-file-paths)) :predstore)))))
 
 (defn- extract-entry-node
@@ -234,12 +235,93 @@
                                       :deps all-deps}
                              :root-node root-node}))))))))
 
-(defn load-project
-  "Load a language from `lang-dir-path` (directory or `.zip`) and analyze
-  `source-files` together with the language's `.y0` and `.d0` definitions.
-  Returns `{:ok {:d0-ps :src-ps :root-node :lang :lang-entry}}`."
+(defn- resolve-lang-path [^File lang-dir p]
+  (let [f (io/file (str p))]
+    (if (.isAbsolute f)
+      f
+      (io/file lang-dir (str p)))))
+
+(defn- resolve-existing-dirs [^File lang-dir key-kw paths]
+  (let [files (mapv #(resolve-lang-path lang-dir %) (or paths []))
+        bad (filter #(not (and (.exists ^File %) (.isDirectory ^File %))) files)]
+    (if (seq bad)
+      {:err [(str "Missing or non-directory " key-kw " path(s):")
+             (mapv #(.getAbsolutePath ^File %) bad)]}
+      (ok files))))
+
+(defn- resolve-runtime-jars [^File lang-dir paths]
+  (loop [ps (or paths [])
+         acc []]
+    (if (empty? ps)
+      (ok (vec (distinct acc)))
+      (let [^File f (resolve-lang-path lang-dir (first ps))]
+        (cond
+          (not (.exists f))
+          {:err ["Missing :runtime-jars path:" (.getAbsolutePath f)]}
+
+          (.isDirectory f)
+          (let [jars (->> (file-seq f)
+                          (filter #(and (.isFile ^File %)
+                                        (str/ends-with? (str/lower-case (.getName ^File %)) ".jar")))
+                          (sort-by #(.getAbsolutePath ^File %)))]
+            (recur (rest ps) (into acc jars)))
+
+          (str/ends-with? (str/lower-case (.getName f)) ".jar")
+          (recur (rest ps) (conj acc f))
+
+          :else
+          {:err [":runtime-jars entry must be a .jar file or directory:" (.getAbsolutePath f)]})))))
+
+(defn- read-clj-ns-sym [^File f]
+  (try
+    (with-open [r (PushbackReader. (io/reader f))]
+      (binding [*read-eval* false]
+        (let [form (read r nil ::eof)]
+          (if (and (seq? form)
+                   (= (first form) 'ns)
+                   (symbol? (second form)))
+            (ok (second form))
+            {:err ["Expected (ns <name> ...) at top of Clojure runtime file:"
+                   (.getAbsolutePath f)]}))))
+    (catch Throwable e
+      {:err ["Failed to read namespace declaration from Clojure runtime file:"
+             (.getAbsolutePath f) (.getMessage e)]})))
+
+(defn- discover-clj-namespaces [clj-dirs]
+  (let [clj-files (->> clj-dirs
+                       (mapcat (fn [^File d]
+                                 (->> (file-seq d)
+                                      (filter #(and (.isFile ^File %)
+                                                    (str/ends-with? (.getName ^File %) ".clj")))
+                                      (sort-by #(.getAbsolutePath ^File %))))))]
+    (loop [fs clj-files
+           acc []]
+      (if (empty? fs)
+        (ok (vec (distinct acc)))
+        (let-s [ns-sym (read-clj-ns-sym (first fs))]
+               (recur (rest fs) (conj acc ns-sym)))))))
+
+(defn- resolve-runtime-config [^File lang-dir lang-entry]
+  (let-s [jars (resolve-runtime-jars lang-dir (:runtime-jars lang-entry))
+          classes (resolve-existing-dirs lang-dir :runtime-classes (:runtime-classes lang-entry))
+          clj-dirs (resolve-existing-dirs lang-dir :runtime-clj (:runtime-clj lang-entry))
+          clj-namespaces (discover-clj-namespaces clj-dirs)
+          stdlib-dirs (resolve-existing-dirs lang-dir :stdlib-dirs (:stdlib-dirs lang-entry))]
+         (ok {:jars jars
+              :classes classes
+              :clj-dirs clj-dirs
+              :clj-namespaces clj-namespaces
+              :stdlib-dirs stdlib-dirs})))
+
+(defn with-loaded-project
+  "Load a language from `language-dir` (directory or `.zip`), analyze
+  `source-files` together with the language's `.y0`, `.d0`, and `:stdlib-dirs`
+  definitions, and invoke `(f project-map)` while any extracted `.zip` language
+  directory is still alive on disk.
+  `project-map` contains `{:d0-ps :src-ps :root-node :lang :lang-entry :lang-dir :runtime}`."
   [{:keys [language-dir source-files language root]
-    :or {root "main"}}]
+    :or {root "main"}}
+   f]
   (if (empty? source-files)
     {:err ["At least one source file must be specified"]}
     (let [abs-sources (mapv #(.getAbsolutePath (io/file %)) source-files)
@@ -255,9 +337,12 @@
                       lang-dir-abs (.getAbsolutePath lang-dir)]
                   (let-s [lang (detect-language lang-conf language abs-sources)
                           lang-entry (ok (get lang-conf lang))
+                          runtime (resolve-runtime-config lang-dir lang-entry)
                           d0-paths (resolve-d0-module-paths lang-dir lang-entry lang)
                           d0-ps (analyze-d0-files d0-paths lang-dir-abs)]
-                         (let [src-dirs (vec (distinct (concat (map #(.getParent (io/file %)) abs-sources)
+                         (let [stdlib-abs (mapv #(.getAbsolutePath ^File %) (:stdlib-dirs runtime))
+                               src-dirs (vec (distinct (concat (map #(.getParent (io/file %)) abs-sources)
+                                                               stdlib-abs
                                                                [(cwd)])))
                                file-ext (:file-ext lang-entry)
                                src-lang-map (binding [*y0-path* [lang-dir-abs]]
@@ -274,9 +359,18 @@
                                    src-modules (ok (conj (mapv (fn [p] {:lang lang :path p}) abs-sources)
                                                          module))
                                    mstore (load-with-deps src-modules src-lang-map)
-                                   mstore (eval-mstore mstore evaluate-statements (add-builtins {}))]
-                                  (ok {:d0-ps d0-ps
-                                       :src-ps (-> mstore (get (:path module)) :predstore)
-                                       :root-node root-node
-                                       :lang lang
-                                       :lang-entry lang-entry})))))))))))))
+                                   mstore (eval-mstore mstore evaluate-all-statements (add-builtins {}))]
+                                  (f {:d0-ps d0-ps
+                                      :src-ps (-> mstore (get (:path module)) :predstore)
+                                      :root-node root-node
+                                      :lang lang
+                                      :lang-entry lang-entry
+                                      :lang-dir lang-dir
+                                      :runtime runtime})))))))))))))
+
+(defn load-project
+  "Load a language from `language-dir` (directory or `.zip`) and analyze
+  `source-files` together with the language's `.y0` and `.d0` definitions.
+  Returns `{:ok {:d0-ps :src-ps :root-node :lang :lang-entry}}`."
+  [opts]
+  (with-loaded-project opts #(ok %)))

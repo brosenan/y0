@@ -59,7 +59,9 @@
    (varargs-call-info cls-name method-name n-args nil))
   ([cls-name method-name n-args sample-args]
    (try
-     (let [cls (Class/forName cls-name)
+     (let [cl (or (.getContextClassLoader (Thread/currentThread))
+                  (.getClassLoader clojure.lang.RT))
+           cls (Class/forName cls-name false cl)
            methods (filter (fn [^java.lang.reflect.Method m]
                              (and (Modifier/isStatic (.getModifiers m))
                                   (= (.getName m) method-name)))

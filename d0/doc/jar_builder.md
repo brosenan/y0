@@ -6,9 +6,11 @@
   * [CLI Validation & Static Error Reporting](#cli-validation-&-static-error reporting)
   * [C0 CLI Arguments (`main([]string args)`) & Java Interop in Executable JARs](#c0-cli-arguments-(`main([]string-args)`) & java interop in executable jars)
   * [AOT Compilation of D0 Lambdas (`Fn`, `fn`, `apply`) into Executable JARs](#aot-compilation-of-d0-lambdas (`fn`, `fn`, `apply`) into executable jars)
+  * [Runtime Libraries (`:runtime-clj`,-`:runtime-classes`,-`:runtime-jars`)-&-`:stdlib-dirs`](#runtime-libraries-(`:runtime-clj`,-`:runtime-classes`,-`:runtime-jars`)-&-`:stdlib-dirs`)
 ```clojure
 (ns d0.jar-builder-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [d0.cli :as cli]
@@ -17,7 +19,9 @@
   (:import [java.io File FileOutputStream]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
-           [java.util.zip ZipEntry ZipOutputStream]))
+           [java.util.jar JarEntry JarOutputStream]
+           [java.util.zip ZipEntry ZipOutputStream]
+           [javax.tools ToolProvider]))
 
 (defn- make-temp-dir [prefix]
   (.toFile (Files/createTempDirectory prefix (into-array FileAttribute []))))
@@ -397,6 +401,199 @@
                 exit => 0
                 (str/trim out) => "42"
                 err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## Runtime Libraries (`:runtime-clj`, `:runtime-classes`, `:runtime-jars`) & `:stdlib-dirs`
+
+```clojure
+(defn- copy-c0-lang-with-overrides! [^File dest-dir c0-overrides]
+  (.mkdirs dest-dir)
+  (let [src-dir (io/file c0-lang-dir)
+        conf (edn/read-string (slurp (io/file src-dir "lang-conf.edn")))
+        conf' (update conf "c0" merge c0-overrides)]
+    (spit (io/file dest-dir "lang-conf.edn") (pr-str conf'))
+    (io/copy (io/file src-dir "c0.y0") (io/file dest-dir "c0.y0"))
+    (io/copy (io/file src-dir "c0.d0") (io/file dest-dir "c0.d0"))
+    dest-dir))
+
+(defn- compile-java-to-dir! [^File java-src-file ^File out-classes-dir]
+  (.mkdirs out-classes-dir)
+  (let [jc (ToolProvider/getSystemJavaCompiler)
+        rc (.run jc nil nil nil
+                 (into-array String ["-d" (.getAbsolutePath out-classes-dir)
+                                     (.getAbsolutePath java-src-file)]))]
+    (when-not (zero? rc)
+      (throw (ex-info "javac failed in test" {:file (.getAbsolutePath java-src-file) :rc rc})))))
+
+(defn- jar-dir! [^File classes-dir ^File jar-file]
+  (.mkdirs (.getParentFile jar-file))
+  (let [root-path (.toPath classes-dir)]
+    (with-open [jos (JarOutputStream. (FileOutputStream. jar-file))]
+      (doseq [^File f (file-seq classes-dir)
+              :when (.isFile f)]
+        (let [rel (-> (.relativize root-path (.toPath f))
+                      str
+                      (str/replace File/separator "/"))]
+          (.putNextEntry jos (JarEntry. rel))
+          (with-open [is (io/input-stream f)]
+            (io/copy is jos))
+          (.closeEntry jos))))))
+
+(fact "AOT-compiles native Clojure runtime namespaces (:runtime-clj) and resolves bundled :stdlib-dirs modules"
+      (let [tmp (make-temp-dir "d0-jar-rt-clj-")]
+        (try
+          (let [lang-dir (copy-c0-lang-with-overrides!
+                          (io/file tmp "c0-rt-lang")
+                          {:runtime-clj ["runtime"]
+                           :stdlib-dirs ["stdlib"]})
+                fmt-clj (io/file lang-dir "runtime/c0rt/fmt.clj")
+                io-clj (io/file lang-dir "runtime/c0rt/io.clj")
+                std-fmt (io/file lang-dir "stdlib/std/fmt.c0")
+                std-io (io/file lang-dir "stdlib/io.c0")
+                app (io/file tmp "app.c0")
+                out (io/file tmp "app.jar")]
+            (.mkdirs (.getParentFile fmt-clj))
+            (.mkdirs (.getParentFile std-fmt))
+            (spit fmt-clj
+                  "(ns c0rt.fmt)
+                   (defn tag_msg ^String [^String prefix ^String msg]
+                     (str \"[\" prefix \"] \" msg))")
+            (spit io-clj
+                  "(ns c0rt.io
+                     (:require [c0rt.fmt :as fmt]))
+                   (defn log_msg [^String prefix ^String msg]
+                     (println (fmt/tag_msg prefix msg))
+                     nil)
+                   (defn add_scaled ^long [^long a ^long b]
+                     (+ (* a 10) b))")
+            (spit std-fmt
+                  "java_func string tag_msg(string, string) = c0rt.fmt.tag_msg;")
+            (spit std-io
+                  "import std.fmt;
+                   java_func void log_msg(string, string) = c0rt.io.log_msg;
+                   java_func int64 add_scaled(int64, int64) = c0rt.io.add_scaled;
+                   void log_cli(string msg) {
+                     log_msg(\"INFO\", tag_msg(\"CLI\", msg));
+                   }")
+            (spit app
+                  "import io;
+                   int64 main([]string args) {
+                     log_cli(args[0]);
+                     return add_scaled(4, 2);
+                   }")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath lang-dir)
+                                    (.getAbsolutePath app)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "hello")]
+                exit => 0
+                (str/trim out) => "[INFO] [CLI] hello\n42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+(fact "bundles precompiled :runtime-classes and :runtime-jars (including varargs reflection) and works in a .zip pack"
+      (let [tmp (make-temp-dir "d0-jar-rt-jvm-")]
+        (try
+          (let [lang-dir (copy-c0-lang-with-overrides!
+                          (io/file tmp "c0-jvm-rt")
+                          {:runtime-classes ["classes"]
+                           :runtime-jars ["lib"]
+                           :runtime-clj ["runtime"]
+                           :stdlib-dirs ["stdlib"]})
+                java-src-dir (io/file tmp "java-src")
+                cls-java (io/file java-src-dir "myrt/ClsHelper.java")
+                jar-java (io/file java-src-dir "myrt/JarHelper.java")
+                jar-build-classes (io/file tmp "jar-build-classes")
+                rt-classes-dir (io/file lang-dir "classes")
+                rt-jar-file (io/file lang-dir "lib/helper.jar")
+                rt-clj (io/file lang-dir "runtime/myrt/clj_rt.clj")
+                std-rt (io/file lang-dir "stdlib/myrt_std.c0")
+                zip-file (io/file tmp "c0-jvm-rt.zip")
+                app (io/file tmp "app.c0")
+                out (io/file tmp "app.jar")]
+            (.mkdirs (.getParentFile cls-java))
+            (spit cls-java
+                  "package myrt;
+                   public class ClsHelper {
+                     public static long triple(long x) { return x * 3L; }
+                   }")
+            (spit jar-java
+                  "package myrt;
+                   public class JarHelper {
+                     public static String joinAll(String sep, String... parts) {
+                       return String.join(sep, parts);
+                     }
+                   }")
+            (compile-java-to-dir! cls-java rt-classes-dir)
+            (compile-java-to-dir! jar-java jar-build-classes)
+            (jar-dir! jar-build-classes rt-jar-file)
+
+            (.mkdirs (.getParentFile rt-clj))
+            (spit rt-clj
+                  "(ns myrt.clj_rt)
+                   (defn wrap_result ^String [^String s ^long n]
+                     (str s \"=\" n))")
+
+            (.mkdirs (.getParentFile std-rt))
+            (spit std-rt
+                  "java_func int64 triple(int64) = myrt.ClsHelper.triple;
+                   java_func string join2(string, string, string) = myrt.JarHelper.joinAll;
+                   java_func string wrap_result(string, int64) = myrt.clj_rt.wrap_result;")
+
+            (zip-dir! lang-dir zip-file)
+
+            (spit app
+                  "import myrt_std;
+                   string main([]string args) {
+                     string joined = join2(\"-\", args[0], args[1]);
+                     return wrap_result(joined, triple(14));
+                   }")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath zip-file)
+                                    (.getAbsolutePath app)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "a" "b")]
+                exit => 0
+                (str/trim out) => "a-b=42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+(fact "reports clear errors for missing runtime/stdlib paths or reflection warnings in :runtime-clj"
+      (let [tmp (make-temp-dir "d0-jar-rt-err-")]
+        (try
+          (let [missing-lang (copy-c0-lang-with-overrides!
+                              (io/file tmp "missing-lang")
+                              {:runtime-jars ["lib/does-not-exist.jar"]})
+                warn-lang (copy-c0-lang-with-overrides!
+                           (io/file tmp "warn-lang")
+                           {:runtime-clj ["runtime"]})
+                bad-clj (io/file warn-lang "runtime/badrt/core.clj")
+                src (io/file tmp "app.c0")
+                out (io/file tmp "app.jar")]
+            (spit src "int64 main([]string args) { return 0; }")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath missing-lang)
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 1
+              (some? (:err res)) => true
+              (.exists out) => false)
+
+            (.mkdirs (.getParentFile bad-clj))
+            (spit bad-clj
+                  "(ns badrt.core)
+                   (defn unhinted [s] (.length s))")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath warn-lang)
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:exit-code res) => 1
+              (some? (:err res)) => true
+              (.exists out) => false))
           (finally
             (loader/delete-recursively! tmp)))))
 ```
