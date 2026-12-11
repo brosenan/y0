@@ -2498,7 +2498,16 @@ void bad_lambda_params() {
 }
 ```
 ```status
-ERROR: because parameter counts differ in lambda expression lambda(int64 x) { return x; } in (int64, int64) -> int64 f = lambda(int64 x) { return x; };
+ERROR: Parameter counts differ in lambda expression lambda(int64 x) { return x; } in (int64, int64) -> int64 f = lambda(int64 x) { return x; };
+```
+
+```c
+void bad_lambda_param_type() {
+    (int64) -> int64 f = lambda(float64 x) { return 1; };
+}
+```
+```status
+ERROR: Type int64 differs from type float64 in lambda expression lambda(float64 x) { return 1; } in (int64) -> int64 f = lambda(float64 x) { return 1; };
 ```
 
 Calling a function-typed value checks argument count and types.
@@ -2511,6 +2520,17 @@ int64 bad_lambda_call() {
 ```
 ```status
 ERROR: Expecterd 1 arguments, received 2 in call to function f in int64 bad_lambda_call() { ... }
+```
+
+```c
+int64 bad_lambda_arg_type() {
+    var f = lambda(int64 x) { return x + 1; };
+    string s = "hello";
+    return f(s);
+}
+```
+```status
+ERROR: Cannot assign expression s of type string as type int64 because type string cannot be safely cast into type [:int64_type] of function f in int64 bad_lambda_arg_type() { ... }
 ```
 
 Calling a non-callable expression (such as an `int64` struct field) is rejected.

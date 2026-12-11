@@ -434,26 +434,26 @@
 
 (all [t1 t2]
      (same-unaliased-type t1 t2) <-
-     (= t1 t2 ! "because type" t1 "differs from type" t2))
+     (= t1 t2 ! "Type" t1 "differs from type" t2))
 
 (all [ts1 ret1 t2]
      (same-unaliased-type [:func_type [:param_types & ts1] ret1] t2) <-
      (exist [ts2 ret2]
             (= t2 [:func_type [:param_types & ts2] ret2]
-               ! "because" t2 "is not a function type")
+               ! t2 "is not a function type")
             (assignable-param-types ts1 ts2)
             (same-type ret1 ret2)))
 
 (all [t1 t2]
      (same-unaliased-type [:pointer_type t1] t2) <-
      (exist [t2']
-            (= t2 [:pointer_type t2'] ! "because" t2 "is not a pointer type")
+            (= t2 [:pointer_type t2'] ! t2 "is not a pointer type")
             (same-type t1 t2')))
 
 (all [t1 t2]
      (same-unaliased-type [:slice_type t1] t2) <-
      (exist [t2']
-            (= t2 [:slice_type t2'] ! "because" t2 "is not a slice type")
+            (= t2 [:slice_type t2'] ! t2 "is not a slice type")
             (same-type t1 t2')))
 
 (all [ts1 ts2]
@@ -462,12 +462,12 @@
      (assignable-param-types [t1 & ts1] ts2) <-
      (exist [t2 ts2']
             (= ts2 [t2 & ts2']
-               ! "because parameter counts differ")
+               ! "Parameter counts differ")
             (same-type t1 t2)
             (assignable-param-types ts1 ts2')))
 (all [ts2]
      (assignable-param-types [] ts2) <-
-     (= ts2 [] ! "because parameter counts differ"))
+     (= ts2 [] ! "Parameter counts differ"))
 ;; ## Structs
 
 (all [x m t]
