@@ -8,6 +8,7 @@
   * [Milestone 5: Cycle Detection & Recursive Function Extraction](#milestone-5:-cycle-detection-& recursive function extraction)
   * [JVM Bytecode Type Hints & Zero-Reflection-Verification](#jvm-bytecode-type-hints-& zero-reflection-verification)
   * [Mutable Cells (`mutable`, 1-arg-`get`,-`let!`)](#mutable-cells-(`mutable`,-1-arg-`get`,-`let!`))
+  * [11. Function Types (`Fn`), Lambdas (`fn`), and Application (`apply`)](#11.-function-types-(`fn`),-lambdas (`fn`), and application (`apply`))
 ```clojure
 (ns d0.compiler-test
   (:require [midje.sweet :refer [fact => contains just]]
@@ -583,6 +584,156 @@
                                     (root-expr test [node]
                                       (let [x 5]
                                         (get x)))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))
+
+```
+## 11. Function Types (`Fn`), Lambdas (`fn`), and Application (`apply`)
+
+```clojure
+(fact "Fn types emit deterministic fn-<hex8> definterfaces and fn compiles to reify with zero reflection"
+      ;; Basic closure capturing outer local + applied via `apply`
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod make-adder [Int64] (Fn [Int64] Int64)))
+                        (impl [n t] (typeof t) n
+                          (defmethod make-adder [delta]
+                            (fn [x] (+ x delta))))
+                        (root-expr test [node a b]
+                          (let [f (make-adder node a)]
+                            (apply f b)))"
+                       "int64 test() { return 0; }"
+                       [10 32]) => {:ok 42}
+
+      ;; Verify deterministic `definterface fn-<hex8>` naming and deduplication
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f1 [] (Fn [Int64 Float64] Bool))
+                                      (declmethod f2 [] (Fn [Int64 Float64] Bool))
+                                      (declmethod f3 [] (Fn [Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f1 [] (fn [a b] (> a b)))
+                                      (defmethod f2 [] (fn [x y] (< x y)))
+                                      (defmethod f3 [] (fn [z] (+ z 1))))
+                                    (root-expr test [node]
+                                      (let [a (f1 node)
+                                            b (f2 node)
+                                            c (f3 node)]
+                                        (if (and (apply a 5 2.5) (apply b 1 2.5))
+                                          (apply c 41)
+                                          0)))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))
+            forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            ifaces (filter #(and (seq? %) (= (first %) 'clojure.core/definterface)) forms)
+            iface-names (mapv second ifaces)]
+        ;; Same signature deduplicates -> exactly 2 interfaces
+        (count ifaces) => 2
+        (every? #(re-matches #"fn-[0-9a-f]{8}" (name %)) iface-names) => true
+        ;; Determinism across compilations
+        (let [forms2 (:ok (compiler/compile tree c0-ps d0-ps "test"))
+              ifaces2 (filter #(and (seq? %) (= (first %) 'clojure.core/definterface)) forms2)]
+          (mapv second ifaces2) => iface-names))
+
+      ;; Higher-order function: passing lambda as method arg + returning curried lambda
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod apply-twice [(Fn [Int64] Int64) Int64] Int64)
+                          (declmethod make-curried [] (Fn [Int64] (Fn [Int64] Int64))))
+                        (impl [n t] (typeof t) n
+                          (defmethod apply-twice [f x]
+                            (apply f (apply f x)))
+                          (defmethod make-curried []
+                            (fn [a] (fn [b] (+ (* a 10) b)))))
+                        (root-expr test [node]
+                          (let [c (make-curried node)
+                                f (apply c 4)]
+                            (+ (apply-twice node (fn [x] (* x 2)) 5)
+                               (apply f 2))))"
+                       "int64 test() { return 0; }") => {:ok 62}
+
+      ;; Lambda taking and returning structs, stored in a struct and mutable cell,
+      ;; plus `&` tuple splicing in `apply` and closure capturing a mutable cell
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod make-pt-fn [] (Fn [(struct \"x\" Int64 \"y\" Int64)]
+                                                        (struct \"x\" Int64 \"y\" Int64)))
+                          (declmethod make-counter [(mutable Int64)] (Fn [] Int64)))
+                        (impl [n t] (typeof t) n
+                          (defmethod make-pt-fn []
+                            (fn [p]
+                              (new (struct \"x\" Int64 \"y\" Int64)
+                                   (+ (get p \"x\") 1)
+                                   (+ (get p \"y\") 2))))
+                          (defmethod make-counter [c]
+                            (fn []
+                              (let! [c (+ (get c) 1)]
+                                (get c)))))
+                        (root-expr test [node]
+                          (let [holder (new (struct \"f\" (Fn [Int64 Int64] Int64))
+                                            (fn [a b] (+ a b)))
+                                args (new (tuple Int64 Int64) 10 20)
+                                pt-fn (make-pt-fn node)
+                                p2 (apply pt-fn (new (struct \"x\" Int64 \"y\" Int64) 3 4))
+                                fcell (new (mutable (Fn [Int64] Int64)) (fn [x] (+ x 1)))
+                                cnt-cell (new (mutable Int64) 0)
+                                tick (make-counter node cnt-cell)]
+                            (let! [fcell (fn [x] (* x 2))]
+                              (+ (apply (get holder \"f\") & args)
+                                 (get p2 \"x\")
+                                 (get p2 \"y\")
+                                 (apply (get fcell) 1)
+                                 (apply tick)
+                                 (apply tick)))))"
+                       "int64 test() { return 0; }") => {:ok 45}
+
+      ;; Lambda inside `if` branches and returning String / Bool / Float64
+      (compile-and-run "(ns ex)
+                        (deftrait typeof [t]
+                          (declmethod pick [Bool] (Fn [Int64] Int64)))
+                        (impl [n t] (typeof t) n
+                          (defmethod pick [flag]
+                            (if flag
+                              (fn [x] (+ x 10))
+                              (fn [x] (- x 10)))))
+                        (root-expr test [node]
+                          (+ (apply (pick node true) 5)
+                             (apply (pick node false) 37)))"
+                       "int64 test() { return 0; }") => {:ok 42})
+
+(fact "lambda and apply misuse produces clear compiler errors"
+      ;; Lambda without contextual Fn type
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (root-expr test [node]
+                                      (fn [x] (+ x 1)))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      ;; Lambda parameter count mismatch
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f [] (Fn [Int64 Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f [] (fn [x] x)))
+                                    (root-expr test [node]
+                                      (f node))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      ;; `apply` argument count mismatch
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (deftrait typeof [t]
+                                      (declmethod f [] (Fn [Int64 Int64] Int64)))
+                                    (impl [n t] (typeof t) n
+                                      (defmethod f [] (fn [a b] (+ a b))))
+                                    (root-expr test [node]
+                                      (apply (f node) 1))"))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
+        (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true)
+
+      ;; `apply` on non-Fn value
+      (let [d0-ps (:ok (analyze-d0 "(ns ex)
+                                    (root-expr test [node]
+                                      (apply 42 1))"))
             [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
         (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))
 ```

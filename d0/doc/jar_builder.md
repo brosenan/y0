@@ -5,6 +5,7 @@
   * [Language-Agnostic-Compilation-(Custom-Mini-Language-with-CLI-Arguments)](#language-agnostic-compilation-(custom-mini-language-with-cli-arguments))
   * [CLI Validation & Static Error Reporting](#cli-validation-&-static-error reporting)
   * [C0 CLI Arguments (`main([]string args)`) & Java Interop in Executable JARs](#c0-cli-arguments-(`main([]string-args)`) & java interop in executable jars)
+  * [AOT Compilation of D0 Lambdas (`Fn`, `fn`, `apply`) into Executable JARs](#aot-compilation-of-d0-lambdas (`fn`, `fn`, `apply`) into executable jars)
 ```clojure
 (ns d0.jar-builder-test
   (:require [clojure.java.io :as io]
@@ -298,6 +299,65 @@
               (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
                 exit => 0
                 out => ""
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
+
+```
+## AOT Compilation of D0 Lambdas (`Fn`, `fn`, `apply`) into Executable JARs
+
+```clojure
+(fact "AOT-compiles D0 Fn interfaces and reify lambdas into a standalone executable JAR"
+      (let [tmp (make-temp-dir "d0-jar-lambda-")]
+        (try
+          (let [lang-dir (io/file tmp "lam-lang")
+                src (io/file tmp "prog.lam")
+                out (io/file tmp "prog.jar")]
+            (.mkdirs lang-dir)
+            (spit (io/file lang-dir "lang-conf.edn")
+                  "{\"lam\" {:parser :edn
+                             :root-refer-map :root-symbols
+                             :root-symbols [defmain entry]
+                             :root-namespace \"lam.core\"
+                             :resolver :prefix-list
+                             :relative-path-resolution :dots
+                             :file-ext \"lam\"
+                             :y0-modules [\"lam\"]
+                             :d0-modules [\"lam\"]
+                             :d0-entry {:code \"(ns d0_entry) (entry [:entry])\"
+                                        :extract [:last 1]}
+                             :reader :slurp
+                             :decorate :true
+                             :stylesheet [{}]}}")
+            (spit (io/file lang-dir "lam.y0")
+                  "(ns lam (:declare lam.core))
+                   (all [x n] (main-val x n ! \"No defmain\"))
+                   (all [n] (lam.core/defmain n) =>
+                        (fact (main-val [:entry] n)))
+                   (all [k] (lam.core/entry k) =>
+                        (assert (exist [n] (main-val k n))))")
+            (spit (io/file lang-dir "lam.d0")
+                  "(ns lam (:declare lam.core))
+                   (deftrait main-val [n]
+                     (declmethod make-adder [Int64] (Fn [Int64] Int64))
+                     (declmethod run-main [] Int64))
+                   (impl [n x] (main-val n) x
+                     (defmethod make-adder [k]
+                       (fn [v] (+ v k)))
+                     (defmethod run-main []
+                       (let [add-n (make-adder x (literal n))]
+                         (apply add-n 32))))
+                   (root-expr main [node]
+                     (run-main node))")
+            (spit src "(ns prog) (defmain 10)")
+            (let [res (cli/run-cli ["--language-dir" (.getAbsolutePath lang-dir)
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                (str/trim out) => "42"
                 err => "")))
           (finally
             (loader/delete-recursively! tmp)))))

@@ -10,8 +10,8 @@
                       UInt8 UInt16 UInt32 UInt64
                       Float32 Float64
                       String Bool Node this null
-                      tuple struct java mutable
-                      let let! if with call const literal literal-name new get
+                      tuple struct java mutable Fn
+                      let let! if with call const literal literal-name new get fn apply
                       root-expr
                       + - * / rem min max
                       = not= >= <= > <

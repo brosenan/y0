@@ -374,6 +374,18 @@
 (all [t] (type (d0.core/mutable t)) <-
      (type t))
 
+;; ### Function Types
+(all [param-types ret-type]
+     (type (d0.core/Fn param-types ret-type)) <-
+     (fn-param-types param-types ! "in parameter types of Fn")
+     (type ret-type ! "in return type of Fn"))
+
+(all [ts] (fn-param-types ts ! ts "is not a valid vector of parameter types"))
+(all [t ts] (fn-param-types [t & ts]) <-
+     (type t)
+     (fn-param-types ts))
+(fact (fn-param-types []))
+
 ;; ## Parse-tree nodes
 (all [n] (tree-node n
                     ! n "does not represent a parse-tree node in this context"))
@@ -485,6 +497,27 @@
      (expression (d0.core/with (d0.core/impl vars trait pattern & defs) expr)) <-
      (given (d0.core/impl vars trait pattern & defs)
             (expression expr)))
+
+;; ### Lambda Expressions and Function Application
+(all [params expr]
+     (expression (d0.core/fn params expr)) <-
+     (fn-params params expr))
+
+(all [params expr]
+     (fn-params params expr ! "Invalid lambda parameter list" params))
+(all [p ps expr]
+     (fn-params [p & ps] expr) <-
+     (inspect p :symbol ! "Invalid lambda parameter name" p "(symbol expected)")
+     (given (fact (expression p))
+            (fn-params ps expr)))
+(all [expr]
+     (fn-params [] expr) <-
+     (expression expr))
+
+(all [f args]
+     (expression (d0.core/apply f & args)) <-
+     (expression f ! "in function position of apply")
+     (expressions args ! "in arguments of apply"))
 
 ;; ### Constant Expressions (base rules)
 (all [x] (const-expr x) <-

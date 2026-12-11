@@ -3,7 +3,8 @@
             [d0.dast :as dast]
             [y0.status :refer [let-s ok]]
             [y0.unify :refer [reify-term]])
-  (:import [java.lang.reflect Array Modifier]))
+  (:import [java.lang.reflect Array Modifier]
+           [java.security MessageDigest]))
 
 (def ^:private primitive-types
   #{'d0.core/Int8 'd0.core/Int16 'd0.core/Int32 'd0.core/Int64
@@ -263,11 +264,20 @@
                  (recur more (conj acc {:name fname :type ftype}))
                  {:err ["Struct field name must evaluate to a string, got:" fname]}))))))
 
+(defn- eval-type-vec [type-exprs state]
+  (loop [xs type-exprs
+         acc []]
+    (if (empty? xs)
+      (ok acc)
+      (let-s [t (eval-type (first xs) state)]
+             (recur (rest xs) (conj acc t))))))
+
 (defn eval-type
   "Evaluate a D0 type expression to a canonical type descriptor:
   `{:kind :primitive ...}`, `{:kind :tuple :elements [...]}`,
-  `{:kind :struct :fields [{:name ... :type ...} ...]}`, or
-  `{:kind :java :class ...}`."
+  `{:kind :struct :fields [{:name ... :type ...} ...]}`,
+  `{:kind :java :class ...}`, `{:kind :mutable :inner ...}`, or
+  `{:kind :fn :params [...] :ret ...}`."
   [type-expr state]
   (cond
     (contains? primitive-types type-expr)
@@ -294,6 +304,16 @@
           (let-s [inner (eval-type (second type-expr) state)]
                  (ok {:kind :mutable :inner inner}))
           {:err ["mutable expects exactly 1 type argument, got:" (rest type-expr)]})
+
+        (= head-str "d0.core/Fn")
+        (if (= (count (rest type-expr)) 2)
+          (let [[_ param-vec ret-expr] type-expr]
+            (if (vector? param-vec)
+              (let-s [param-types (eval-type-vec param-vec state)
+                      ret-type (eval-type ret-expr state)]
+                     (ok {:kind :fn :params param-types :ret ret-type}))
+              {:err ["Fn expects a vector of parameter types, got:" param-vec]}))
+          {:err ["Fn expects 2 arguments ([param-types...] ret-type), got:" (rest type-expr)]})
 
         (contains? (get-in state [:registry :type->decl]) head)
         (let [decl (get-in state [:registry :type->decl head])
@@ -348,7 +368,7 @@
     (vary-meta form assoc :tag tag)
     form))
 
-(declare intern-record!)
+(declare intern-record! intern-fn-interface!)
 
 (def ^:private java-array-class->tag
   {"[J" 'longs
@@ -412,6 +432,9 @@
     (:tuple :struct)
     (:name (intern-record! type-desc state))
 
+    :fn
+    (:name (intern-fn-interface! type-desc state))
+
     :java
     (java-class->tag (:class type-desc))
 
@@ -437,6 +460,9 @@
 
     (:tuple :struct)
     (:name (intern-record! type-desc state))
+
+    :fn
+    (:name (intern-fn-interface! type-desc state))
 
     :java
     (java-class->tag (:class type-desc))
@@ -526,8 +552,97 @@
                             (update :record-order conj canon-key))))
         entry))))
 
+(defn- canonical-type-sig
+  "Produce a canonical, deterministic data representation of `type-desc` for
+  hashing into a `fn-<hex8>` interface fingerprint."
+  [type-desc]
+  (case (:kind type-desc)
+    :primitive (name (:name type-desc))
+    :java      [:java (:class type-desc)]
+    :mutable   [:mutable (canonical-type-sig (:inner type-desc))]
+    :tuple     [:tuple (mapv canonical-type-sig (:elements type-desc))]
+    :struct    [:struct (mapv (fn [{:keys [name type]}]
+                                [name (canonical-type-sig type)])
+                              (:fields type-desc))]
+    :fn        [:fn
+                (mapv canonical-type-sig (:params type-desc))
+                (canonical-type-sig (:ret type-desc))]
+    [:other type-desc]))
+
+(defn- sha256-hex8 [^String s]
+  (let [md (MessageDigest/getInstance "SHA-256")
+        digest (.digest md (.getBytes s "UTF-8"))]
+    (format "%02x%02x%02x%02x"
+            (bit-and (aget digest 0) 0xff)
+            (bit-and (aget digest 1) 0xff)
+            (bit-and (aget digest 2) 0xff)
+            (bit-and (aget digest 3) 0xff))))
+
+(defn d0-type->iface-tag
+  "Map a D0 type descriptor to a JVM type tag valid inside Clojure's
+  `definterface` (which resolves unqualified names against `java.lang.*`).
+  Returns `long`/`double`/`boolean`/`String`/qualified Java class/array tag,
+  or `nil` (`Object`) for namespace-local records/interfaces and
+  `java.lang.Object`. Interns nested records/interfaces in dependency order."
+  [type-desc state]
+  (case (:kind type-desc)
+    :primitive
+    (case (:name type-desc)
+      (d0.core/Int8 d0.core/Int16 d0.core/Int32 d0.core/Int64
+       d0.core/UInt8 d0.core/UInt16 d0.core/UInt32 d0.core/UInt64) 'long
+      (d0.core/Float32 d0.core/Float64) 'double
+      d0.core/Bool 'boolean
+      d0.core/String 'String
+      nil)
+
+    (:tuple :struct)
+    (do (intern-record! type-desc state) nil)
+
+    :fn
+    (do (intern-fn-interface! type-desc state) nil)
+
+    :java
+    (java-class->tag (:class type-desc))
+
+    :mutable
+    (:tag (mutable-array-info (:inner type-desc)))
+
+    nil))
+
+(defn intern-fn-interface!
+  "Register a deterministic `definterface fn-<hex8>` defining a single `call`
+  method for a `:fn` type descriptor in `(:shared state)`. Returns
+  `{:name :param-tags :ret-tag :form}`."
+  [type-desc state]
+  (let [shared (:shared state)
+        param-tags (mapv #(d0-type->iface-tag % state) (:params type-desc))
+        ret-tag (d0-type->iface-tag (:ret type-desc) state)
+        sig (canonical-type-sig type-desc)
+        canon-key [:fn sig]]
+    (if-let [existing (get-in @shared [:records-by-key canon-key])]
+      existing
+      (let [hex (sha256-hex8 (pr-str sig))
+            iface-name (symbol (str "fn-" hex))
+            param-syms (mapv (fn [i tag]
+                               (with-tag (symbol (str "a" i)) tag))
+                             (range (count param-tags))
+                             param-tags)
+            call-sym (with-tag 'call ret-tag)
+            form (list 'clojure.core/definterface iface-name
+                       (list call-sym param-syms))
+            entry {:name iface-name
+                   :param-tags param-tags
+                   :ret-tag ret-tag
+                   :form form}]
+        (swap! shared (fn [s]
+                        (-> s
+                            (assoc-in [:records-by-key canon-key] entry)
+                            (update :record-order conj canon-key))))
+        entry))))
+
 (defn emitted-record-forms
-  "Return the emitted `defrecord` forms in deterministic encounter order."
+  "Return the emitted `defrecord` and `definterface` forms in deterministic
+  encounter order."
   [state]
   (let [{:keys [records-by-key record-order]} @(:shared state)]
     (mapv #(:form (get records-by-key %)) record-order)))

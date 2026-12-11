@@ -3002,3 +3002,81 @@ Success
 ```status
 Success
 ```
+
+### Function Types (`Fn`), Lambda Expressions (`fn`), and Application (`apply`)
+
+The type `(Fn [param-types...] ret-type)` represents a first-class function
+taking arguments of `param-types...` and returning `ret-type`. Each distinct
+signature is represented on the JVM by an interface `fn-<hex8>` defining a
+single `call` method.
+
+```clojure
+(ns example)
+
+(deftrait adder []
+  (declmethod make-adder [Int64] (Fn [Int64] Int64))
+  (declmethod run-adder [(Fn [Int64] Int64) Int64] Int64))
+
+(impl [] (adder) :a
+  (defmethod make-adder [n]
+    (fn [x] (+ x n)))
+  (defmethod run-adder [f x]
+    (apply f x)))
+```
+```status
+Success
+```
+
+All parameter types and the return type of `Fn` must be valid types, and the
+parameter list must be a vector.
+
+```clojure
+(ns example)
+
+(deftrait bad-fn []
+  (declmethod m [] (Fn [UnknownType] Int64)))
+```
+```status
+ERROR: UnknownType is not a declared type in parameter types of Fn in (deftrait bad-fn [] ...)
+```
+
+```clojure
+(ns example)
+
+(deftrait bad-fn []
+  (declmethod m [] (Fn Int64 Int64)))
+```
+```status
+ERROR: Int64 is not a valid vector of parameter types in parameter types of Fn in (deftrait bad-fn [] ...)
+```
+
+Lambda parameters in `(fn [params...] expr)` must be symbols, and are in scope
+within `expr`.
+
+```clojure
+(ns example)
+
+(deftrait bad-lambda []
+  (declmethod m [] (Fn [Int64] Int64)))
+
+(impl [] (bad-lambda) :a
+  (defmethod m []
+    (fn [42] 42)))
+```
+```status
+ERROR: Invalid lambda parameter name 42 (symbol expected) in definition of method m in (impl [] (bad-lambda) ...)
+```
+
+```clojure
+(ns example)
+
+(deftrait bad-lambda []
+  (declmethod m [] (Fn [Int64] Int64)))
+
+(impl [] (bad-lambda) :a
+  (defmethod m []
+    (fn [x] (+ x y))))
+```
+```status
+ERROR: Invalid expression y in definition of method m in (impl [] (bad-lambda) ...)
+```
