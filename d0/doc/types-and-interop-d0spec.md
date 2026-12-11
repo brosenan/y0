@@ -156,10 +156,10 @@ int64 test() { return 0; }
 (clojure.core/defrecord Tuple3 [^long f0 ^long f1 ^long f2])
 (clojure.core/defn test ^long [a b c]
   (clojure.core/let [^Tuple2 pair (new Tuple2 b c)
-                     ^Tuple3 triple (clojure.core/let [^Tuple2 rest pair]
-                                      (new Tuple3 a (.f0 rest) (.f1 rest)))]
-    (clojure.core/let [^Tuple3 rest triple]
-      (clojure.core/+ (.f0 rest) (.f1 rest) (.f2 rest)))))
+                     ^Tuple3 triple (clojure.core/let [^Tuple2 rest__bc5510 pair]
+                                      (new Tuple3 a (.f0 rest__bc5510) (.f1 rest__bc5510)))]
+    (clojure.core/let [^Tuple3 rest__fde097 triple]
+      (clojure.core/+ (.f0 rest__fde097) (.f1 rest__fde097) (.f2 rest__fde097)))))
 ```
 
 ## Java Interop (`java`, `new`, and Static `call`)

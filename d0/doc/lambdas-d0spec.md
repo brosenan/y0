@@ -34,7 +34,7 @@ int64 test() { return 0; }
 (clojure.core/definterface fn-b20d0b6b (^long call [^long a0]))
 (clojure.core/defn test ^long [a b]
   (clojure.core/let [^fn-b20d0b6b f (clojure.core/reify fn-b20d0b6b
-                                      (call [this x] (clojure.core/+ x a)))]
+                                      (call [this__54c8b7 x] (clojure.core/+ x a)))]
     (.call f b)))
 ```
 
@@ -65,7 +65,7 @@ int64 test() { return 0; }
 (clojure.core/definterface fn-b20d0b6b (^long call [^long a0]))
 (clojure.core/defn test ^long [x]
   (clojure.core/let [^fn-b20d0b6b g (clojure.core/reify fn-b20d0b6b
-                                      (call [this y] (clojure.core/* y 2)))]
+                                      (call [this__54c8b7 y] (clojure.core/* y 2)))]
     (.call g (.call g x))))
 ```
 
@@ -94,8 +94,8 @@ int64 test() { return 0; }
 (clojure.core/defn test ^long [a b]
   (clojure.core/let [^Struct_op h (new Struct_op
                                        (clojure.core/reify fn-235e6f0f
-                                         (call [this x y] (clojure.core/+ x y))))
+                                         (call [this__54c8b7 x y] (clojure.core/+ x y))))
                      ^Tuple2 args (new Tuple2 a b)]
-    (clojure.core/let [^Tuple2 rest args]
-      (.call ^fn-235e6f0f (.op h) (.f0 rest) (.f1 rest)))))
+    (clojure.core/let [^Tuple2 rest__fde097 args]
+      (.call ^fn-235e6f0f (.op h) (.f0 rest__fde097) (.f1 rest__fde097)))))
 ```

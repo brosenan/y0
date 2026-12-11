@@ -248,6 +248,6 @@ int64 test() { return foo(42, true); }
 (clojure.core/defrecord Tuple2 [^long f0 ^boolean f1])
 (clojure.core/defn test ^long []
   (.f0
-    ^Tuple2 (clojure.core/let [^Tuple1 rest (new Tuple1 true)]
-              (new Tuple2 42 (.f0 rest)))))
+    ^Tuple2 (clojure.core/let [^Tuple1 rest__bc5510 (new Tuple1 true)]
+              (new Tuple2 42 (.f0 rest__bc5510)))))
 ```

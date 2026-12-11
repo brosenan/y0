@@ -569,7 +569,9 @@
                 (canonical-type-sig (:ret type-desc))]
     [:other type-desc]))
 
-(defn- sha256-hex8 [^String s]
+(defn sha256-hex8
+  "Return the first 8 lowercase hex characters of the SHA-256 digest of `s`."
+  [^String s]
   (let [md (MessageDigest/getInstance "SHA-256")
         digest (.digest md (.getBytes s "UTF-8"))]
     (format "%02x%02x%02x%02x"

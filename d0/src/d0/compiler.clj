@@ -41,6 +41,20 @@
             [c (conj used-names c)]
             (recur (inc i))))))))
 
+(defn- alloc-temp-name!
+  "Allocate a collision-free compiler-synthesized local symbol `<prefix>__<hex6>`
+  using a per-compilation sequence counter in `(:shared state)` hashed into a
+  deterministic 6-hex-char suffix so generated names never collide with user
+  locals or nested expressions."
+  [prefix state]
+  (let [shared (:shared state)
+        idx (:next-temp-id (swap! shared update :next-temp-id (fnil inc 0)))
+        hex (subs (ct/sha256-hex8 (str prefix "#" idx)) 0 6)
+        sym (symbol (str prefix "__" hex))]
+    (if (contains? (:used-names state) sym)
+      (recur prefix state)
+      [sym (conj (:used-names state) sym)])))
+
 (defn- canonical-node-key
   "Compute a deterministic identity key for an AST node (combining source
   location metadata with structural value so wrapper nodes sharing the same
@@ -541,7 +555,7 @@
                       n (count elems)]
                   (if (zero? n)
                     (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
-                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
+                    (let [[tmp used'] (alloc-temp-name! "rest" state)
                           ref-tag (ct/d0-type->ref-tag suffix-type state)
                           tmp-binding (ct/with-tag tmp ref-tag)]
                       (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
@@ -556,7 +570,7 @@
                       ftypes (mapv :type fields)]
                   (if (empty? fnames)
                     (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
-                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
+                    (let [[tmp used'] (alloc-temp-name! "rest" state)
                           ref-tag (ct/d0-type->ref-tag suffix-type state)
                           tmp-binding (ct/with-tag tmp ref-tag)]
                       (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
@@ -570,7 +584,7 @@
                       n (count elems)]
                   (if (zero? n)
                     (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
-                    (let [[tmp used'] (alloc-local-name (:used-names state) 'rest)
+                    (let [[tmp used'] (alloc-temp-name! "rest" state)
                           ref-tag (ct/d0-type->ref-tag suffix-type state)
                           tmp-binding (ct/with-tag tmp ref-tag)]
                       (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
@@ -1118,7 +1132,7 @@
                       (let [{:keys [tag ctor cast]} (ct/mutable-array-info (:inner t))
                             init' (first args)]
                         (if (= tag 'objects)
-                          (let [[tmp _] (alloc-local-name (:used-names state) 'cell)
+                          (let [[tmp _] (alloc-temp-name! "cell" state)
                                 tmp-binding (ct/with-tag tmp 'objects)]
                             (ok (wrap-let let-bindings
                                           `(let [~tmp-binding (clojure.lang.RT/object_array 1)]
@@ -1145,7 +1159,7 @@
 
         :else
         (let [{:keys [name param-tags]} (ct/intern-fn-interface! expected state)
-              [this-sym used0] (alloc-local-name (:used-names state) 'this)
+              [this-sym used0] (alloc-temp-name! "this" state)
               [clj-params param-bindings used1] (bind-params params used0)
               ;; Only mark params as already-hinted when definterface itself carries
               ;; their concrete reference type tag (not Object for local records/fns).

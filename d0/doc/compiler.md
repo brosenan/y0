@@ -736,5 +736,20 @@
                                       (apply 42 1))"))
             [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
         (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))
+
+(fact "compiler-generated temp locals (rest, cell, this) do not collide with user locals of the same name"
+      (compile-and-run "(ns ex)
+                        (root-expr test [node rest cell]
+                          (let [h (new (struct \"op\" (Fn [Int64 Int64] Int64))
+                                       (fn [x y] (+ x y rest cell)))
+                                args (new (tuple Int64 Int64) 10 20)
+                                c (new (mutable (struct \"v\" Int64))
+                                       (new (struct \"v\" Int64) 5))]
+                            (+ (apply (get h \"op\") & args)
+                               (get (get c) \"v\")
+                               rest
+                               cell)))"
+                       "int64 test() { return 0; }"
+                       [3 4]) => {:ok 49})
 ```
 

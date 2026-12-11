@@ -101,10 +101,10 @@ int64 test() { return 0; }
 ```clojure
 (clojure.core/defrecord Struct_x_y [^long x ^long y])
 (clojure.core/defn test ^long []
-  (clojure.core/let [^objects p (clojure.core/let [^objects cell (clojure.lang.RT/object_array 1)]
+  (clojure.core/let [^objects p (clojure.core/let [^objects cell__a010a3 (clojure.lang.RT/object_array 1)]
                                   (do
-                                    (clojure.lang.RT/aset cell 0 (new Struct_x_y 1 2))
-                                    cell))]
+                                    (clojure.lang.RT/aset cell__a010a3 0 (new Struct_x_y 1 2))
+                                    cell__a010a3))]
     (do
       (clojure.lang.RT/aset p 0 (new Struct_x_y
                                      (clojure.core/+ (.x ^Struct_x_y (clojure.lang.RT/aget p 0)) 10)

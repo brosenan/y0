@@ -3,6 +3,7 @@
   self-contained executable `.jar` embedding the Clojure runtime."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [d0.compile-time :as ct]
             [d0.compiler :as compiler]
             [d0.loader :as loader]
             [y0.status :refer [let-s ok]])
@@ -51,26 +52,28 @@
   entry point invoking `root-fn-sym` (passing CLI args if `param-count` > 0 and
   printing any non-nil return value)."
   [ns-sym root-fn-sym param-count forms]
-  (let [call-form (cond
+  (let [args-sym (symbol (str "args__" (subs (ct/sha256-hex8 (str ns-sym "/-main/args")) 0 6)))
+        res-sym  (symbol (str "res__" (subs (ct/sha256-hex8 (str ns-sym "/-main/res")) 0 6)))
+        call-form (cond
                     (zero? param-count)
                     (list root-fn-sym)
 
                     (= param-count 1)
-                    (list root-fn-sym '(clojure.core/into-array java.lang.String args))
+                    (list root-fn-sym `(clojure.core/into-array java.lang.String ~args-sym))
 
                     :else
                     (apply list root-fn-sym
-                           (map (fn [i] `(clojure.core/nth args ~i nil))
+                           (map (fn [i] `(clojure.core/nth ~args-sym ~i nil))
                                 (range param-count))))
         ns-form (if (contains? (ns-publics 'clojure.core) root-fn-sym)
                   `(clojure.core/ns ~ns-sym
                      (:refer-clojure :exclude [~root-fn-sym])
                      (:gen-class))
                   `(clojure.core/ns ~ns-sym (:gen-class)))
-        main-form `(clojure.core/defn ~'-main [& ~'args]
-                     (clojure.core/let [~'res ~call-form]
-                       (clojure.core/when (clojure.core/some? ~'res)
-                         (clojure.core/println ~'res))))]
+        main-form `(clojure.core/defn ~'-main [& ~args-sym]
+                     (clojure.core/let [~res-sym ~call-form]
+                       (clojure.core/when (clojure.core/some? ~res-sym)
+                         (clojure.core/println ~res-sym))))]
     (vec (concat [ns-form
                   `(set! clojure.core/*warn-on-reflection* true)]
                  forms
