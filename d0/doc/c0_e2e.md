@@ -10,6 +10,9 @@
   * [9. Booleans, `if` / `else if` / `else`, and `while` Blocks](#9.-booleans,-`if`-/-`else if` / `else`, and `while` blocks)
   * [8. Strings, Java Types, and Static Java Functions](#8.-strings,-java-types,-and static java functions)
   * [Lambdas and Function Types](#lambdas-and-function-types)
+  * [Integer Division, Unsigned Ops, and Explicit Numeric Conversions](#integer-division,-unsigned-ops,-and explicit numeric conversions)
+  * [Arrays, Slices, Range Expressions, and Element Mutation](#arrays,-slices,-range-expressions,-and element mutation)
+  * [Pointers, Addresses, Dereferencing, and Pointer-to-Struct-Member-Access](#pointers,-addresses,-dereferencing,-and-pointer-to-struct-member-access)
 ```clojure
 (ns d0.c0-e2e-test
   (:require [midje.sweet :refer [fact =>]]
@@ -761,5 +764,113 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
         (boolean (some #(and (seq? %) (= (first %) 'clojure.core/definterface)) forms)) => true
         (.contains printed "clojure.core/reify") => true
         (.contains printed "Tuple_") => false))
+
+```
+## Integer Division, Unsigned Ops, and Explicit Numeric Conversions
+
+```clojure
+(fact "integer division truncates toward zero, float division preserves fractions, and uint64 uses unsigned ops"
+      (run-c0 "int64 test() {
+                 int64 q1 = 7 / 2;
+                 int64 q2 = -7 / 2;
+                 float64 f = 7.0 / 2.0;
+                 uint64 big = uint64{-2};
+                 uint64 half = big / 2;
+                 uint64 rem_u = uint64{-1} % 2;
+                 if (f == 3.5 && big > 1 && half > 0 && rem_u == 1) {
+                   return q1 * 10 - q2 * 4;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+(fact "explicit numeric conversions (typed and untyped initializer lists) cast across widths and float/int"
+      (run-c0 "type MyInt32 = int32;
+               int64 test() {
+                 int32 a = int32{3.9};
+                 int32 b = {10.7};
+                 MyInt32 c = {20.2};
+                 int8 wrapped = int8{300};
+                 uint8 masked = uint8{-1};
+                 float64 d = float64{a};
+                 if (d == 3.0 && wrapped == 44 && masked == 255) {
+                   return a + b + c + 9;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+```
+## Arrays, Slices, Range Expressions, and Element Mutation
+
+```clojure
+(fact "fixed-size array initializers, element access/mutation, len(), and array-to-slice assignment work for primitives and structs"
+      (run-c0 "type Pair = struct { int64 a; int64 b; };
+               int64 test() {
+                 [4]int64 nums = {1, 2, 3, 4};
+                 nums[2] = 30;
+                 []int64 s = nums;
+                 [2]string words = {\"hi\", \"ok\"};
+                 [2]Pair ps = { Pair{3, 4}, Pair{1, 2} };
+                 [3]int32 smalls = {1, 2, 3};
+                 smalls[0] = 5;
+                 if (words[1] == \"ok\" && len(s) == 4 && len(smalls) == 3) {
+                   return s[0] + s[2] + ps[0].a + ps[0].b + smalls[0] - 1;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+(fact "range expressions (a[b:e]) and pointer-pair slice initializers ({&a[b], &a[e]}) slice arrays and slices"
+      (run-c0 "int64 test() {
+                 [5]int64 arr = {10, 20, 30, 40, 50};
+                 []int64 r1 = arr[1:4];
+                 []int64 r2 = r1[1:3];
+                 []int64 pslice = {&arr[1], &arr[3]};
+                 []int64 tail = {&arr[4], &arr[5]};
+                 [3]string ss = {\"x\", \"y\", \"z\"};
+                 []string sub_s = ss[1:3];
+                 if (len(r1) == 3 && len(r2) == 2 && len(pslice) == 2
+                     && len(tail) == 1 && sub_s[0] == \"y\" && sub_s[1] == \"z\") {
+                   return r2[0] + pslice[0] + tail[0] - 58;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
+```
+## Pointers, Addresses, Dereferencing, and Pointer-to-Struct Member Access
+
+```clojure
+(fact "pointers support &var live aliasing, *p read/write, null checks, &arr[i], type aliases, and p.field access"
+      (run-c0 "type Point = struct { int64 x; int64 y; };
+               type PointPtr = *Point;
+               type ShortA = int16;
+               type ShortB = int16;
+
+               void bump(*int32 p, int32 delta) {
+                 *p = *p + delta;
+               }
+
+               int64 test() {
+                 int32 a = 10;
+                 *int32 pa = &a;
+                 bump(pa, 5);
+                 a = a + 5;
+                 ShortA sa = 7;
+                 *ShortB pb = &sa;
+                 *pb = 12;
+
+                 [3]int64 arr = {1, 2, 3};
+                 *int64 pe = &arr[1];
+                 *pe = 10;
+
+                 Point pt = { 3, 7 };
+                 PointPtr ppt = &pt;
+                 *PointPtr pppt = &ppt;
+
+                 *int64 none = null;
+                 if (none == null && *pa == 20 && sa == 12 && arr[1] == 10
+                     && ppt.x == 3 && pppt.y == 7) {
+                   return *pa + sa + arr[1];
+                 }
+                 return 0;
+               }") => {:ok 42})
 ```
 

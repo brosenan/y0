@@ -406,11 +406,22 @@
   [inner]
   (if (= (:kind inner) :primitive)
     (case (:name inner)
-      (d0.core/Int8 d0.core/Int16 d0.core/Int32 d0.core/Int64
-       d0.core/UInt8 d0.core/UInt16 d0.core/UInt32 d0.core/UInt64)
+      d0.core/Int8
+      {:tag 'bytes :ctor 'clojure.lang.Numbers/byte_array :cast 'clojure.lang.RT/uncheckedByteCast}
+
+      (d0.core/Int16 d0.core/UInt8)
+      {:tag 'shorts :ctor 'clojure.lang.Numbers/short_array :cast 'clojure.lang.RT/uncheckedShortCast}
+
+      (d0.core/Int32 d0.core/UInt16)
+      {:tag 'ints :ctor 'clojure.lang.Numbers/int_array :cast 'clojure.lang.RT/uncheckedIntCast}
+
+      (d0.core/Int64 d0.core/UInt32 d0.core/UInt64)
       {:tag 'longs :ctor 'clojure.lang.Numbers/long_array :cast 'clojure.lang.RT/longCast}
 
-      (d0.core/Float32 d0.core/Float64)
+      d0.core/Float32
+      {:tag 'floats :ctor 'clojure.lang.Numbers/float_array :cast 'clojure.lang.RT/uncheckedFloatCast}
+
+      d0.core/Float64
       {:tag 'doubles :ctor 'clojure.lang.Numbers/double_array :cast 'clojure.lang.RT/doubleCast}
 
       d0.core/Bool

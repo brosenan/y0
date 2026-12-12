@@ -131,8 +131,21 @@
             (nullable-type t)))
 
 (all [xs t]
+     (c0-num-init-elems xs t))
+(all [xs t]
+     (c0-array-init-elems xs t))
+(all [xs t]
+     (c0-slice-init-elems xs t))
+(all [xs t]
+     (c0-init-elems xs t) <-
+     (c0-num-init-elems xs t)
+     (c0-array-init-elems xs t)
+     (c0-slice-init-elems xs t))
+
+(all [xs t]
      (expr-of-type [:initializer_list & xs] t) <-
      (initializer-for-type t xs)
+     (c0-init-elems ? t)
      (c0-expr ? t))
 (all [xs t]
      (typeof [:initializer_list & xs] t
@@ -140,6 +153,7 @@
 (all [xs t]
      (typeof [:typed_initializer_list t & xs] t) <-
      (initializer-for-type t xs)
+     (c0-init-elems ? t)
      (c0-expr ? t))
 
 ;; ### Initializers
@@ -205,6 +219,9 @@
      (typeof [:false_lit] [:bool_type]) <-
      (c0-expr ? [:bool_type]))
 
+(all [x t]
+     (c0-rel-op x t))
+
 (all [op]
      (rel-binop op) =>
      (all [a b]
@@ -212,7 +229,8 @@
           (exist [t1]
                  (typeof a t1)
                  (numeric-type t1 ! "in expression" ?)
-                 (expr-of-type b t1))
+                 (expr-of-type b t1)
+                 (c0-rel-op a t1))
           (c0-expr ? [:bool_type])))
 
 (rel-binop :lt)
@@ -250,9 +268,26 @@
 
 ;; ### Pointers
 (all [x t]
+     (c0-addr-of x t))
+
+(all [x t]
+     (c0-addr-of [:expr x] t) <-
+     (c0-addr-of x t))
+
+(all [x t]
      (typeof [:addressof x] [:pointer_type t]) <-
      (typeof x t)
+     (c0-addr-of x t)
      (c0-expr ? [:pointer_type t]))
+
+(all [p t]
+     (typeof [:deref p] t) <-
+     (exist [tp tp-unal]
+            (typeof p tp)
+            (unalias tp tp-unal)
+            (= tp-unal [:pointer_type t]
+               ! p "of type" tp "cannot be dereferenced"))
+     (c0-expr ? t))
 
 ;; ## Types
 (all [t]
@@ -470,11 +505,15 @@
      (= ts2 [] ! "Parameter counts differ"))
 ;; ## Structs
 
+(all [x tx]
+     (c0-agg-target x tx))
+
 (all [x m t]
      (typeof [:qualified_expr x m] t) <-
      (exist [tx]
             (typeof x tx)
             (aggregate-type tx ! "when accessing a member of" x)
+            (c0-agg-target x tx)
             (given (defmembers tx)
                    (member m t ! "of" x)))
      (c0-expr ? t))
@@ -690,6 +729,9 @@
 
 ;; ## Arrays
 
+(all [x t prev]
+     (c0-array-elem x t prev))
+
 (all [n t]
      (type [:array_type n t]) <-
      (type t))
@@ -716,11 +758,22 @@
 
 (all [x xs t]
      (all-are-exprs-of-type [x & xs] t) <-
-     (expr-of-type x t)
-     (all-are-exprs-of-type xs t))
+     (all-are-exprs-of-type-with-prev [x & xs] t []))
 
 (all [t]
      (all-are-exprs-of-type [] t))
+
+(all [xs t prev]
+     (all-are-exprs-of-type-with-prev xs t prev ! xs "is not a vector of expressions"))
+
+(all [x xs t prev]
+     (all-are-exprs-of-type-with-prev [x & xs] t prev) <-
+     (expr-of-type x t)
+     (c0-array-elem x t prev)
+     (all-are-exprs-of-type-with-prev xs t [x prev]))
+
+(all [t prev]
+     (all-are-exprs-of-type-with-prev [] t prev))
 
 ;; ### Element Access
 
@@ -825,6 +878,17 @@
 (all [x]
      (lexpr [:expr x]) <-
      (lexpr x))
+
+(all [arr idx]
+     (lexpr [:element_access arr idx]))
+
+(all [p]
+     (lexpr [:deref p]) <-
+     (exist [tp tp-unal t]
+            (typeof p tp)
+            (unalias tp tp-unal)
+            (= tp-unal [:pointer_type t]
+               ! p "of type" tp "cannot be dereferenced")))
 
 ;; ## Functions
 

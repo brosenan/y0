@@ -579,6 +579,32 @@ void foo() {
 ERROR: Cannot assign expression &a of type [:pointer_type t] as type *int32 because the object type int32 differs from int16 in *int32 p = &a;
 ```
 
+A pointer can be dereferenced with `*p` to read or assign to the pointee.
+
+```c
+int32 deref_example() {
+    int32 a = 10;
+    *int32 p = &a;
+    *p = *p + 32;
+    return a;
+}
+```
+```status
+Success
+```
+
+Dereferencing a non-pointer expression is an error.
+
+```c
+int32 bad_deref() {
+    int32 a = 10;
+    return *a;
+}
+```
+```status
+ERROR: a of type int32 cannot be dereferenced in int32 bad_deref() { ... }
+```
+
 ## Type Aliases
 
 Type aliases allow types to be given names. In the following example we define a
@@ -1793,6 +1819,19 @@ void foo() {
 ```
 ```status
 ERROR: 1 is not a left-hand expression in 1 = 2;
+```
+
+Array and slice elements are valid left-hand expressions.
+
+```c
+int64 assign_array_elem() {
+    [3]int64 arr = {1, 2, 3};
+    arr[1] = 42;
+    return arr[1];
+}
+```
+```status
+Success
 ```
 
 ## Functions

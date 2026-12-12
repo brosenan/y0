@@ -598,3 +598,38 @@
                 err => "")))
           (finally
             (loader/delete-recursively! tmp)))))
+
+(fact "compiles scoped imports (m::func, m::Type), pointers, slices, ranges, and numeric casts into an executable JAR"
+      (let [tmp (make-temp-dir "d0-jar-c0-scoped-")]
+        (try
+          (let [lib (io/file tmp "geom.c0")
+                app (io/file tmp "app.c0")
+                out (io/file tmp "app.jar")]
+            (spit lib
+                  "type Vec2 = struct { int64 x; int64 y; };
+                   int64 sum_vec(*Vec2 v) {
+                     return v.x + v.y;
+                   }")
+            (spit app
+                  "import g = geom;
+                   import myio = io;
+                   int64 main([]string args) {
+                     [4]int64 a = {1, 10, 20, 100};
+                     []int64 mid = a[1:3];
+                     g::Vec2 v = { mid[0], mid[1] };
+                     int64 extra = int64{12.9};
+                     myio::println(args[0]);
+                     return g::sum_vec(&v) + extra;
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath lib)
+                                    (.getAbsolutePath app)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out) "ok")]
+                exit => 0
+                out => "ok\n42\n"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))

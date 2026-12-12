@@ -1,19 +1,18 @@
-;; Dynamic semantics for the MVP subset of C0, written in D0.
+;; Dynamic semantics for C0, written in D0.
 ;;
 ;; Supported C0 features:
-;; - Primitive numeric types (int8..int64, uint8..uint64, float32, float64, bool, void)
-;;   and type aliases (including chained aliases)
-;; - Integer, floating-point, and boolean literals, unary - / !, binary +, -, *, /, %,
-;;   comparisons (==, !=, <, <=, >, >=), and logical operators (&&, ||)
-;; - Mutable local variables (vardef + assign via D0's `mutable` type and `let!`)
-;;   and immutable implicit variables (implicit_vardef)
-;; - Control flow: `if`, `if ... else` / `else if`, and `while` blocks (with
-;;   automatic cycle-breaking function extraction and lambda-lifting)
-;; - Structs (struct_type, field_def, positional initializer lists,
-;;   typed initializer lists, nested structs, and `.` field access)
-;; - Tagged unions (union_def, option_initializer, and case_expr with options/default)
-;; - Functions (func_def, arg_defs, return_stmt, expr_stmt, type_alias_def,
-;;   func_call of arbitrary arity, and recursive functions via automatic cycle extraction)
+;; - Primitive numeric types (int8..int64, uint8..uint64, float32, float64, bool,
+;;   string, void), Java interop types (`java_type`, `java_func`), and type aliases
+;; - Integer/unsigned division & modulo, floating-point arithmetic, explicit numeric
+;;   conversions (`T{x}`, `{x}`), comparisons (including unsigned), and logical ops
+;; - Mutable variables (`vardef`), `assign` (`v = x`, `arr[i] = x`, `*p = x`), and
+;;   immutable inferred variables (`var`)
+;; - Pointers and addresses (`*T`, `&x`, `&arr[i]`, `*p`, `null`, `p.field`)
+;; - Arrays and slices (`[N]T`, `[]T`, array/pointer-pair initializers, `arr[i]`,
+;;   range slicing `arr[b:e]`, `len(arr)`)
+;; - Control flow: `if`, `if ... else` / `else if`, and `while` blocks
+;; - Structs, tagged unions (integer tags + `case`), global and scoped imports (`m::f`)
+;; - Functions, recursion, `main([]string args)`, and first-class lambdas/closures
 
 (ns c0)
 
@@ -48,14 +47,78 @@
 (deftrait lambda-params [all-pdefs ret]
   (declmethod bind-lambda-params [(LambdaParamTuple all-pdefs) Node] (RunType ret)))
 
-;; Maps C0 element type AST nodes to native JVM array types for `[]T` and `[N]T`.
+;; Maps C0 element type AST nodes to native JVM array types for `[]T`, `[N]T`, and `*T`.
 (deftrait c0-elem-array-type []
-  (decltype ArrayType))
+  (decltype ArrayType)
+  (decltype PtrArrayType)
+  (declmethod new-array [Int64] (ArrayType this))
+  (declmethod coerce-elem [(RunType this)] (RunType this)))
+
+;; Numeric division, remainder, relational comparison, and explicit cast ops by C0 type.
+(deftrait c0-num-ops []
+  (declmethod div-vals [(RunType this) (RunType this)] (RunType this))
+  (declmethod mod-vals [(RunType this) (RunType this)] (RunType this))
+  (declmethod lt-vals [(RunType this) (RunType this)] Bool)
+  (declmethod le-vals [(RunType this) (RunType this)] Bool)
+  (declmethod gt-vals [(RunType this) (RunType this)] Bool)
+  (declmethod ge-vals [(RunType this) (RunType this)] Bool)
+  (declmethod cast-node [Node] (RunType this)))
+
+(deftrait c0-rel-op [nt]
+  (declmethod eval-lt [Node] Bool)
+  (declmethod eval-le [Node] Bool)
+  (declmethod eval-gt [Node] Bool)
+  (declmethod eval-ge [Node] Bool))
+
+;; Extracts compile-time integer sizes from [:int n] in array types.
+(deftrait c0-static-int []
+  (declconst static-int-val))
+
+;; Type-directed initializer lists (structs, numeric casts, arrays, slices).
+(deftrait c0-init []
+  (declmethod eval-init [Node] (RunType this)))
+
+(deftrait c0-num-init-elems [t]
+  (declmethod eval-num-cast-elem [] (RunType t)))
+
+(deftrait c0-array-init-elems [t]
+  (declmethod fill-array-elems [(RunType t)] (RunType t)))
+
+(deftrait c0-slice-init-elems [t]
+  (declmethod eval-slice-pair [] (RunType t)))
+
+(deftrait c0-array-elem [et prev]
+  (declconst elem-slot)
+  (declmethod store-array-elem [(ArrayType et)] (RunType et)))
+
+;; Pointer address-of and automatic dereferencing for `.` member access.
+(deftrait c0-addr-of [t]
+  (declmethod addr-of [] (struct "arr" (PtrArrayType t) "idx" Int64)))
+
+(deftrait c0-deref-agg []
+  (decltype AggStructType)
+  (declmethod deref-agg [(RunType this)] (AggStructType this)))
+
+(deftrait c0-agg-target [tx]
+  (declmethod eval-agg-target [] (AggStructType tx)))
 
 ;; Resolves C0 type aliases (and Java types) via c0.y0's (type-alias alias t) predicate.
 (deftrait type-alias [t]
   (decltype AliasedRunType)
-  (decltype AliasedArrayType))
+  (decltype AliasedArrayType)
+  (decltype AliasedPtrArrayType)
+  (decltype AliasedAggStructType)
+  (declmethod aliased-new-array [Int64] (AliasedArrayType this))
+  (declmethod aliased-coerce-elem [(AliasedRunType this)] (AliasedRunType this))
+  (declmethod aliased-deref-agg [(AliasedRunType this)] (AliasedAggStructType this))
+  (declmethod aliased-eval-init [Node] (AliasedRunType this))
+  (declmethod aliased-div-vals [(AliasedRunType this) (AliasedRunType this)] (AliasedRunType this))
+  (declmethod aliased-mod-vals [(AliasedRunType this) (AliasedRunType this)] (AliasedRunType this))
+  (declmethod aliased-lt-vals [(AliasedRunType this) (AliasedRunType this)] Bool)
+  (declmethod aliased-le-vals [(AliasedRunType this) (AliasedRunType this)] Bool)
+  (declmethod aliased-gt-vals [(AliasedRunType this) (AliasedRunType this)] Bool)
+  (declmethod aliased-ge-vals [(AliasedRunType this) (AliasedRunType this)] Bool)
+  (declmethod aliased-cast-node [Node] (AliasedRunType this)))
 
 ;; Extracts Java class or method name strings from [:java_class s] / [:java_method s].
 (deftrait java-ref []
@@ -115,9 +178,12 @@
 (deftrait c0-assign [vt rt]
   (declmethod assign-val [(RunType vt) (RunType rt)] (RunType rt)))
 
-;; Function invocation via c0.y0's `function` predicate and `match-def` on `:func_def`.
+;; Function invocation via c0.y0's `function` / `scoped-function` predicates.
 (deftrait function [params ret]
   (declmethod invoke-fn [Node] (RunType ret)))
+
+(deftrait scoped-function [params ret]
+  (declmethod invoke-scoped-fn [Node] (RunType ret)))
 
 ;; Statements, statement sequences, and control-flow blocks (continuation-passing style),
 ;; parametric on the enclosing function's return type `t`.
@@ -209,57 +275,234 @@
 (impl [n et] (c0-type) [:array_type n et]
   (deftype RunType (ArrayType et)))
 
+(impl [t] (c0-type) [:pointer_type t]
+  (deftype RunType (struct "arr" (PtrArrayType t) "idx" Int64)))
+
+(impl [n] (c0-static-int) [:int n]
+  (defconst static-int-val (literal n)))
+
 (impl [] (c0-elem-array-type) [:int8_type]
-  (deftype ArrayType (java "[B")))
+  (deftype ArrayType (java "[B"))
+  (deftype PtrArrayType (java "[B"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "byte_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedByteCast" v)))
 
 (impl [] (c0-elem-array-type) [:int16_type]
-  (deftype ArrayType (java "[S")))
+  (deftype ArrayType (java "[S"))
+  (deftype PtrArrayType (java "[S"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "short_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedShortCast" v)))
 
 (impl [] (c0-elem-array-type) [:int32_type]
-  (deftype ArrayType (java "[I")))
+  (deftype ArrayType (java "[I"))
+  (deftype PtrArrayType (java "[I"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "int_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedIntCast" v)))
 
 (impl [] (c0-elem-array-type) [:int64_type]
-  (deftype ArrayType (java "[J")))
+  (deftype ArrayType (java "[J"))
+  (deftype PtrArrayType (java "[J"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "long_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedLongCast" v)))
 
 (impl [] (c0-elem-array-type) [:uint8_type]
-  (deftype ArrayType (java "[S")))
+  (deftype ArrayType (java "[S"))
+  (deftype PtrArrayType (java "[S"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "short_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedShortCast" v)))
 
 (impl [] (c0-elem-array-type) [:uint16_type]
-  (deftype ArrayType (java "[I")))
+  (deftype ArrayType (java "[I"))
+  (deftype PtrArrayType (java "[I"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "int_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedIntCast" v)))
 
 (impl [] (c0-elem-array-type) [:uint32_type]
-  (deftype ArrayType (java "[J")))
+  (deftype ArrayType (java "[J"))
+  (deftype PtrArrayType (java "[J"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "long_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedLongCast" v)))
 
 (impl [] (c0-elem-array-type) [:uint64_type]
-  (deftype ArrayType (java "[J")))
+  (deftype ArrayType (java "[J"))
+  (deftype PtrArrayType (java "[J"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "long_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedLongCast" v)))
 
 (impl [] (c0-elem-array-type) [:float32_type]
-  (deftype ArrayType (java "[F")))
+  (deftype ArrayType (java "[F"))
+  (deftype PtrArrayType (java "[F"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "float_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedFloatCast" v)))
 
 (impl [] (c0-elem-array-type) [:float64_type]
-  (deftype ArrayType (java "[D")))
+  (deftype ArrayType (java "[D"))
+  (deftype PtrArrayType (java "[D"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "double_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "uncheckedDoubleCast" v)))
 
 (impl [] (c0-elem-array-type) [:bool_type]
-  (deftype ArrayType (java "[Z")))
+  (deftype ArrayType (java "[Z"))
+  (deftype PtrArrayType (java "[Z"))
+  (defmethod new-array [n] (call "clojure.lang.Numbers" "boolean_array" n))
+  (defmethod coerce-elem [v] (call "clojure.lang.RT" "booleanCast" v)))
 
 (impl [] (c0-elem-array-type) [:string_type]
-  (deftype ArrayType (java "[Ljava.lang.String;")))
+  (deftype ArrayType (java "[Ljava.lang.String;"))
+  (deftype PtrArrayType (java "[Ljava.lang.Object;"))
+  (defmethod new-array [n]
+    (call "java.lang.reflect.Array" "newInstance"
+          (call "java.lang.Class" "forName" "java.lang.String")
+          (call "clojure.lang.RT" "intCast" n)))
+  (defmethod coerce-elem [v] v))
 
 (impl [cls] (c0-elem-array-type) [:java_class cls]
-  (deftype ArrayType (java (call "java.lang.String" "format" "[L%s;" (literal cls)))))
+  (deftype ArrayType (java (call "java.lang.String" "format" "[L%s;" (literal cls))))
+  (deftype PtrArrayType (java "[Ljava.lang.Object;"))
+  (defmethod new-array [n]
+    (call "java.lang.reflect.Array" "newInstance"
+          (call "java.lang.Class" "forName" (literal cls))
+          (call "clojure.lang.RT" "intCast" n)))
+  (defmethod coerce-elem [v] v))
 
 (impl [a] (c0-elem-array-type) [:type_alias a]
-  (deftype ArrayType (AliasedArrayType a)))
+  (deftype ArrayType (AliasedArrayType a))
+  (deftype PtrArrayType (AliasedPtrArrayType a))
+  (defmethod new-array [n] (aliased-new-array a n))
+  (defmethod coerce-elem [v] (aliased-coerce-elem a v)))
 
 (impl [other] (c0-elem-array-type) other
-  (deftype ArrayType (java "[Ljava.lang.Object;")))
+  (deftype ArrayType (java "[Ljava.lang.Object;"))
+  (deftype PtrArrayType (java "[Ljava.lang.Object;"))
+  (defmethod new-array [n] (call "clojure.lang.RT" "object_array" n))
+  (defmethod coerce-elem [v] v))
 
 (impl [a t] (type-alias t) a
   (deftype AliasedRunType (RunType t))
-  (deftype AliasedArrayType (ArrayType t)))
+  (deftype AliasedArrayType (ArrayType t))
+  (deftype AliasedPtrArrayType (PtrArrayType t))
+  (deftype AliasedAggStructType (AggStructType t))
+  (defmethod aliased-new-array [n] (new-array t n))
+  (defmethod aliased-coerce-elem [v] (coerce-elem t v))
+  (defmethod aliased-deref-agg [v] (deref-agg t v))
+  (defmethod aliased-eval-init [xs] (eval-init t xs))
+  (defmethod aliased-div-vals [x y] (div-vals t x y))
+  (defmethod aliased-mod-vals [x y] (mod-vals t x y))
+  (defmethod aliased-lt-vals [x y] (lt-vals t x y))
+  (defmethod aliased-le-vals [x y] (le-vals t x y))
+  (defmethod aliased-gt-vals [x y] (gt-vals t x y))
+  (defmethod aliased-ge-vals [x y] (ge-vals t x y))
+  (defmethod aliased-cast-node [x] (cast-node t x)))
 
 (impl [a] (c0-type) [:type_alias a]
   (deftype RunType (AliasedRunType a)))
+
+;; ## Numeric Operations & Explicit Conversions
+
+(impl [] (c0-num-ops) [:int8_type]
+  (defmethod div-vals [a b] (call "clojure.lang.Numbers" "quotient" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedByteCast" (eval x))))
+
+(impl [] (c0-num-ops) [:int16_type]
+  (defmethod div-vals [a b] (call "clojure.lang.Numbers" "quotient" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedShortCast" (eval x))))
+
+(impl [] (c0-num-ops) [:int32_type]
+  (defmethod div-vals [a b] (call "clojure.lang.Numbers" "quotient" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedIntCast" (eval x))))
+
+(impl [] (c0-num-ops) [:int64_type]
+  (defmethod div-vals [a b] (call "clojure.lang.Numbers" "quotient" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedLongCast" (eval x))))
+
+(impl [] (c0-num-ops) [:uint8_type]
+  (defmethod div-vals [a b] (call "java.lang.Long" "divideUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (call "java.lang.Long" "remainderUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod lt-vals [a b] (< (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod le-vals [a b] (<= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod gt-vals [a b] (> (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod ge-vals [a b] (>= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod cast-node [x] (call "clojure.lang.Numbers" "and" (call "clojure.lang.RT" "uncheckedLongCast" (eval x)) 255)))
+
+(impl [] (c0-num-ops) [:uint16_type]
+  (defmethod div-vals [a b] (call "java.lang.Long" "divideUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (call "java.lang.Long" "remainderUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod lt-vals [a b] (< (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod le-vals [a b] (<= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod gt-vals [a b] (> (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod ge-vals [a b] (>= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod cast-node [x] (call "clojure.lang.Numbers" "and" (call "clojure.lang.RT" "uncheckedLongCast" (eval x)) 65535)))
+
+(impl [] (c0-num-ops) [:uint32_type]
+  (defmethod div-vals [a b] (call "java.lang.Long" "divideUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (call "java.lang.Long" "remainderUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod lt-vals [a b] (< (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod le-vals [a b] (<= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod gt-vals [a b] (> (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod ge-vals [a b] (>= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod cast-node [x] (call "clojure.lang.Numbers" "and" (call "clojure.lang.RT" "uncheckedLongCast" (eval x)) 4294967295)))
+
+(impl [] (c0-num-ops) [:uint64_type]
+  (defmethod div-vals [a b] (call "java.lang.Long" "divideUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod mod-vals [a b] (call "java.lang.Long" "remainderUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)))
+  (defmethod lt-vals [a b] (< (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod le-vals [a b] (<= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod gt-vals [a b] (> (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod ge-vals [a b] (>= (call "java.lang.Long" "compareUnsigned" (call "clojure.lang.RT" "longCast" a) (call "clojure.lang.RT" "longCast" b)) 0))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedLongCast" (eval x))))
+
+(impl [] (c0-num-ops) [:float32_type]
+  (defmethod div-vals [a b] (/ a b))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedFloatCast" (eval x))))
+
+(impl [] (c0-num-ops) [:float64_type]
+  (defmethod div-vals [a b] (/ a b))
+  (defmethod mod-vals [a b] (rem a b))
+  (defmethod lt-vals [a b] (< a b))
+  (defmethod le-vals [a b] (<= a b))
+  (defmethod gt-vals [a b] (> a b))
+  (defmethod ge-vals [a b] (>= a b))
+  (defmethod cast-node [x] (call "clojure.lang.RT" "uncheckedDoubleCast" (eval x))))
+
+(impl [a] (c0-num-ops) [:type_alias a]
+  (defmethod div-vals [x y] (aliased-div-vals a x y))
+  (defmethod mod-vals [x y] (aliased-mod-vals a x y))
+  (defmethod lt-vals [x y] (aliased-lt-vals a x y))
+  (defmethod le-vals [x y] (aliased-le-vals a x y))
+  (defmethod gt-vals [x y] (aliased-gt-vals a x y))
+  (defmethod ge-vals [x y] (aliased-ge-vals a x y))
+  (defmethod cast-node [x] (aliased-cast-node a x)))
+
+(impl [a nt] (c0-rel-op nt) a
+  (defmethod eval-lt [b] (lt-vals nt (eval a) (eval b)))
+  (defmethod eval-le [b] (le-vals nt (eval a) (eval b)))
+  (defmethod eval-gt [b] (gt-vals nt (eval a) (eval b)))
+  (defmethod eval-ge [b] (ge-vals nt (eval a) (eval b))))
 
 (impl [s] (java-ref) [:java_class_prefix s]
   (defconst java-name (literal s)))
@@ -385,6 +628,19 @@
             (defmethod eval [] val))
       body)))
 
+(impl [f params ret] (scoped-function params ret) f
+  (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
+    (defmethod invoke-scoped-fn [args]
+      (eval-with-args pdefs args stmts)))
+  (match-def [rt fn ptypes cls-node meth-node] [:java_func_def rt fn ptypes cls-node meth-node]
+    (defmethod invoke-scoped-fn [args]
+      (call (java-name cls-node) (java-name meth-node) & (eval-args-tuple args))))
+  :no-default-defs)
+
+(impl [m f params ret] (function params ret) [:qname m f]
+  (defmethod invoke-fn [args]
+    (invoke-scoped-fn f args)))
+
 (impl [f params ret] (function params ret) f
   (match-def [rt fn pdefs stmts] [:func_def rt fn pdefs & stmts]
     (defmethod invoke-fn [args]
@@ -394,6 +650,113 @@
       (call (java-name cls-node) (java-name meth-node) & (eval-args-tuple args))))
   (defmethod invoke-fn [args]
     (apply (eval f) & (eval-args-tuple args))))
+
+;; ## Type-Directed Initializers & Pointers
+
+(impl [fds] (c0-init) [:struct_type & fds]
+  (defmethod eval-init [xs]
+    (new (FieldsStruct fds) & (eval-tuple xs))))
+
+(impl [] (c0-init) [:int8_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:int16_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:int32_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:int64_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:uint8_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:uint16_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:uint32_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:uint64_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:float32_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+(impl [] (c0-init) [:float64_type]
+  (defmethod eval-init [xs] (eval-num-cast-elem xs)))
+
+(impl [n et] (c0-init) [:array_type n et]
+  (defmethod eval-init [xs]
+    (let [arr (new-array et (static-int-val n))]
+      (fill-array-elems xs arr))))
+
+(impl [et] (c0-init) [:slice_type et]
+  (defmethod eval-init [xs]
+    (eval-slice-pair xs)))
+
+(impl [a] (c0-init) [:type_alias a]
+  (defmethod eval-init [xs]
+    (aliased-eval-init a xs)))
+
+(impl [x et prev] (c0-array-elem et prev) x
+  (defconst elem-slot (p-index prev))
+  (defmethod store-array-elem [arr]
+    (call "clojure.lang.RT" "aset"
+          arr
+          (call "clojure.lang.RT" "intCast" (elem-slot x))
+          (coerce-elem et (eval x)))))
+
+(impl [x t] (c0-num-init-elems t) [x]
+  (defmethod eval-num-cast-elem []
+    (cast-node t x)))
+
+(impl [begin end t] (c0-slice-init-elems t) [begin end]
+  (defmethod eval-slice-pair []
+    (let [pb (eval begin)
+          pe (eval end)]
+      (call "java.util.Arrays" "copyOfRange"
+            (get pb "arr")
+            (call "clojure.lang.RT" "intCast" (get pb "idx"))
+            (call "clojure.lang.RT" "intCast" (get pe "idx"))))))
+
+(impl [x xs t] (c0-array-init-elems t) [x & xs]
+  (defmethod fill-array-elems [arr]
+    (let [ignored (store-array-elem x arr)]
+      (fill-array-elems xs arr))))
+
+(impl [t] (c0-array-init-elems t) []
+  (defmethod fill-array-elems [arr]
+    arr))
+
+(impl [x t] (c0-addr-of t) [:expr x]
+  (defmethod addr-of []
+    (addr-of x)))
+
+(impl [arr idx t] (c0-addr-of t) [:element_access arr idx]
+  (defmethod addr-of []
+    (new (struct "arr" (PtrArrayType t) "idx" Int64)
+         (eval arr)
+         (eval idx))))
+
+(impl [e t] (c0-addr-of t) e
+  (defmethod addr-of []
+    (new (struct "arr" (PtrArrayType t) "idx" Int64)
+         (new (mutable (RunType t)) (eval e))
+         0)))
+
+(impl [fds] (c0-deref-agg) [:struct_type & fds]
+  (deftype AggStructType (FieldsStruct fds))
+  (defmethod deref-agg [v] v))
+
+(impl [inner] (c0-deref-agg) [:pointer_type inner]
+  (deftype AggStructType (AggStructType inner))
+  (defmethod deref-agg [ptr]
+    (deref-agg inner
+      (call "clojure.lang.RT" "aget"
+            (get ptr "arr")
+            (call "clojure.lang.RT" "intCast" (get ptr "idx"))))))
+
+(impl [a] (c0-deref-agg) [:type_alias a]
+  (deftype AggStructType (AliasedAggStructType a))
+  (defmethod deref-agg [v]
+    (aliased-deref-agg a v)))
+
+(impl [x tx] (c0-agg-target tx) x
+  (defmethod eval-agg-target []
+    (deref-agg tx (eval x))))
 
 ;; ## Lambdas (Variadic Virtual-Tuple Parameter Binding)
 
@@ -474,10 +837,10 @@
   (defmethod eval [] (* (eval a) (eval b))))
 
 (impl [a b t] (c0-expr t) [:div a b]
-  (defmethod eval [] (/ (eval a) (eval b))))
+  (defmethod eval [] (div-vals t (eval a) (eval b))))
 
 (impl [a b t] (c0-expr t) [:mod a b]
-  (defmethod eval [] (rem (eval a) (eval b))))
+  (defmethod eval [] (mod-vals t (eval a) (eval b))))
 
 (impl [a t] (c0-expr t) [:minus a]
   (defmethod eval [] (- (eval a))))
@@ -489,16 +852,16 @@
   (defmethod eval [] (not= (eval a) (eval b))))
 
 (impl [a b t] (c0-expr t) [:lt a b]
-  (defmethod eval [] (< (eval a) (eval b))))
+  (defmethod eval [] (eval-lt a b)))
 
 (impl [a b t] (c0-expr t) [:le a b]
-  (defmethod eval [] (<= (eval a) (eval b))))
+  (defmethod eval [] (eval-le a b)))
 
 (impl [a b t] (c0-expr t) [:gt a b]
-  (defmethod eval [] (> (eval a) (eval b))))
+  (defmethod eval [] (eval-gt a b)))
 
 (impl [a b t] (c0-expr t) [:ge a b]
-  (defmethod eval [] (>= (eval a) (eval b))))
+  (defmethod eval [] (eval-ge a b)))
 
 (impl [a b t] (c0-expr t) [:log_and a b]
   (defmethod eval [] (and (eval a) (eval b))))
@@ -509,20 +872,32 @@
 (impl [a t] (c0-expr t) [:log_not a]
   (defmethod eval [] (not (eval a))))
 
-;; Struct field access (`s.x`)
+;; Pointers (`&x` and `*p`)
+(impl [x t] (c0-expr t) [:addressof x]
+  (defmethod eval []
+    (addr-of x)))
+
+(impl [p t] (c0-expr t) [:deref p]
+  (defmethod eval []
+    (let [ptr (eval p)]
+      (call "clojure.lang.RT" "aget"
+            (get ptr "arr")
+            (call "clojure.lang.RT" "intCast" (get ptr "idx"))))))
+
+;; Struct / pointer-to-struct field access (`s.x` / `p.x`)
 (impl [x m t] (c0-expr t) [:qualified_expr x m]
   (defmethod eval []
-    (get (eval x) (literal-name m))))
+    (get (eval-agg-target x) (literal-name m))))
 
-;; Untyped initializer list `{ ... }`
+;; Untyped initializer list `{ ... }` (structs, numeric casts, arrays, slices)
 (impl [xs t] (c0-expr t) [:initializer_list & xs]
   (defmethod eval []
-    (new (RunType t) & (eval-tuple xs))))
+    (eval-init t xs)))
 
-;; Typed initializer list `T{ ... }`
+;; Typed initializer list `T{ ... }` (structs, numeric casts, arrays, slices)
 (impl [t2 xs t] (c0-expr t) [:typed_initializer_list t2 & xs]
   (defmethod eval []
-    (new (RunType t) & (eval-tuple xs))))
+    (eval-init t xs)))
 
 ;; Case expression on a tagged union field
 (impl [v x cases t] (c0-expr t) [:case_expr v x & cases]
@@ -557,10 +932,17 @@
   (defmethod eval-last-case []
     (eval body)))
 
-;; Array / slice element access (`arr[idx]`) and length (`len(arr)`)
+;; Array / slice element access (`arr[idx]`), range slicing (`arr[b:e]`), and length (`len(arr)`)
 (impl [arr idx t] (c0-expr t) [:element_access arr idx]
   (defmethod eval []
     (call "clojure.lang.RT" "aget" (eval arr) (call "clojure.lang.RT" "intCast" (eval idx)))))
+
+(impl [a b e t] (c0-expr t) [:range_expr a b e]
+  (defmethod eval []
+    (call "java.util.Arrays" "copyOfRange"
+          (eval a)
+          (call "clojure.lang.RT" "intCast" (eval b))
+          (call "clojure.lang.RT" "intCast" (eval e)))))
 
 (impl [arr t] (c0-expr t) [:len_expr arr]
   (defmethod eval []
@@ -582,6 +964,23 @@
 (impl [x vt rt] (c0-assign vt rt) [:expr x]
   (defmethod assign-val [new-val next-cont]
     (assign-val x new-val next-cont)))
+
+(impl [p vt rt] (c0-assign vt rt) [:deref p]
+  (defmethod assign-val [new-val next-cont]
+    (let [ptr (eval p)
+          ignored (call "clojure.lang.RT" "aset"
+                        (get ptr "arr")
+                        (call "clojure.lang.RT" "intCast" (get ptr "idx"))
+                        (coerce-elem vt new-val))]
+      next-cont)))
+
+(impl [arr idx vt rt] (c0-assign vt rt) [:element_access arr idx]
+  (defmethod assign-val [new-val next-cont]
+    (let [ignored (call "clojure.lang.RT" "aset"
+                        (eval arr)
+                        (call "clojure.lang.RT" "intCast" (eval idx))
+                        (coerce-elem vt new-val))]
+      next-cont)))
 
 (impl [s ss t] (c0-stmts t) [s & ss]
   (defmethod exec-stmts []
@@ -627,7 +1026,12 @@
                 (defmethod assign-val [new-val next-cont]
                   (let! [cell new-val]
                     next-cont)))
-          cont)))))
+          (with (impl [pt] (c0-addr-of pt) v
+                  (defmethod addr-of []
+                    (new (struct "arr" (PtrArrayType vt) "idx" Int64)
+                         cell
+                         0)))
+            cont))))))
 
 ;; Immutable inferred variable declaration: direct unboxed Clojure `let` binding.
 (impl [v x rt] (c0-stmt rt) [:implicit_vardef v x]
