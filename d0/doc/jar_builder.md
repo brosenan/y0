@@ -659,5 +659,37 @@
                 err => "")))
           (finally
             (loader/delete-recursively! tmp)))))
+
+(fact "built-in C0 math standard library wraps java.lang.Math cleanly without reflection"
+      (let [tmp (make-temp-dir "d0-jar-c0-math-")]
+        (try
+          (let [src (io/file tmp "math_app.c0")
+                out (io/file tmp "math_app.jar")]
+            (spit src
+                  "import math;
+                   int64 main([]string args) {
+                     float64 h = hypot(3, 4);
+                     float64 p = pow(2, 5);
+                     float64 s = sqrt(16);
+                     int64 r = round(fabs(-3.6));
+                     float64 trig = sin(pi() / 2.0) + cos(0.0);
+                     int64 m = max(abs(-5), min(10, 2));
+                     int64 fd = floor_div(-7, 2);
+                     if (h == 5.0 && trig == 2.0 && fd == -4 && floor(log10(1000.0)) == 3.0) {
+                       return int64{p} + int64{s} + r + m - 3;
+                     }
+                     return 0;
+                   }")
+            (let [res (cli/run-cli ["--language-dir" c0-lang-dir
+                                    (.getAbsolutePath src)
+                                    "-o" (.getAbsolutePath out)])]
+              (:err res) => nil
+              (:exit-code res) => 0
+              (let [{:keys [exit out err]} (run-jar (.getAbsolutePath out))]
+                exit => 0
+                (str/trim out) => "42"
+                err => "")))
+          (finally
+            (loader/delete-recursively! tmp)))))
 ```
 

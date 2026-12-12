@@ -1283,6 +1283,7 @@
         d0.core/Int16   (coerce-mutable-val arg-form 'clojure.lang.RT/shortCast)
         d0.core/Int32   (coerce-mutable-val arg-form 'clojure.lang.RT/intCast)
         d0.core/Float32 (coerce-mutable-val arg-form 'clojure.lang.RT/floatCast)
+        d0.core/Float64 (coerce-mutable-val arg-form 'clojure.lang.RT/doubleCast)
         d0.core/Bool    (coerce-mutable-val arg-form 'clojure.lang.RT/booleanCast)
         d0.core/String  (hint-if-needed arg-form 'String state)
         arg-form)

@@ -1,0 +1,50 @@
+java_func int64 abs(int64 x) = java.lang.Math.abs;
+java_func float64 fabs(float64 x) = java.lang.Math.abs;
+java_func int64 min(int64 a, int64 b) = java.lang.Math.min;
+java_func int64 max(int64 a, int64 b) = java.lang.Math.max;
+java_func float64 fmin(float64 a, float64 b) = java.lang.Math.min;
+java_func float64 fmax(float64 a, float64 b) = java.lang.Math.max;
+java_func int64 floor_div(int64 a, int64 b) = java.lang.Math.floorDiv;
+java_func int64 floor_mod(int64 a, int64 b) = java.lang.Math.floorMod;
+
+java_func float64 sqrt(float64 x) = java.lang.Math.sqrt;
+java_func float64 cbrt(float64 x) = java.lang.Math.cbrt;
+java_func float64 pow(float64 a, float64 b) = java.lang.Math.pow;
+java_func float64 hypot(float64 x, float64 y) = java.lang.Math.hypot;
+
+java_func float64 exp(float64 x) = java.lang.Math.exp;
+java_func float64 expm1(float64 x) = java.lang.Math.expm1;
+java_func float64 log(float64 x) = java.lang.Math.log;
+java_func float64 log10(float64 x) = java.lang.Math.log10;
+java_func float64 log1p(float64 x) = java.lang.Math.log1p;
+
+java_func float64 sin(float64 x) = java.lang.Math.sin;
+java_func float64 cos(float64 x) = java.lang.Math.cos;
+java_func float64 tan(float64 x) = java.lang.Math.tan;
+java_func float64 asin(float64 x) = java.lang.Math.asin;
+java_func float64 acos(float64 x) = java.lang.Math.acos;
+java_func float64 atan(float64 x) = java.lang.Math.atan;
+java_func float64 atan2(float64 y, float64 x) = java.lang.Math.atan2;
+
+java_func float64 sinh(float64 x) = java.lang.Math.sinh;
+java_func float64 cosh(float64 x) = java.lang.Math.cosh;
+java_func float64 tanh(float64 x) = java.lang.Math.tanh;
+
+java_func float64 ceil(float64 x) = java.lang.Math.ceil;
+java_func float64 floor(float64 x) = java.lang.Math.floor;
+java_func float64 rint(float64 x) = java.lang.Math.rint;
+java_func int64 round(float64 x) = java.lang.Math.round;
+
+java_func float64 signum(float64 x) = java.lang.Math.signum;
+java_func float64 copy_sign(float64 magnitude, float64 sign) = java.lang.Math.copySign;
+java_func float64 to_radians(float64 deg) = java.lang.Math.toRadians;
+java_func float64 to_degrees(float64 rad) = java.lang.Math.toDegrees;
+java_func float64 random() = java.lang.Math.random;
+
+float64 pi() {
+    return 3.141592653589793;
+}
+
+float64 e() {
+    return 2.718281828459045;
+}
