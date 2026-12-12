@@ -834,6 +834,43 @@ using `examples/c0.d0` and verifies their exact runtime Clojure results.
                  return 0;
                }") => {:ok 42})
 
+(fact "dynamic array allocation (new [expr]) allocates typed slices at runtime for primitives, strings, structs, and aliases"
+      (run-c0 "type Point = struct { int64 x; int64 y; };
+               type IntSlice = []int64;
+
+               []int64 make_squares(uint64 n) {
+                 []int64 res = new [n];
+                 uint64 i = 0;
+                 while (i < n) {
+                   res[i] = int64{i} * int64{i};
+                   i = i + 1;
+                 }
+                 return res;
+               }
+
+               int64 sum_slice(IntSlice s) {
+                 int64 total = 0;
+                 uint64 i = 0;
+                 while (i < len(s)) {
+                   total = total + s[i];
+                   i = i + 1;
+                 }
+                 return total;
+               }
+
+               int64 test() {
+                 IntSlice sq = make_squares(5);
+                 []string ss = new [2];
+                 ss[0] = \"a\";
+                 ss[1] = \"b\";
+                 []Point pts = new [1];
+                 pts[0] = Point{ 5, 7 };
+                 if (len(sq) == 5 && len(ss) == 2 && ss[1] == \"b\" && sum_slice(new [3]) == 0) {
+                   return sum_slice(sq) + pts[0].x + pts[0].y;
+                 }
+                 return 0;
+               }") => {:ok 42})
+
 ```
 ## Pointers, Addresses, Dereferencing, and Pointer-to-Struct Member Access
 

@@ -850,6 +850,21 @@
             (expr-of-type e [:uint64_type]))
      (c0-expr ? [:slice_type t]))
 
+;; #### Dynamic Array Allocation (`new [expr]`)
+
+(all [size t]
+     (expr-of-type [:new_array size] t) <-
+     (exist [t-unal et]
+            (unalias t t-unal)
+            (= t-unal [:slice_type et]
+               ! ? "can only be assigned to a slice type. Given" t "instead")
+            (expr-of-type size [:uint64_type]))
+     (c0-expr ? t))
+
+(all [size t]
+     (typeof [:new_array size] t
+             ! "Cannot infer the type of" ?))
+
 ;; ## Assignment and Mutability
 
 (all [lx vt rt]

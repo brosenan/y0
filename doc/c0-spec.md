@@ -1766,6 +1766,64 @@ void foo() {
 ERROR: Cannot assign expression my_arr[2:4] of type [:slice_type t] as type []int32 because the source element type int64 does not match the target element type int32 in []int32 my_slice = my_arr[2:4];
 ```
 
+#### Dynamic Array Allocation
+
+A slice backed by a freshly allocated array of runtime size `n` can be created
+with `new [n]`. Its element type is inferred from the expected slice type (e.g.,
+a variable declaration, function parameter, or return type), and `n` must be
+assignable to `uint64`.
+
+```c
+type IntSlice = []int64;
+
+[]int64 alloc_ints(uint64 n) {
+    return new [n];
+}
+
+void foo(uint64 n) {
+    []int64 a = new [n];
+    IntSlice b = new [len(a) + 1];
+    []string ss = new [3];
+}
+```
+```status
+Success
+```
+
+`new [n]` can only be assigned to a slice type.
+
+```c
+void foo() {
+    int64 x = new [4];
+}
+```
+```status
+ERROR: new [4] can only be assigned to a slice type. Given int64 instead in int64 x = new [4];
+```
+
+Because its element type comes from the context, `new [n]` cannot have its type
+inferred via `var`.
+
+```c
+void foo() {
+    var x = new [4];
+}
+```
+```status
+ERROR: Cannot infer the type of new [4] in var x = new [4];
+```
+
+The allocation size must be assignable to `uint64`.
+
+```c
+void foo() {
+    []int64 a = new [2.5];
+}
+```
+```status
+ERROR: [:uint64_type] is not a floating-point type when assigning floating point literal 2.5 in []int64 a = new [2.5];
+```
+
 ## Assignment and Mutability
 
 Assignment (in contrast with initialization) is the action of assigning a new

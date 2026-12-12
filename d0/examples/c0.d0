@@ -78,6 +78,10 @@
 (deftrait c0-init []
   (declmethod eval-init [Node] (RunType this)))
 
+;; Dynamic slice allocation (`new [expr]`).
+(deftrait c0-slice-alloc []
+  (declmethod alloc-slice [Int64] (RunType this)))
+
 (deftrait c0-num-init-elems [t]
   (declmethod eval-num-cast-elem [] (RunType t)))
 
@@ -112,6 +116,7 @@
   (declmethod aliased-coerce-elem [(AliasedRunType this)] (AliasedRunType this))
   (declmethod aliased-deref-agg [(AliasedRunType this)] (AliasedAggStructType this))
   (declmethod aliased-eval-init [Node] (AliasedRunType this))
+  (declmethod aliased-alloc-slice [Int64] (AliasedRunType this))
   (declmethod aliased-div-vals [(AliasedRunType this) (AliasedRunType this)] (AliasedRunType this))
   (declmethod aliased-mod-vals [(AliasedRunType this) (AliasedRunType this)] (AliasedRunType this))
   (declmethod aliased-lt-vals [(AliasedRunType this) (AliasedRunType this)] Bool)
@@ -386,6 +391,7 @@
   (defmethod aliased-coerce-elem [v] (coerce-elem t v))
   (defmethod aliased-deref-agg [v] (deref-agg t v))
   (defmethod aliased-eval-init [xs] (eval-init t xs))
+  (defmethod aliased-alloc-slice [n] (alloc-slice t n))
   (defmethod aliased-div-vals [x y] (div-vals t x y))
   (defmethod aliased-mod-vals [x y] (mod-vals t x y))
   (defmethod aliased-lt-vals [x y] (lt-vals t x y))
@@ -691,6 +697,14 @@
   (defmethod eval-init [xs]
     (aliased-eval-init a xs)))
 
+(impl [et] (c0-slice-alloc) [:slice_type et]
+  (defmethod alloc-slice [n]
+    (new-array et n)))
+
+(impl [a] (c0-slice-alloc) [:type_alias a]
+  (defmethod alloc-slice [n]
+    (aliased-alloc-slice a n)))
+
 (impl [x et prev] (c0-array-elem et prev) x
   (defconst elem-slot (p-index prev))
   (defmethod store-array-elem [arr]
@@ -947,6 +961,11 @@
 (impl [arr t] (c0-expr t) [:len_expr arr]
   (defmethod eval []
     (call "clojure.lang.RT" "alength" (eval arr))))
+
+;; Dynamic slice allocation (`new [size]`)
+(impl [size t] (c0-expr t) [:new_array size]
+  (defmethod eval []
+    (alloc-slice t (eval size))))
 
 ;; Lambda expression
 (impl [pdefs stmts t] (c0-expr t) [:lambda_expr pdefs & stmts]

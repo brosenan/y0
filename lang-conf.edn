@@ -106,7 +106,7 @@
                  <atomic_expr> = literal | identifier | null | initializer_list
                                | typed_initializer_list | qualified_expr
                                | case_expr | element_access | range_expr
-                               | len_expr | lambda_expr | func_call | <'('> expr <')'>
+                               | len_expr | new_array | lambda_expr | func_call | <'('> expr <')'>
                  <literal> = (int / float) | string | true_lit | false_lit
 
                  log_or  = or_expr <'||'> and_expr
@@ -143,6 +143,7 @@
                  element_access = atomic_expr <'['> expr <']'>
                  range_expr = atomic_expr <'['> expr <':'> expr <']'>
                  len_expr = <'len'> <'('> expr <')'>
+                 new_array = <'new'> <'['> expr <']'>
                  lambda_expr = <'lambda'> <'('> arg_defs <')'> <'{'> statement* <'}'>
                  func_call = (atomic_expr | qname) <'('> (expr (<','> expr)* )? <')'>
 
@@ -153,7 +154,7 @@
                            | 'float32' | 'float64' | 'bool' | 'string' | 'true' | 'false'
                            | 'void' | 'null' | 'var'
                            | 'type' | 'struct' | 'union' | 'case' | 'default'
-                           | 'if' | 'else' | 'while' | 'len' | 'lambda' | 'java_func' | 'java_type'
+                           | 'if' | 'else' | 'while' | 'len' | 'new' | 'lambda' | 'java_func' | 'java_type'
                  identifier = !(keyword #'[^a-zA-Z_0-9]') #'[a-zA-Z_][a-zA-Z_0-9]*'
                  int = #'0|(-?[1-9][0-9]*)'
                  float = #'-?(0|(-?[1-9][0-9]*))([.][0-9]+)?([eE][+\\-][0-9]+)?'
