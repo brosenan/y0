@@ -1,11 +1,5 @@
-int foo(float x) {
-    int a = 1;
-    int b = a;
-    float c = x;
-    x = 3.14;
-    int ptr p = &a;
-    *p = 2;
-    a = 1+2;
-    c = 1.2 + 3.4 * (7.0 - 2.0) % 5.0 / 4.0;
-    string s = "Hello, world";
+import io = io;
+
+void main([]string args) {
+    io::println("Hello, world");
 }
