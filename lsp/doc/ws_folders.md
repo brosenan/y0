@@ -70,5 +70,28 @@ of `:workspace-folders`.
     (exists? path2) => false
     (exists? path3) => true)
    (shutdown)))
+
+```
+If a language defines `:stdlib-dirs` in `lang-conf.edn`, those directories
+(resolved relative to `:y0-path`) are searched after the workspace folders,
+allowing standard library imports (such as `import io;` in `c0`) to resolve
+automatically.
+```clojure
+(fact
+ (let [{:keys [send shutdown]}
+       (addon-test "ws-folders" "init"
+                   #(assoc % :y0-path [(io/file "/lang-home")])
+                   (->> (fn [{:keys [lang-map]} {:keys [name]}]
+                          (let [{:keys [resolve]} (get lang-map "c0")]
+                            (str (unwrap-status (resolve name)))))
+                        (add-req-handler "test")))
+       ws-path (io/file "/workspace/io.c0")
+       stdlib-path (io/file "/lang-home/stdlib/io.c0")]
+   (send "initialize" {:workspace-folders [{:uri "file:///workspace"}]})
+   (send "test" {:name "io"}) => "/lang-home/stdlib/io.c0"
+   (provided
+    (exists? ws-path) => false
+    (exists? stdlib-path) => true)
+   (shutdown)))
 ```
 

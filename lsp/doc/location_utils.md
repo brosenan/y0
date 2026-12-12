@@ -51,6 +51,10 @@ to a pair of an absolute path and a numeric position.
                                     :character 5}}) =>
  ["/path/to/module.c0" 4000006])
 
+(fact
+ (uri-to-path "file:///path/with%20spaces/module.c0") =>
+ "/path/with spaces/module.c0")
+
 ```
 ## Location Conversion
 

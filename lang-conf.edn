@@ -192,7 +192,39 @@
        :decorate :true
        ;; Language stylesheet
        :stylesheet [{}
-                    .typeof {:hover (str (with-pred [typeof :type]
+                    .typeof {:token-type "variable"
+                             :hover (str (with-pred [typeof :type]
                                            ["Type:" :type]))
                              :hover-md (str (with-pred [typeof :type]
-                                              ["Type: `" :type "`"]))}]}}
+                                              ["Type: `" :type "`"]))}
+                    .function {:token-type "function"
+                               :hover (str (with-pred [function :params :ret]
+                                             ["Function:" :params "->" :ret]))
+                               :hover-md (str (with-pred [function :params :ret]
+                                                ["Function: `" :params "` -> `" :ret "`"]))}
+                    .scoped-function {:token-type "function"
+                                      :hover (str (with-pred [scoped-function :params :ret]
+                                                    ["Function:" :params "->" :ret]))
+                                      :hover-md (str (with-pred [scoped-function :params :ret]
+                                                       ["Function: `" :params "` -> `" :ret "`"]))}
+                    .type-alias {:token-type "type"
+                                 :hover (str (with-pred [type-alias :type]
+                                               ["Type alias:" :type]))
+                                 :hover-md (str (with-pred [type-alias :type]
+                                                  ["Type alias: `" :type "`"]))}
+                    .scoped-type-alias {:token-type "type"
+                                        :hover (str (with-pred [scoped-type-alias :type]
+                                                      ["Type alias:" :type]))
+                                        :hover-md (str (with-pred [scoped-type-alias :type]
+                                                         ["Type alias: `" :type "`"]))}
+                    .module-alias {:token-type "namespace"}
+                    .member {:token-type "property"
+                             :hover (str (with-pred [member :type]
+                                           ["Member type:" :type]))
+                             :hover-md (str (with-pred [member :type]
+                                              ["Member type: `" :type "`"]))}
+                    .option {:token-type "enumMember"
+                             :hover (str (with-pred [option :type :prev]
+                                           ["Union option type:" :type]))
+                             :hover-md (str (with-pred [option :type :prev]
+                                              ["Union option type: `" :type "`"]))}]}}

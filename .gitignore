@@ -18,3 +18,8 @@ pom.xml.asc
 /d0/target
 .nrepl-port
 .lein-repl-history
+/editors/vscode/node_modules
+/editors/vscode/dist
+/editors/vscode/server
+/editors/vscode/lang
+/editors/vscode/*.vsix

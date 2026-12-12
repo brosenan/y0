@@ -1,0 +1,172 @@
+{
+  "name": "c0-lang",
+  "displayName": "C0 Language Support",
+  "description": "Language support for C0 powered by y0lsp and d0: syntax highlighting, diagnostics, hover, go-to-definition, semantic tokens, and compile/run commands.",
+  "version": "0.1.0",
+  "publisher": "y0-lang",
+  "license": "EPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/brosenan/y0"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "c0",
+    "y0",
+    "d0",
+    "lsp",
+    "language-server"
+  ],
+  "activationEvents": [
+    "onLanguage:c0"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "c0",
+        "aliases": [
+          "C0",
+          "c0"
+        ],
+        "extensions": [
+          ".c0"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "c0",
+        "scopeName": "source.c0",
+        "path": "./syntaxes/c0.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "c0.run",
+        "title": "C0: Compile and Run Current File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "c0.compile",
+        "title": "C0: Compile Current File to JAR",
+        "icon": "$(package)"
+      },
+      {
+        "command": "c0.restartServer",
+        "title": "C0: Restart Language Server"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "when": "editorLangId == c0",
+          "command": "c0.run",
+          "group": "navigation@1"
+        },
+        {
+          "when": "editorLangId == c0",
+          "command": "c0.compile",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "when": "editorLangId == c0",
+          "command": "c0.run",
+          "group": "c0@1"
+        },
+        {
+          "when": "editorLangId == c0",
+          "command": "c0.compile",
+          "group": "c0@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "c0.run",
+          "when": "editorLangId == c0"
+        },
+        {
+          "command": "c0.compile",
+          "when": "editorLangId == c0"
+        },
+        {
+          "command": "c0.restartServer"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "C0",
+      "properties": {
+        "c0.javaPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Java executable. When empty, uses $JAVA_HOME/bin/java if set, otherwise 'java' on PATH."
+        },
+        "c0.lspJarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to y0lsp.jar. When empty, uses the bundled server/y0lsp.jar."
+        },
+        "c0.compilerJarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to d0-compile.jar. When empty, uses the bundled server/d0-compile.jar."
+        },
+        "c0.languageDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to the C0 language directory containing lang-conf.edn, c0.y0, c0.d0, stdlib/, and runtime/. When empty, uses the bundled lang/ directory."
+        },
+        "c0.entryPoint": {
+          "type": "string",
+          "default": "main",
+          "description": "Entry-point function name to invoke when compiling or running a C0 file."
+        },
+        "c0.outputDir": {
+          "type": "string",
+          "default": "",
+          "description": "Output directory for compiled JARs. Relative paths are resolved from the workspace root (or the source file's directory if no workspace is open). When empty, writes <filename>.jar next to the source file."
+        },
+        "c0.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and the C0 language server (y0lsp)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "typecheck": "tsc --noEmit",
+    "bundle-assets": "bash scripts/bundle-assets.sh",
+    "vscode:prepublish": "npm run bundle-assets && npm run typecheck && npm run compile",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.32.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "undici": "^6.21.1"
+  }
+}

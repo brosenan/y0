@@ -62,14 +62,16 @@
         tt-enc (token-type-encoder (-> @client-capabilities :text-document
                                        :semantic-tokens :token-types))
         classify (fn [sym]
-                   (let [type (lss sym :token-type)]
+                   (let [type (when lss (lss sym :token-type))]
                      (if (nil? type)
                        nil
                        (let [n (tt-enc type)]
                          (if (>= n 0)
                            [n 0]
                            nil)))))]
-    {:data (encode-symbols statements classify)}))
+    {:data (if lss
+             (encode-symbols statements classify)
+             [])}))
 
 (register-req "textDocument/semanticTokens/full" any?)
 (register-addon "sem-tokens"

@@ -1,0 +1,195 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "C0",
+  "scopeName": "source.c0",
+  "patterns": [
+    { "include": "#strings" },
+    { "include": "#imports" },
+    { "include": "#java-declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#qualified-names" },
+    { "include": "#function-calls" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "strings": {
+      "name": "string.quoted.double.c0",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.c0",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "imports": {
+      "patterns": [
+        {
+          "match": "\\b(import)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(=)\\s*([a-z][a-z_0-9]*(?:\\.[a-z][a-z_0-9]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.c0" },
+            "2": { "name": "entity.name.namespace.c0" },
+            "3": { "name": "keyword.operator.assignment.c0" },
+            "4": { "name": "entity.name.namespace.c0" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([a-z][a-z_0-9]*(?:\\.[a-z][a-z_0-9]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.c0" },
+            "2": { "name": "entity.name.namespace.c0" }
+          }
+        }
+      ]
+    },
+    "java-declarations": {
+      "patterns": [
+        {
+          "match": "\\b(java_type)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(=)\\s*([a-zA-Z_$][a-zA-Z0-9_$]*(?:\\.[a-zA-Z_$][a-zA-Z0-9_$]*)*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.c0" },
+            "2": { "name": "entity.name.type.c0" },
+            "3": { "name": "keyword.operator.assignment.c0" },
+            "4": { "name": "support.class.java.c0" }
+          }
+        },
+        {
+          "match": "\\b(java_func)\\b",
+          "name": "keyword.declaration.c0"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.c0",
+          "match": "\\b(if|else|while|return|case|default|import)\\b"
+        },
+        {
+          "name": "keyword.declaration.c0",
+          "match": "\\b(type|struct|union|var|lambda|java_func|java_type)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.c0",
+          "match": "\\b(int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64|bool|string|void)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.c0",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.c0",
+          "match": "\\bnull\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.c0",
+          "match": "\\blen\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.c0",
+          "match": "\\b(?:0|[1-9][0-9]*)(?:\\.[0-9]+(?:[eE][+-][0-9]+)?|[eE][+-][0-9]+)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.c0",
+          "match": "\\b(?:0|[1-9][0-9]*)\\b"
+        }
+      ]
+    },
+    "qualified-names": {
+      "patterns": [
+        {
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)(::)([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "entity.name.namespace.c0" },
+            "2": { "name": "punctuation.separator.namespace.c0" },
+            "3": { "name": "entity.name.function.c0" }
+          }
+        },
+        {
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)(::)([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "entity.name.namespace.c0" },
+            "2": { "name": "punctuation.separator.namespace.c0" },
+            "3": { "name": "entity.name.type.c0" }
+          }
+        }
+      ]
+    },
+    "function-calls": {
+      "patterns": [
+        {
+          "match": "\\b(?!(?:if|else|while|return|case|default|import|type|struct|union|var|lambda|java_func|java_type|len|int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64|bool|string|void|true|false|null)\\b)([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.c0" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.c0",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.logical.c0",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.comparison.c0",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.assignment.c0",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.c0",
+          "match": "[+\\-*/%&]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.terminator.statement.c0",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.comma.c0",
+          "match": ","
+        },
+        {
+          "name": "punctuation.separator.colon.c0",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.accessor.c0",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}

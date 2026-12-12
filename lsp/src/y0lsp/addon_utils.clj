@@ -37,7 +37,8 @@
         {:keys [lang]} (get-module ctx path)
         lss (get-in lang-map [lang :lss])]
     (fn [key]
-      (lss node key))))
+      (when lss
+        (lss node key)))))
 
 (defn add-node-and-lss-to-doc-pos [handler]
   (fn [ctx req]

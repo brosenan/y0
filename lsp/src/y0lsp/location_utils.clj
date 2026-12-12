@@ -12,7 +12,7 @@
     {:line (dec line) :character (dec character)}))
 
 (defn uri-to-path [uri]
-  (-> uri io/as-url io/file .getAbsolutePath))
+  (-> uri java.net.URI. java.io.File. .getAbsolutePath))
 
 (defn- path-to-uri [path]
   (str "file://" (-> path io/file .getAbsolutePath)))
