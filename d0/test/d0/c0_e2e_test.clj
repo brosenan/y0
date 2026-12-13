@@ -864,3 +864,38 @@
                  }
                  return 0;
                }") => {:ok 42})
+
+(fact "nested while loops both compile to O(1)-stack recur (including early return from inner loop)"
+      ;; 10,000 outer iterations with an inner while loop: must not StackOverflow
+      (run-c0 "int64 test() {
+                 int64 outer = 0;
+                 int64 total = 0;
+                 while (outer < 10000) {
+                   int64 inner = 0;
+                   while (inner < 3) {
+                     total = total + 1;
+                     inner = inner + 1;
+                   }
+                   outer = outer + 1;
+                 }
+                 return total;
+               }") => {:ok 30000}
+
+      ;; Early return from inside a nested while loop propagates out cleanly
+      (run-c0 "int64 find_pair(int64 target) {
+                 int64 i = 1;
+                 while (i < 10000) {
+                   int64 j = 1;
+                   while (j < 20) {
+                     if (i * j == target && i > j) {
+                       return i + j;
+                     }
+                     j = j + 1;
+                   }
+                   i = i + 1;
+                 }
+                 return -1;
+               }
+               int64 test() {
+                 return find_pair(35) + find_pair(999999) + 31;
+               }") => {:ok 42})

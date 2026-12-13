@@ -181,7 +181,8 @@
 
 ;; Assignment target trait (bound locally by `vardef` via `with`, backed by c0.y0's `c0-assign`).
 (deftrait c0-assign [vt rt]
-  (declmethod assign-val [(RunType vt) (RunType rt)] (RunType rt)))
+  (declmethod assign-val [(RunType vt) (RunType rt)] (RunType rt))
+  (declmethod assign-val-w [(RunType vt) (struct "val" (RunType rt))] (struct "val" (RunType rt))))
 
 ;; Function invocation via c0.y0's `function` / `scoped-function` predicates.
 (deftrait function [params ret]
@@ -191,28 +192,30 @@
   (declmethod invoke-scoped-fn [Node] (RunType ret)))
 
 ;; Statements, statement sequences, and control-flow blocks (continuation-passing style),
-;; parametric on the enclosing function's return type `t`.
+;; parametric on the enclosing function's return type `t`. The `-w` variants run inside
+;; `while` bodies and return `null` on normal exit or `(struct "val" (RunType t))` on
+;; early `return`, ensuring nested `while` loops always self-tail-call via `recur`.
 (deftrait c0-stmt [t]
-  (declmethod exec-stmt [(RunType t)] (RunType t)))
+  (declmethod exec-stmt [(RunType t)] (RunType t))
+  (declmethod exec-stmt-w [(struct "val" (RunType t))] (struct "val" (RunType t))))
 
 (deftrait c0-stmts [t]
   (declmethod exec-stmts [] (RunType t)))
 
 (deftrait c0-stmts-cont [t]
-  (declmethod exec-stmts-cont [(RunType t)] (RunType t)))
+  (declmethod exec-stmts-cont [(RunType t)] (RunType t))
+  (declmethod exec-stmts-cont-w [(struct "val" (RunType t))] (struct "val" (RunType t))))
 
 (deftrait c0-branch [t]
-  (declmethod exec-branch [(RunType t)] (RunType t)))
+  (declmethod exec-branch [(RunType t)] (RunType t))
+  (declmethod exec-branch-w [(struct "val" (RunType t))] (struct "val" (RunType t))))
 
-;; While-loop continuation and self-recursive loop driver (outlined by D0 cycle detection).
-(deftrait while-cont [t]
-  (declmethod run-after-while [] (RunType t)))
-
+;; Self-recursive while-loop driver (outlined by D0 cycle detection into `recur`).
 (deftrait c0-while-step [t]
-  (declmethod step-while [(RunType t) (RunType t)] (RunType t)))
+  (declmethod step-while [(struct "val" (RunType t))] (struct "val" (RunType t))))
 
 (deftrait c0-while-loop [t]
-  (declmethod eval-while [] (RunType t)))
+  (declmethod eval-while [] (struct "val" (RunType t))))
 
 ;; Counts preceding union option definitions to assign 0-based integer tags.
 (deftrait option-index []
@@ -982,10 +985,19 @@
 
 (impl [x vt rt] (c0-assign vt rt) [:expr x]
   (defmethod assign-val [new-val next-cont]
-    (assign-val x new-val next-cont)))
+    (assign-val x new-val next-cont))
+  (defmethod assign-val-w [new-val next-cont]
+    (assign-val-w x new-val next-cont)))
 
 (impl [p vt rt] (c0-assign vt rt) [:deref p]
   (defmethod assign-val [new-val next-cont]
+    (let [ptr (eval p)
+          ignored (call "clojure.lang.RT" "aset"
+                        (get ptr "arr")
+                        (call "clojure.lang.RT" "intCast" (get ptr "idx"))
+                        (coerce-elem vt new-val))]
+      next-cont))
+  (defmethod assign-val-w [new-val next-cont]
     (let [ptr (eval p)
           ignored (call "clojure.lang.RT" "aset"
                         (get ptr "arr")
@@ -995,6 +1007,12 @@
 
 (impl [arr idx vt rt] (c0-assign vt rt) [:element_access arr idx]
   (defmethod assign-val [new-val next-cont]
+    (let [ignored (call "clojure.lang.RT" "aset"
+                        (eval arr)
+                        (call "clojure.lang.RT" "intCast" (eval idx))
+                        (coerce-elem vt new-val))]
+      next-cont))
+  (defmethod assign-val-w [new-val next-cont]
     (let [ignored (call "clojure.lang.RT" "aset"
                         (eval arr)
                         (call "clojure.lang.RT" "intCast" (eval idx))
@@ -1010,30 +1028,45 @@
 
 (impl [s ss t] (c0-stmts-cont t) [s & ss]
   (defmethod exec-stmts-cont [cont]
-    (exec-stmt s (exec-stmts-cont ss cont))))
+    (exec-stmt s (exec-stmts-cont ss cont)))
+  (defmethod exec-stmts-cont-w [cont]
+    (exec-stmt-w s (exec-stmts-cont-w ss cont))))
 
 (impl [t] (c0-stmts-cont t) []
-  (defmethod exec-stmts-cont [cont] cont))
+  (defmethod exec-stmts-cont [cont] cont)
+  (defmethod exec-stmts-cont-w [cont] cont))
 
 (impl [bs t] (c0-branch t) [:block & bs]
   (defmethod exec-branch [cont]
-    (exec-stmts-cont bs cont)))
+    (exec-stmts-cont bs cont))
+  (defmethod exec-branch-w [cont]
+    (exec-stmts-cont-w bs cont)))
 
 (impl [c th el t] (c0-branch t) [:if_else_stmt c th el]
   (defmethod exec-branch [cont]
     (if (eval c)
       (exec-branch th cont)
-      (exec-branch el cont))))
+      (exec-branch el cont)))
+  (defmethod exec-branch-w [cont]
+    (if (eval c)
+      (exec-branch-w th cont)
+      (exec-branch-w el cont))))
 
 (impl [c th t] (c0-branch t) [:if_stmt c th]
   (defmethod exec-branch [cont]
     (if (eval c)
       (exec-branch th cont)
+      cont))
+  (defmethod exec-branch-w [cont]
+    (if (eval c)
+      (exec-branch-w th cont)
       cont)))
 
 (impl [x t] (c0-stmt t) [:return_stmt x]
   (defmethod exec-stmt [cont]
-    (eval x)))
+    (eval x))
+  (defmethod exec-stmt-w [cont]
+    (new (struct "val" (RunType t)) (eval x))))
 
 ;; Mutable variable declaration: backed by a D0 `(mutable (RunType vt))` cell.
 (impl [vt v x rt] (c0-stmt rt) [:vardef vt v x]
@@ -1043,6 +1076,26 @@
               (defmethod eval [] (get cell)))
         (with (impl [avt art] (c0-assign avt art) v
                 (defmethod assign-val [new-val next-cont]
+                  (let! [cell new-val]
+                    next-cont))
+                (defmethod assign-val-w [new-val next-cont]
+                  (let! [cell new-val]
+                    next-cont)))
+          (with (impl [pt] (c0-addr-of pt) v
+                  (defmethod addr-of []
+                    (new (struct "arr" (PtrArrayType vt) "idx" Int64)
+                         cell
+                         0)))
+            cont)))))
+  (defmethod exec-stmt-w [cont]
+    (let [cell (new (mutable (RunType vt)) (eval x))]
+      (with (impl [et] (c0-expr et) v
+              (defmethod eval [] (get cell)))
+        (with (impl [avt art] (c0-assign avt art) v
+                (defmethod assign-val [new-val next-cont]
+                  (let! [cell new-val]
+                    next-cont))
+                (defmethod assign-val-w [new-val next-cont]
                   (let! [cell new-val]
                     next-cont)))
           (with (impl [pt] (c0-addr-of pt) v
@@ -1058,51 +1111,77 @@
     (let [val (eval x)]
       (with (impl [et] (c0-expr et) v
               (defmethod eval [] val))
+        cont)))
+  (defmethod exec-stmt-w [cont]
+    (let [val (eval x)]
+      (with (impl [et] (c0-expr et) v
+              (defmethod eval [] val))
         cont))))
 
 (impl [lx x rt] (c0-stmt rt) [:assign lx x]
   (defmethod exec-stmt [cont]
-    (assign-val lx (eval x) cont)))
+    (assign-val lx (eval x) cont))
+  (defmethod exec-stmt-w [cont]
+    (assign-val-w lx (eval x) cont)))
 
 (impl [x rt] (c0-stmt rt) [:expr_stmt x]
   (defmethod exec-stmt [cont]
+    (let [ignored (eval x)]
+      cont))
+  (defmethod exec-stmt-w [cont]
     (let [ignored (eval x)]
       cont)))
 
 (impl [alias vt rt] (c0-stmt rt) [:type_alias_def alias vt]
   (defmethod exec-stmt [cont]
+    cont)
+  (defmethod exec-stmt-w [cont]
     cont))
 
 (impl [cond body rt] (c0-stmt rt) [:if_stmt cond body]
   (defmethod exec-stmt [cont]
     (if (eval cond)
       (exec-branch body cont)
+      cont))
+  (defmethod exec-stmt-w [cont]
+    (if (eval cond)
+      (exec-branch-w body cont)
       cont)))
 
 (impl [cond then else rt] (c0-stmt rt) [:if_else_stmt cond then else]
   (defmethod exec-stmt [cont]
     (if (eval cond)
       (exec-branch then cont)
-      (exec-branch else cont))))
+      (exec-branch else cont)))
+  (defmethod exec-stmt-w [cont]
+    (if (eval cond)
+      (exec-branch-w then cont)
+      (exec-branch-w else cont))))
 
 ;; Wildcard statement catches `[:while_stmt cond body]` with the whole node intact
 ;; so `eval-while` recurses on the exact `[:while_stmt ...]` node and is outlined
-;; automatically by D0's cycle detector.
+;; automatically by D0's cycle detector into O(1)-stack `recur`.
 (impl [s rt] (c0-stmt rt) s
   (defmethod exec-stmt [cont]
-    (with (impl [any wt] (while-cont wt) any
-            (defmethod run-after-while [] cont))
-      (eval-while s))))
+    (let [wres (eval-while s)]
+      (if (= wres null)
+        cont
+        (get wres "val"))))
+  (defmethod exec-stmt-w [cont]
+    (let [wres (eval-while s)]
+      (if (= wres null)
+        cont
+        wres))))
 
 (impl [w rt] (c0-while-loop rt) w
   (defmethod eval-while []
-    (step-while w (eval-while w) (run-after-while w))))
+    (step-while w (eval-while w))))
 
 (impl [cond body rt] (c0-while-step rt) [:while_stmt cond body]
-  (defmethod step-while [loop-next after-loop]
+  (defmethod step-while [loop-next]
     (if (eval cond)
-      (exec-branch body loop-next)
-      after-loop)))
+      (exec-branch-w body loop-next)
+      null)))
 
 ;; ## Root Entry Points
 
