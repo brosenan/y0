@@ -29,21 +29,21 @@ Full IDE language support for **C0**, powered by [`y0lsp`](../../lsp/README.md) 
 
 ## Building & Packaging from Source
 
-From the repository root:
+From the repository root, run the rebuild script:
 
 ```bash
-# 1. Build y0lsp.jar and d0-compile.jar (if updated)
-./lsp/build.sh
-(cd d0 && lein uberjar)
+# Rebuild the .vsix (automatically rebuilds y0lsp.jar / d0-compile.jar if their sources changed)
+./editors/vscode/build.sh
 
-# 2. Install extension dependencies and package a self-contained .vsix
-cd editors/vscode
-npm install
-npm run package
+# Rebuild and immediately install into VS Code
+./editors/vscode/build.sh --install
+
+# Force rebuilding y0lsp.jar and d0-compile.jar as well
+./editors/vscode/build.sh --rebuild-jars --install
 ```
 
-Install the generated `.vsix` in VS Code:
+You can also install the generated `.vsix` manually:
 
 ```bash
-code --install-extension editors/vscode/c0-lang-0.1.0.vsix
+code --install-extension editors/vscode/c0-lang-0.1.0.vsix --force
 ```

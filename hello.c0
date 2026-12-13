@@ -1,5 +1,28 @@
 import io = io;
 
+java_func string uint64_to_str(uint64 v) = java.lang.String.valueOf;
+
 void main([]string args) {
     io::println("Hello, world");
+
+    uint64 n = 1000;
+    []uint64 primes = new [n];
+    uint64 i = 0;
+    uint64 candidate = 2;
+    while (i < n) {
+        uint64 j = 0;
+        bool is_prime = true;
+        while (j < i && is_prime) {
+            if (candidate % primes[j] == 0) {
+                is_prime = false;
+            }
+            j = j + 1;
+        }
+        if (is_prime) {
+            io::println(uint64_to_str(candidate));
+            primes[i] = candidate;
+            i = i+1;
+        }
+        candidate = candidate + 1;
+    }
 }

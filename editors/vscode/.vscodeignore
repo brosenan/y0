@@ -2,6 +2,7 @@
 .vscode-test/**
 src/**
 scripts/**
+build.sh
 node_modules/**
 tsconfig.json
 **/*.map

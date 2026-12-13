@@ -74,6 +74,10 @@
         {
           "name": "keyword.declaration.c0",
           "match": "\\b(type|struct|union|var|lambda|java_func|java_type)\\b"
+        },
+        {
+          "name": "keyword.operator.new.c0",
+          "match": "\\bnew\\b"
         }
       ]
     },
@@ -140,7 +144,7 @@
     "function-calls": {
       "patterns": [
         {
-          "match": "\\b(?!(?:if|else|while|return|case|default|import|type|struct|union|var|lambda|java_func|java_type|len|int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64|bool|string|void|true|false|null)\\b)([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()",
+          "match": "\\b(?!(?:if|else|while|return|case|default|import|type|struct|union|var|lambda|java_func|java_type|len|new|int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64|bool|string|void|true|false|null)\\b)([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()",
           "captures": {
             "1": { "name": "entity.name.function.c0" }
           }
