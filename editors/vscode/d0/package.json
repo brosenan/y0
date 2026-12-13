@@ -1,0 +1,113 @@
+{
+  "name": "d0-lang",
+  "displayName": "D0 Language Support",
+  "description": "Language support for D0 (dynamic semantics language) powered by y0lsp: syntax highlighting, diagnostics, hover, go-to-definition, document highlights, and semantic tokens.",
+  "version": "0.1.0",
+  "publisher": "y0-lang",
+  "license": "EPL-2.0",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/brosenan/y0"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "d0",
+    "y0",
+    "lsp",
+    "language-server",
+    "dynamic-semantics"
+  ],
+  "activationEvents": [
+    "onLanguage:d0"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "d0",
+        "aliases": [
+          "D0",
+          "d0"
+        ],
+        "extensions": [
+          ".d0"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.svg",
+          "dark": "./icon.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "d0",
+        "scopeName": "source.d0",
+        "path": "./syntaxes/d0.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "d0.restartServer",
+        "title": "D0: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "D0",
+      "properties": {
+        "d0.javaPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Java executable. When empty, uses $JAVA_HOME/bin/java if set, otherwise 'java' on PATH."
+        },
+        "d0.lspJarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to y0lsp.jar. When empty, uses the bundled server/y0lsp.jar."
+        },
+        "d0.languageDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to the D0 language directory containing lang-conf.edn and d0.y0. When empty, uses the bundled lang/ directory."
+        },
+        "d0.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and the D0 language server (y0lsp)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "typecheck": "tsc --noEmit",
+    "bundle-assets": "bash scripts/bundle-assets.sh",
+    "vscode:prepublish": "npm run bundle-assets && npm run typecheck && npm run compile",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.32.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "undici": "^6.21.1"
+  }
+}

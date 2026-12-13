@@ -1,6 +1,6 @@
 # C0 Language Support for Visual Studio Code
 
-Full IDE language support for **C0**, powered by [`y0lsp`](../../lsp/README.md) (declarative static semantics in $y_0$) and [`d0`](../../d0/) (dynamic semantics compiler to JVM bytecode).
+Full IDE language support for **C0**, powered by [`y0lsp`](../../../lsp/README.md) (declarative static semantics in $y_0$) and [`d0`](../../../d0/) (dynamic semantics compiler to JVM bytecode).
 
 ## Features
 
@@ -33,17 +33,17 @@ From the repository root, run the rebuild script:
 
 ```bash
 # Rebuild the .vsix (automatically rebuilds y0lsp.jar / d0-compile.jar if their sources changed)
-./editors/vscode/build.sh
+./editors/vscode/c0/build.sh
 
 # Rebuild and immediately install into VS Code
-./editors/vscode/build.sh --install
+./editors/vscode/c0/build.sh --install
 
 # Force rebuilding y0lsp.jar and d0-compile.jar as well
-./editors/vscode/build.sh --rebuild-jars --install
+./editors/vscode/c0/build.sh --rebuild-jars --install
 ```
 
 You can also install the generated `.vsix` manually:
 
 ```bash
-code --install-extension editors/vscode/c0-lang-0.1.0.vsix --force
+code --install-extension editors/vscode/c0/c0-lang-0.1.0.vsix --force
 ```

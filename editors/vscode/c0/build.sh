@@ -2,7 +2,7 @@
 set -euo pipefail
 
 EXT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$EXT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$EXT_DIR/../../.." && pwd)"
 
 LSP_JAR="$REPO_ROOT/lsp/bin/y0lsp.jar"
 COMPILER_JAR="$REPO_ROOT/d0/target/d0-compile.jar"
@@ -12,7 +12,7 @@ INSTALL_EXT=false
 
 usage() {
   cat <<'EOF'
-Usage: ./editors/vscode/build.sh [options]
+Usage: ./editors/vscode/c0/build.sh [options]
 
 Rebuilds the self-contained C0 VS Code extension (.vsix) from the latest
 C0 language definition (lang-conf.edn, c0.y0, c0.d0, stdlib, runtime).

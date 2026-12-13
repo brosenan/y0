@@ -1,0 +1,149 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "D0",
+  "scopeName": "source.d0",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#edn-keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#operators" },
+    { "include": "#numbers" },
+    { "include": "#associated-types" }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.semicolon.d0",
+      "match": ";.*$"
+    },
+    "strings": {
+      "name": "string.quoted.double.d0",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.d0",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<=\\()\\s*(ns)\\s+([^\\s()\\[\\]{}\";,]+)",
+          "captures": {
+            "1": { "name": "keyword.control.namespace.d0" },
+            "2": { "name": "entity.name.namespace.d0" }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(deftrait)\\s+([a-z0-9-]+)",
+          "captures": {
+            "1": { "name": "keyword.declaration.d0" },
+            "2": { "name": "entity.name.type.interface.d0" }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(decltype|deftype)\\s+([A-Z][a-zA-Z0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.d0" },
+            "2": { "name": "entity.name.type.d0" }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(declmethod|defmethod|root-expr)\\s+([^\\s()\\[\\]{}\";,]+)",
+          "captures": {
+            "1": { "name": "keyword.declaration.d0" },
+            "2": { "name": "entity.name.function.d0" }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(declconst|defconst)\\s+([^\\s()\\[\\]{}\";,]+)",
+          "captures": {
+            "1": { "name": "keyword.declaration.d0" },
+            "2": { "name": "variable.other.constant.d0" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.declaration.d0",
+          "match": "(?<=\\()\\s*(deftrait|decltype|declmethod|declconst|impl|deftype|defmethod|defconst|match-def|root-expr)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.control.d0",
+          "match": "(?<=\\()\\s*(let!|let|if|with|fn|apply)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.other.d0",
+          "match": "(?<=\\()\\s*(call|const|literal-name|literal|new|get)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "edn-keywords": {
+      "name": "constant.other.keyword.d0",
+      "match": "(?<=[\\s()\\[\\]{}]|^):[^\\s()\\[\\]{}\";,]+"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)(Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Float32|Float64|String|Bool|Node)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "storage.type.composite.d0",
+          "match": "(?<=\\()\\s*(tuple|struct|java|mutable|Fn)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "variable.language.this.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)this(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "constant.language.boolean.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)(true|false)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "constant.language.null.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)null(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.operator.rest.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)&(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.d0",
+          "match": "(?<=\\()\\s*(not=|>=|<=|rem|min|max|and|or|not|[+\\-*/=><])(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "constant.numeric.integer.d0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)-?(?:0|[1-9][0-9]*)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "associated-types": {
+      "name": "entity.name.type.d0",
+      "match": "(?<=\\()\\s*([A-Z][a-zA-Z0-9]*)(?=[\\s()\\[\\]{}\";,]|$)"
+    }
+  }
+}

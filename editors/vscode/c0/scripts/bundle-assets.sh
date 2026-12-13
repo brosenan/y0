@@ -2,7 +2,7 @@
 set -euo pipefail
 
 EXT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REPO_ROOT="$(cd "$EXT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$EXT_DIR/../../.." && pwd)"
 
 SERVER_DIR="$EXT_DIR/server"
 LANG_DIR="$EXT_DIR/lang"

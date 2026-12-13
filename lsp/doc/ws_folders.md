@@ -93,5 +93,29 @@ automatically.
     (exists? ws-path) => false
     (exists? stdlib-path) => true)
    (shutdown)))
+
+```
+Opening a file in a subdirectory also adds its parent directory to the search
+path (after workspace folders), so modules inside nested directories (such as
+`d0/examples/c0.d0`) resolve cleanly even when the workspace root is higher up.
+```clojure
+(fact
+ (let [{:keys [notify send shutdown]}
+       (addon-test "ws-folders" "init"
+                   (->> (fn [{:keys [lang-map]} {:keys [name]}]
+                          (let [{:keys [resolve]} (get lang-map "c0")]
+                            (str (unwrap-status (resolve name)))))
+                        (add-req-handler "test")))
+       ws-path (io/file "/workspace/helper.c0")
+       sub-path (io/file "/workspace/sub/helper.c0")]
+   (send "initialize" {:workspace-folders [{:uri "file:///workspace"}]})
+   (notify "textDocument/didOpen"
+           {:text-document {:uri "file:///workspace/sub/main.c0"
+                            :text ""}})
+   (send "test" {:name "helper"}) => "/workspace/sub/helper.c0"
+   (provided
+    (exists? ws-path) => false
+    (exists? sub-path) => true)
+   (shutdown)))
 ```
 

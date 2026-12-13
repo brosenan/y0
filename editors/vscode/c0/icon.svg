@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="c0-yellow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EBB800"/>
+      <stop offset="100%" stop-color="#C99200"/>
+    </linearGradient>
+  </defs>
+  <!-- Uppercase C: clean geometric arc -->
+  <path
+    d="M 146 62 A 68 68 0 1 0 146 154"
+    fill="none"
+    stroke="url(#c0-yellow)"
+    stroke-width="26"
+    stroke-linecap="round"/>
+  <!-- Subscript 0: crisp geometric oval, cleanly separated from C -->
+  <ellipse
+    cx="202"
+    cy="182"
+    rx="26"
+    ry="38"
+    fill="none"
+    stroke="url(#c0-yellow)"
+    stroke-width="17"/>
+</svg>
