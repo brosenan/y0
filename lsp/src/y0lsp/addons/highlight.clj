@@ -12,11 +12,14 @@
                 (-> {:document-highlight-provider true}
                     merge-server-capabilities)
                 (->> (fn [_ctx {:keys [text-document node]}]
-                       (let [defs (get-all-defs node)
+                       (let [own-refs (get-refs node)
+                             defs (concat (get-all-defs node)
+                                          (when (seq own-refs) [node]))
                              refs (->> defs (mapcat get-refs))]
                          (->> (concat defs refs)
                               (map node-location)
                               (filter #(= (:uri %) (:uri text-document)))
-                              (map #(dissoc % :uri)))))
+                              (map #(dissoc % :uri))
+                              distinct)))
                      add-node-and-lss-to-doc-pos
                      (add-req-handler "textDocument/documentHighlight")))

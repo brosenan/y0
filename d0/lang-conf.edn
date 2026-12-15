@@ -43,9 +43,24 @@
                     .class-name {:token-type "interface"
                                  :hover "Trait"
                                  :hover-md "**Trait**"}
+                    .trait-name {:token-type "interface"
+                                 :hover (str (with-pred [trait-name :params]
+                                               ["Trait parameters:" :params]))
+                                 :hover-md (str (with-pred [trait-name :params]
+                                                  ["Trait parameters: `" :params "`"]))}
                     .type-name {:token-type "type"
                                 :hover "Associated type"
                                 :hover-md "**Associated type**"}
+                    .type-decl {:token-type "type"
+                                :hover (str (with-pred [type-decl :trait]
+                                              ["Associated type of trait" :trait]))
+                                :hover-md (str (with-pred [type-decl :trait]
+                                                 ["Associated type of trait `" :trait "`"]))}
+                    .const-decl {:token-type "property"
+                                 :hover (str (with-pred [const-decl :trait]
+                                               ["Constant of trait" :trait]))
+                                 :hover-md (str (with-pred [const-decl :trait]
+                                                  ["Constant of trait `" :trait "`"]))}
                     .method-param-type {:token-type "parameter"
                                         :hover (str (with-pred [method-param-type :type]
                                                       ["Parameter type:" :type]))
@@ -56,9 +71,5 @@
                                                 ["Method:" :params "->" :ret]))
                                   :hover-md (str (with-pred [method-decl :params :ret]
                                                    ["Method: `" :params "` -> `" :ret "`"]))}
-                    .trait {:hover (str (with-pred [trait :name :args]
-                                          ["Trait:" :name]))
-                            :hover-md (str (with-pred [trait :name :args]
-                                             ["Trait: `" :name "`"]))}
                     null {:token-type nil}
                     this {:token-type nil}]}}

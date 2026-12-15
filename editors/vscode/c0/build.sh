@@ -104,12 +104,16 @@ echo "==> Bundling assets and packaging VSIX..."
 npm run package
 
 VSIX_PATH="$(node -p "const p = require('./package.json'); \`\${p.name}-\${p.version}.vsix\`")"
+EXT_ID="$(node -p "const p = require('./package.json'); \`\${p.publisher}.\${p.name}\`")"
 echo "==> Built: $EXT_DIR/$VSIX_PATH"
 
 if [[ "$INSTALL_EXT" == true ]]; then
-  echo "==> Installing extension into VS Code..."
+  echo "==> Reinstalling $EXT_ID into VS Code..."
+  code --uninstall-extension "$EXT_ID" >/dev/null 2>&1 || true
   code --install-extension "$EXT_DIR/$VSIX_PATH" --force
+  echo "Reload your VS Code window (Command Palette -> 'Developer: Reload Window') to activate the updated extension."
 else
   echo "To install in VS Code, run:"
+  echo "  code --uninstall-extension \"$EXT_ID\" || true"
   echo "  code --install-extension \"$EXT_DIR/$VSIX_PATH\" --force"
 fi

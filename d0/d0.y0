@@ -24,11 +24,22 @@
      (assert (given (def-tree-nodes params)
                     (given (fact (tree-node d0.core/this))
                            (trait-decls decls))))
+     (def-trait-name name params)
      (def-trait-decls name decls)
      (fact (trait-decls-list name decls))
-     (fact (d0.pred/trait name params decls))
+     (fact (d0.pred/trait name params decls)))
+
+(all [name params]
+     (def-trait-name name params) =>
+     (fact (trait-name name params))
      (all [args] (trait (name & args) name args) <-
+          (exist [n]
+                 (= ? (n & args))
+                 (trait-name n params))
           (trait-args args params name)))
+
+(all [name params]
+     (trait-name name params ! name "is not a trait"))
 
 (all [name params decls]
      (d0.pred/trait name params decls
@@ -49,10 +60,13 @@
 (all [] (trait-params []))
 
 (all [p ps] (def-tree-nodes [p & ps]) =>
+     (def-tree-node p)
+     (def-tree-nodes ps))
+
+(all [p] (def-tree-node p) =>
      (fact (tree-node p))
      (fact (expression p ! p "is a tree-node placeholder, not an expression"))
-     (all [map] (tree-node-pattern p map []))
-     (def-tree-nodes ps))
+     (all [map] (tree-node-pattern p map [])))
 
 ;; #### Trait args
 (all [as ps tr] (trait-args as ps tr ! as "are not valid trait args for trait" tr))
@@ -75,7 +89,13 @@
 
 (all [d] (def-local-trait-decl d) =>)
 (all [t] (def-local-trait-decl (d0.core/decltype t)) =>
+     (def-local-decltype t))
+(all [t] (def-local-decltype t) =>
+     (fact (type-decl t :local))
      (all [node] (type (t node)) <-
+          (exist [t']
+                 (= ? (t' node))
+                 (type-decl t' :local))
           (tree-node node)))
 
 (all [decl] (trait-decl decl ! "invalid trait declaration" decl))
@@ -105,11 +125,21 @@
      (def-trait-decls tr-name ds))
 (all [tr-name t]
      (def-trait-decl tr-name (d0.core/decltype t)) =>
+     (def-decltype t tr-name))
+(all [t tr-name]
+     (def-decltype t tr-name) =>
+     (fact (type-decl t tr-name))
      (all [node] (type (t node)) <-
+          (exist [t']
+                 (= ? (t' node))
+                 (type-decl t' tr-name))
           (tree-node node))
      (fact (d0.pred/decltype t tr-name)))
 (all [tr-name name params ret]
      (def-trait-decl tr-name (d0.core/declmethod name params ret)) =>
+     (def-declmethod name tr-name params ret))
+(all [name tr-name params ret]
+     (def-declmethod name tr-name params ret) =>
      (fact (method-decl name params ret))
      (fact (d0.pred/declmethod name tr-name params ret)))
 
@@ -118,10 +148,24 @@
      (inspect name :symbol ! "Invalid constant name." name "is not a symbol"))
 
 (all [tr-name name] (def-trait-decl tr-name (d0.core/declconst name)) =>
-     (all [n] (const-expr (name n)))
+     (def-declconst name tr-name))
+(all [name tr-name] (def-declconst name tr-name) =>
+     (fact (const-decl name tr-name))
+     (all [n] (const-expr (name n)) <-
+          (exist [c]
+                 (= ? (c n))
+                 (const-decl c tr-name)))
      (all [n] (expression (name n)) <-
+          (exist [c]
+                 (= ? (c n))
+                 (const-decl c tr-name))
           (tree-node n ! "referencing constant" name))
      (fact (d0.pred/declconst name tr-name)))
+
+(all [t tr-name]
+     (type-decl t tr-name ! t "is not a declared associated type"))
+(all [name tr-name]
+     (const-decl name tr-name ! name "is not a declared constant"))
 
 (all [t tr-name]
      (d0.pred/decltype t tr-name ! t "is not a declared associated type"))
@@ -180,6 +224,8 @@
                       ! "Definition of type" ta "matches the wrong declaration" decl)
                    (= ta' ta
                       ! "Expected definition of type" ta' "but found definition for type" ta "instead")
+                   (exist [tr-name]
+                          (type-decl ta tr-name))
                    (type t ! "in definition of" ta))))
 
 ;; ### Method Definition
@@ -191,6 +237,7 @@
                    (= decl (d0.core/declmethod name' param-types ret-type)
                       ! "Definition for method" name "matches the wrong declaration" decl)
                    (= name name' ! "Expected definition of method" name' "but got definition for" name)
+                   (method-decl name param-types ret-type)
                    (method-params-for-types params param-types ! "in definition of method" name)
                    (given (def-method-params params param-types)
                           (expression expr ! "in definition of method" name)))))
@@ -212,8 +259,12 @@
 
 (all [p ps]
      (def-params [p & ps]) =>
-     (fact (expression p))
+     (def-expr-var p)
      (def-params ps))
+
+(all [v]
+     (def-expr-var v) =>
+     (fact (expression v)))
 
 (all [t]
      (param-kind t :val))
@@ -222,15 +273,15 @@
 (all [p ps t ts k]
      (def-method-params [p & ps] [t & ts]) =>
      (assert! (param-kind t k))
-     (def-method-param k p)
+     (def-method-param p k)
      (def-method-params ps ts))
 
 (all [p]
-     (def-method-param :val p) =>
+     (def-method-param p :val) =>
      (fact (expression p)))
 
 (all [p]
-     (def-method-param :node p) =>
+     (def-method-param p :node) =>
      (fact (tree-node p))
      (fact (expression p ! p "is a tree-node placeholder, not an expression")))
 
@@ -244,7 +295,9 @@
                       ! "Misplaced constant definition for" name
                       "does not match declaration" decl)
                    (= name name' ! "Expected definition for constant" name' "but" name
-                      "was defined")))
+                      "was defined")
+                   (exist [tr-name]
+                          (const-decl name tr-name))))
      (const-expr expr ! "in definition of constant" name)
      (expression expr))
 
@@ -267,10 +320,13 @@
 (all [v] (free-var v ! v "is not a free variable"))
 
 (all [v vs] (def-free-vars [v & vs]) =>
+     (def-free-var v)
+     (def-free-vars vs))
+
+(all [v] (def-free-var v) =>
      (fact (free-var v))
      (all [vs] (form-header v :any vs [v & vs]))
-     (fact (symbol-pattern v :any [v]))
-     (def-free-vars vs))
+     (fact (symbol-pattern v :any [v])))
 
 ;; ### Tree node patterns
 (all [p m vs] (tree-node-pattern p m vs) <-
@@ -466,7 +522,7 @@
      (let-bindings [var vexpr & bindings] expr) <-
      (inspect var :symbol ! "Invalid variable name" var "(symbol expected) in binding of let expression")
      (expression vexpr ! "in binding of variable" var)
-     (given (fact (expression var))
+     (given (def-expr-var var)
             (let-bindings bindings expr)))
 (all [expr] (let-bindings [] expr) <-
      (expression expr))
@@ -512,14 +568,14 @@
 (all [p ps expr]
      (fn-params [p & ps] expr) <-
      (inspect p :symbol ! "Invalid lambda parameter name" p "(symbol expected)")
-     (given (fact (expression p))
+     (given (def-expr-var p)
             (fn-params ps expr)))
 (all [ps expr]
      (fn-params [d0.core/& & ps] expr) <-
      (exist [p]
             (= ps [p] ! "Expected exactly one parameter name after &, but got" ps)
             (inspect p :symbol ! "Invalid variadic lambda parameter name" p "(symbol expected)")
-            (given (fact (expression p))
+            (given (def-expr-var p)
                    (expression expr))))
 (all [expr]
      (fn-params [] expr) <-
@@ -650,7 +706,7 @@
 ;; ## Root Expressions
 (all [name node params expr]
      (d0.core/root-expr name [node & params] expr) =>
-     (assert (given (fact (tree-node node))
+     (assert (given (def-tree-node node)
                     (given (def-params params)
                            (expression expr))))
      (fact (d0.pred/root-expr name node params expr)))
