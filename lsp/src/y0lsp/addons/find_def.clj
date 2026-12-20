@@ -13,7 +13,7 @@
                 (->> {:definition-provider true}
                      merge-server-capabilities)
                 (->> (fn [_ctx {:keys [node]}]
-                       (let [d (-> node get-all-defs first)]
+                       (let [d (->> node get-all-defs (filter #(some? (-> % meta :path))) first)]
                          (if (nil? d)
                            nil
                            (node-location d))))

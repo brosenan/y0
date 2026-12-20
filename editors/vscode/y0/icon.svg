@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="y0-green" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="225">
+      <stop offset="0%" stop-color="#229600"/>
+      <stop offset="50%" stop-color="#1d8300"/>
+      <stop offset="100%" stop-color="#145c00"/>
+    </linearGradient>
+  </defs>
+  <!-- Lowercase y: clean geometric strokes with seamless userSpaceOnUse gradient -->
+  <path
+    d="M 42 56 L 98 152"
+    fill="none"
+    stroke="url(#y0-green)"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round"/>
+  <path
+    d="M 148 56 L 90 176 C 80 197 66 208 46 208"
+    fill="none"
+    stroke="url(#y0-green)"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round"/>
+  <!-- Subscript 0: crisp geometric oval matching c0 icon proportions -->
+  <ellipse
+    cx="196"
+    cy="184"
+    rx="26"
+    ry="38"
+    fill="none"
+    stroke="url(#y0-green)"
+    stroke-width="17"/>
+</svg>

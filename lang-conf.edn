@@ -255,19 +255,25 @@
             :decorate :true
             ;; Language stylesheet
             :stylesheet [{}
-                         .bound-var-ref {:token-type "variable"
+                         .bound-var-decl {:token-type "typeParameter"
+                                          :hover "Bound variable"
+                                          :hover-md "**Bound variable**"}
+                         .bound-var-ref {:token-type "typeParameter"
                                          :hover "Bound variable"
                                          :hover-md "**Bound variable**"}
-                         .meta-var-ref {:token-type "typeParameter"
+                         .meta-var-decl {:token-type "enumMember"
+                                         :hover "Meta-variable"
+                                         :hover-md "**Meta-variable**"}
+                         .meta-var-ref {:token-type "enumMember"
                                         :hover "Meta-variable"
                                         :hover-md "**Meta-variable**"}
                          .pred-ref {:token-type "function"
                                     :hover (str (with-pred [pred-ref :arity]
-                                                  ["Predicate (arity" :arity ")"]))
+                                                  ["Predicate of arity" :arity]))
                                     :hover-md (str (with-pred [pred-ref :arity]
-                                                     ["Predicate (arity `" :arity "`)"]))}
+                                                     ["**Predicate** of arity" :arity]))}
                          .builtin-ref {:token-type "keyword"
                                        :hover (str (with-pred [builtin-ref :arity]
-                                                     ["Built-in predicate (arity" :arity ")"]))
+                                                     ["Built-in predicate of arity" :arity]))
                                        :hover-md (str (with-pred [builtin-ref :arity]
-                                                        ["Built-in predicate (arity `" :arity "`)"]))}]}}
+                                                        ["**Built-in predicate** of arity" :arity]))}]}}

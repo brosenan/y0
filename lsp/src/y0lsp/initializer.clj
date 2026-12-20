@@ -32,13 +32,24 @@
     (:ok status)
     (assoc m :err (:err status))))
 
+(defn- infer-open-lang [lang-map path]
+  (first (for [[lang {:keys [match]}] lang-map
+               :when (and (not= lang "y0")
+                          (match path))]
+           lang)))
+
 (defn module-loader [{:keys [lang-map]}]
   (fn [m]
-    (-> m
-        (load-module lang-map)
-        (replace-error m)
-        add-index
-        (assoc :semantic-errs (atom nil)))))
+    (let [m (if (and (:is-open m) (nil? (:lang m)))
+              (if-let [lang (infer-open-lang lang-map (:path m))]
+                (assoc m :lang lang)
+                m)
+              m)]
+      (-> m
+          (load-module lang-map)
+          (replace-error m)
+          add-index
+          (assoc :semantic-errs (atom nil))))))
 
 (defn module-evaluator [apply-statements]
   (fn [ps {:keys [statements semantic-errs is-open]}]

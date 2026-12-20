@@ -17,6 +17,7 @@
                                           (when (seq own-refs) [node]))
                              refs (->> defs (mapcat get-refs))]
                          (->> (concat defs refs)
+                              (filter #(some? (-> % meta :path)))
                               (map node-location)
                               (filter #(= (:uri %) (:uri text-document)))
                               (map #(dissoc % :uri))

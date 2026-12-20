@@ -1,0 +1,108 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Y0",
+  "scopeName": "source.y0",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#operators" },
+    { "include": "#edn-keywords" },
+    { "include": "#constants" },
+    { "include": "#numbers" }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.semicolon.y0",
+      "match": ";.*$"
+    },
+    "strings": {
+      "name": "string.quoted.double.y0",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.y0",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<=\\()\\s*(ns)\\s+([^\\s()\\[\\]{}\";,]+)",
+          "captures": {
+            "1": { "name": "keyword.control.namespace.y0" },
+            "2": { "name": "entity.name.namespace.y0" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.declaration.y0",
+          "match": "(?<=\\()\\s*(all|fact|export|import)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.control.y0",
+          "match": "(?<=\\()\\s*(assert!|assert|exist|given|with-meta|trace)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.y0",
+          "match": "(?<=\\()\\s*(=|inspect|replace-meta|to-list|to-vec|symbolize|length|re-match|symbol-name)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.rule.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)(<-|=>)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.operator.explanation.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)(!\\?|!|\\?)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "keyword.operator.rest.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)&(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "edn-keywords": {
+      "name": "constant.other.keyword.y0",
+      "match": "(?<=[\\s()\\[\\]{}]|^):[^\\s()\\[\\]{}\";,]+"
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)(true|false)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "constant.language.nil.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)nil(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)(?=[\\s()\\[\\]{}\";,]|$)"
+        },
+        {
+          "name": "constant.numeric.integer.y0",
+          "match": "(?<=[\\s()\\[\\]{}]|^)-?(?:0|[1-9][0-9]*)(?=[\\s()\\[\\]{}\";,]|$)"
+        }
+      ]
+    }
+  }
+}
