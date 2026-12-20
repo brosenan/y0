@@ -1,0 +1,1288 @@
+(ns y0
+  (:declare y0.lang))
+
+;; # $y_0$ Defined in $y_0$
+;;
+;; This module defines the static semantics of the $y_0$ language itself,
+;; written in $y_0$. Target `.y0` files are parsed using `:root-namespace "y0.lang"`
+;; (configured under `"y0-lang"` in `lang-conf.edn`) so that object-level $y_0$
+;; forms (`y0.lang/all`, `y0.lang/fact`, `y0.lang/assert`, etc.) are analyzed by
+;; the rules in this module rather than being executed directly by the host $y_0$
+;; interpreter.
+
+;; ## Lexical Scopes and Symbol Comparison
+;;
+;; Because $y_0$ allows inner `all`, `exist`, `export`, and `with-meta` blocks to
+;; shadow outer variable names, variable scopes are represented as lists of bound
+;; symbols rather than global facts (avoiding `predstore` duplicate-rule
+;; collisions on shadowed names).
+
+;; `same-sym` / `eq-sym` provide a total, collision-free symbol equality check
+;; returning `:yes` or `:no` by introducing a temporary local fact inside `given`.
+(all [x] (same-sym x :no))
+
+(all [s x res]
+     (eq-sym s x res) <-
+     (given (fact (same-sym s :yes))
+            (same-sym x res)))
+
+;; `in-scope` checks whether `sym` appears in the list `scope`, binding `res` to
+;; `:yes` or `:no`.
+(all [scope sym res] (in-scope scope sym res ! "Invalid scope" scope))
+(all [v vs sym res]
+     (in-scope (v & vs) sym res) <-
+     (exist [eq]
+            (eq-sym v sym eq)
+            (in-scope-cont eq vs sym res)))
+(all [sym] (in-scope () sym :no))
+
+(all [eq vs sym res] (in-scope-cont eq vs sym res ! "Invalid equality result" eq))
+(all [vs sym] (in-scope-cont :yes vs sym :yes))
+(all [vs sym res]
+     (in-scope-cont :no vs sym res) <-
+     (in-scope vs sym res))
+
+;; `prepend-vec` prepends all symbols from a binding vector onto a scope list.
+(all [vec scope out] (prepend-vec vec scope out ! "Expected a vector, got" vec))
+(all [v vs scope out]
+     (prepend-vec [v & vs] scope out) <-
+     (exist [rest]
+            (prepend-vec vs scope rest)
+            (= out (v & rest))))
+(all [scope] (prepend-vec [] scope scope))
+
+;; `is-y0-sym` checks whether `x` is a specific symbol in `y0.lang` identified by
+;; its string name (avoiding literal `y0.lang/!`, `y0.lang/?`, `y0.lang/!?`, or
+;; `y0.lang/&` tokens inside this file so `y0.y0` cleanly validates itself).
+(all [x name res]
+     (is-y0-sym x name res) <-
+     (exist [target]
+            (symbolize "y0.lang" [name] target)
+            (eq-sym target x res)))
+
+;; ## Splitting Goals and Heads on `!`
+;;
+;; In $y_0$, `!` separates the core goal/head from its why-not explanation.
+;; `split-bang` splits a list `xs` at the first top-level `y0.lang/!`, returning
+;; `before` (the list before `!`) and `after` (`:none` or `[:some expl]`).
+(all [xs before after]
+     (split-bang xs before after ! "Expected a list, got" xs))
+(all [x xs before after]
+     (split-bang (x & xs) before after) <-
+     (exist [is-bang]
+            (is-y0-sym x "!" is-bang)
+            (split-bang-cont is-bang x xs before after)))
+(fact (split-bang () () :none))
+
+(all [flag x xs before after]
+     (split-bang-cont flag x xs before after ! "Invalid split-bang flag" flag))
+(all [x xs]
+     (split-bang-cont :yes x xs () [:some xs]))
+(all [x xs before after]
+     (split-bang-cont :no x xs before after) <-
+     (exist [rest]
+            (split-bang xs rest after)
+            (= before (x & rest))))
+
+;; ## Reserved Keywords and Built-in Predicates
+
+;; `reserved-keyword` classifies $y_0$ special syntax keywords that cannot be
+;; used as user predicate names.
+(all [sym] (reserved-keyword sym :no))
+(fact (reserved-keyword y0.lang/all :yes))
+(fact (reserved-keyword y0.lang/fact :yes))
+(fact (reserved-keyword y0.lang/assert :yes))
+(fact (reserved-keyword y0.lang/assert! :yes))
+(fact (reserved-keyword y0.lang/with-meta :yes))
+(fact (reserved-keyword y0.lang/exist :yes))
+(fact (reserved-keyword y0.lang/given :yes))
+(fact (reserved-keyword y0.lang/export :yes))
+(fact (reserved-keyword y0.lang/import :yes))
+(fact (reserved-keyword y0.lang/trace :yes))
+(fact (reserved-keyword y0.lang/<- :yes))
+(fact (reserved-keyword y0.lang/=> :yes))
+
+;; Special check for punctuation-like keywords (`!`, `?`, `!?`, `&`) via
+;; `is-y0-sym` so they never appear literally in `y0.y0` rule heads.
+(all [sym res]
+     (is-reserved sym res) <-
+     (exist [r1]
+            (reserved-keyword sym r1)
+            (is-reserved-1 r1 sym res)))
+
+(all [r sym res] (is-reserved-1 r sym res ! "Invalid flag" r))
+(all [sym] (is-reserved-1 :yes sym :yes))
+(all [sym res]
+     (is-reserved-1 :no sym res) <-
+     (exist [r2]
+            (is-y0-sym sym "!" r2)
+            (is-reserved-2 r2 sym res)))
+
+(all [r sym res] (is-reserved-2 r sym res ! "Invalid flag" r))
+(all [sym] (is-reserved-2 :yes sym :yes))
+(all [sym res]
+     (is-reserved-2 :no sym res) <-
+     (exist [r3]
+            (is-y0-sym sym "?" r3)
+            (is-reserved-3 r3 sym res)))
+
+(all [r sym res] (is-reserved-3 r sym res ! "Invalid flag" r))
+(all [sym] (is-reserved-3 :yes sym :yes))
+(all [sym res]
+     (is-reserved-3 :no sym res) <-
+     (exist [r4]
+            (is-y0-sym sym "!?" r4)
+            (is-reserved-4 r4 sym res)))
+
+(all [r sym res] (is-reserved-4 r sym res ! "Invalid flag" r))
+(all [sym] (is-reserved-4 :yes sym :yes))
+(all [sym res]
+     (is-reserved-4 :no sym res) <-
+     (is-y0-sym sym "&" res))
+
+;; `builtin-pred` maps each of the 9 built-in $y_0$ predicates to `[:yes arity]`
+;; and all other symbols to `:no`.
+(all [sym] (builtin-pred sym :no))
+(fact (builtin-pred y0.lang/= [:yes 2]))
+(fact (builtin-pred y0.lang/inspect [:yes 2]))
+(fact (builtin-pred y0.lang/replace-meta [:yes 3]))
+(fact (builtin-pred y0.lang/to-list [:yes 2]))
+(fact (builtin-pred y0.lang/to-vec [:yes 2]))
+(fact (builtin-pred y0.lang/symbolize [:yes 3]))
+(fact (builtin-pred y0.lang/length [:yes 2]))
+(fact (builtin-pred y0.lang/re-match [:yes 2]))
+(fact (builtin-pred y0.lang/symbol-name [:yes 2]))
+
+;; Valid type-kind keywords accepted by `(inspect term kind)`.
+(all [k] (valid-inspect-kind k ! k "is not a valid inspect kind"))
+(fact (valid-inspect-kind :int))
+(fact (valid-inspect-kind :float))
+(fact (valid-inspect-kind :bool))
+(fact (valid-inspect-kind :string))
+(fact (valid-inspect-kind :symbol))
+(fact (valid-inspect-kind :keyword))
+(fact (valid-inspect-kind :vector))
+(fact (valid-inspect-kind :list))
+(fact (valid-inspect-kind :set))
+(fact (valid-inspect-kind :map))
+(fact (valid-inspect-kind :unknown))
+
+;; `builtin-ref` is a decoration hook for LSP styling of built-in predicate calls.
+(all [p arity] (builtin-ref p arity))
+
+;; `pred-ref` is a decoration hook for LSP styling of user predicate calls.
+(all [p arity] (pred-ref p arity))
+
+;; `bound-var-ref` and `meta-var-ref` decorate variable references for LSP.
+(all [v] (bound-var-ref v))
+(all [v] (meta-var-ref v))
+
+;; ## Terms, Patterns, and Explanations
+;;
+;; `term` validates an EDN term/pattern inside $y_0$:
+;; - `scope`: list of lexically bound `all`/`exist`/`export` variables
+;; - `meta-scope`: list of lexically bound `with-meta` variables
+;; - `subj-ok`: `:yes` when `?` (rule subject) is allowed, `:no` otherwise
+;; - `expl-ok`: `:yes` inside a why-not explanation (where `!?` is allowed), `:no` otherwise
+(all [x scope meta-scope subj-ok expl-ok]
+     (term x scope meta-scope subj-ok expl-ok) <-
+     (exist [k]
+            (inspect x k)
+            (term-kind k x scope meta-scope subj-ok expl-ok)))
+
+(all [k x scope meta-scope subj-ok expl-ok]
+     (term-kind k x scope meta-scope subj-ok expl-ok ! "Invalid term" x))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :int x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :float x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :bool x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :string x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :keyword x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :symbol x scope meta-scope subj-ok expl-ok) <-
+     (term-symbol x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :list x scope meta-scope subj-ok expl-ok) <-
+     (term-list x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :vector x scope meta-scope subj-ok expl-ok) <-
+     (term-vec x scope meta-scope subj-ok expl-ok))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :map x scope meta-scope subj-ok expl-ok) <-
+     (exist [entries]
+            (to-vec x entries)
+            (term-map-entries entries scope meta-scope subj-ok expl-ok)))
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-kind :set x scope meta-scope subj-ok expl-ok) <-
+     (exist [elems]
+            (to-vec x elems)
+            (term-vec elems scope meta-scope subj-ok expl-ok)))
+
+;; Symbol validation: check `!?` (only in explanations), `?` (only when a rule
+;; subject is in scope), and decorate bound/meta variables.
+(all [x scope meta-scope subj-ok expl-ok]
+     (term-symbol x scope meta-scope subj-ok expl-ok) <-
+     (exist [is-bq]
+            (is-y0-sym x "!?" is-bq)
+            (check-bangq is-bq x expl-ok))
+     (exist [is-q]
+            (is-y0-sym x "?" is-q)
+            (check-qmark is-q x subj-ok))
+     (decorate-var x scope meta-scope))
+
+(all [flag x expl-ok] (check-bangq flag x expl-ok ! "Invalid flag" flag))
+(all [x expl-ok] (check-bangq :no x expl-ok))
+(all [x expl-ok]
+     (check-bangq :yes x expl-ok) <-
+     (= expl-ok :yes ! "!? can only be used inside a why-not explanation"))
+
+(all [flag x subj-ok] (check-qmark flag x subj-ok ! "Invalid flag" flag))
+(all [x subj-ok] (check-qmark :no x subj-ok))
+(all [x subj-ok]
+     (check-qmark :yes x subj-ok) <-
+     (= subj-ok :yes ! "? can only be used inside a rule where a subject is in scope"))
+
+(all [x scope meta-scope]
+     (decorate-var x scope meta-scope) <-
+     (exist [in-m]
+            (in-scope meta-scope x in-m)
+            (decorate-var-meta in-m x scope)))
+
+(all [flag x scope] (decorate-var-meta flag x scope ! "Invalid flag" flag))
+(all [x scope]
+     (decorate-var-meta :yes x scope) <-
+     (meta-var-ref x))
+(all [x scope]
+     (decorate-var-meta :no x scope) <-
+     (exist [in-v]
+            (in-scope scope x in-v)
+            (decorate-var-bound in-v x)))
+
+(all [flag x] (decorate-var-bound flag x ! "Invalid flag" flag))
+(all [x] (decorate-var-bound :no x))
+(all [x]
+     (decorate-var-bound :yes x) <-
+     (bound-var-ref x))
+
+;; Lists and vectors validate each element and enforce that `&` (rest tail) is
+;; followed by exactly one element at the end of the sequence.
+(all [xs scope meta-scope subj-ok expl-ok]
+     (term-list xs scope meta-scope subj-ok expl-ok ! "Expected a list, got" xs))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-list (x & xs) scope meta-scope subj-ok expl-ok) <-
+     (exist [is-amp]
+            (is-y0-sym x "&" is-amp)
+            (term-list-elem is-amp x xs scope meta-scope subj-ok expl-ok)))
+(all [scope meta-scope subj-ok expl-ok]
+     (term-list () scope meta-scope subj-ok expl-ok))
+
+(all [flag x xs scope meta-scope subj-ok expl-ok]
+     (term-list-elem flag x xs scope meta-scope subj-ok expl-ok ! "Invalid flag" flag))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-list-elem :yes x xs scope meta-scope subj-ok expl-ok) <-
+     (exist [tail]
+            (= xs (tail) ! "& must be followed by a single element, got" xs)
+            (term tail scope meta-scope subj-ok expl-ok)))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-list-elem :no x xs scope meta-scope subj-ok expl-ok) <-
+     (term x scope meta-scope subj-ok expl-ok)
+     (term-list xs scope meta-scope subj-ok expl-ok))
+
+(all [xs scope meta-scope subj-ok expl-ok]
+     (term-vec xs scope meta-scope subj-ok expl-ok ! "Expected a vector, got" xs))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-vec [x & xs] scope meta-scope subj-ok expl-ok) <-
+     (exist [is-amp]
+            (is-y0-sym x "&" is-amp)
+            (term-vec-elem is-amp x xs scope meta-scope subj-ok expl-ok)))
+(all [scope meta-scope subj-ok expl-ok]
+     (term-vec [] scope meta-scope subj-ok expl-ok))
+
+(all [flag x xs scope meta-scope subj-ok expl-ok]
+     (term-vec-elem flag x xs scope meta-scope subj-ok expl-ok ! "Invalid flag" flag))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-vec-elem :yes x xs scope meta-scope subj-ok expl-ok) <-
+     (exist [tail]
+            (= xs [tail] ! "& must be followed by a single element, got" xs)
+            (term tail scope meta-scope subj-ok expl-ok)))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (term-vec-elem :no x xs scope meta-scope subj-ok expl-ok) <-
+     (term x scope meta-scope subj-ok expl-ok)
+     (term-vec xs scope meta-scope subj-ok expl-ok))
+
+(all [entries scope meta-scope subj-ok expl-ok]
+     (term-map-entries entries scope meta-scope subj-ok expl-ok ! "Invalid map entries" entries))
+(all [k v rest scope meta-scope subj-ok expl-ok]
+     (term-map-entries [[k v] & rest] scope meta-scope subj-ok expl-ok) <-
+     (term k scope meta-scope subj-ok expl-ok)
+     (term v scope meta-scope subj-ok expl-ok)
+     (term-map-entries rest scope meta-scope subj-ok expl-ok))
+(all [scope meta-scope subj-ok expl-ok]
+     (term-map-entries [] scope meta-scope subj-ok expl-ok))
+
+;; Plain list of terms (such as goal arguments or explanation elements, where
+;; `&` is not a tail syntax at the top level of the argument list).
+(all [xs scope meta-scope subj-ok expl-ok]
+     (terms xs scope meta-scope subj-ok expl-ok ! "Expected a list of terms, got" xs))
+(all [x xs scope meta-scope subj-ok expl-ok]
+     (terms (x & xs) scope meta-scope subj-ok expl-ok) <-
+     (term x scope meta-scope subj-ok expl-ok)
+     (terms xs scope meta-scope subj-ok expl-ok))
+(all [scope meta-scope subj-ok expl-ok]
+     (terms () scope meta-scope subj-ok expl-ok))
+
+;; Why-not explanation checker (`:none` or `[:some expl]`).
+(all [wn scope meta-scope subj-ok expl-ok]
+     (check-why-not wn scope meta-scope subj-ok expl-ok ! "Invalid why-not" wn))
+(all [scope meta-scope subj-ok expl-ok]
+     (check-why-not :none scope meta-scope subj-ok expl-ok))
+(all [expl scope meta-scope subj-ok expl-ok]
+     (check-why-not [:some expl] scope meta-scope subj-ok expl-ok) <-
+     (terms expl scope meta-scope subj-ok expl-ok))
+
+;; ## Converting Object Patterns to Host Meta-Patterns
+;;
+;; To leverage $y_0$'s own `predstore` for specificity ordering, duplicate-rule
+;; conflict detection, exclusion markers, and top-level statement matching, we
+;; convert object-level `y0.lang/&` rest tails inside patterns to host `y0.core/&`.
+(all [x out]
+     (to-meta-pattern x out) <-
+     (exist [k]
+            (inspect x k)
+            (to-meta-pattern-kind k x out)))
+
+(all [k x out] (to-meta-pattern-kind k x x))
+(all [x out]
+     (to-meta-pattern-kind :list x out) <-
+     (to-meta-list x out))
+(all [x out]
+     (to-meta-pattern-kind :vector x out) <-
+     (to-meta-vec x out))
+
+(all [xs out] (to-meta-list xs out ! "Expected a list, got" xs))
+(all [x xs out]
+     (to-meta-list (x & xs) out) <-
+     (exist [is-amp]
+            (is-y0-sym x "&" is-amp)
+            (to-meta-list-elem is-amp x xs out)))
+(fact (to-meta-list () ()))
+
+(all [flag x xs out] (to-meta-list-elem flag x xs out ! "Invalid flag" flag))
+(all [x tail out]
+     (to-meta-list-elem :yes x (tail) out) <-
+     (exist [amp tail']
+            (symbolize "y0.core" ["&"] amp)
+            (to-meta-pattern tail tail')
+            (= out (amp tail'))))
+(all [x xs out]
+     (to-meta-list-elem :no x xs out) <-
+     (exist [x' xs']
+            (to-meta-pattern x x')
+            (to-meta-list xs xs')
+            (= out (x' & xs'))))
+
+(all [xs out] (to-meta-vec xs out ! "Expected a vector, got" xs))
+(all [x xs out]
+     (to-meta-vec [x & xs] out) <-
+     (exist [is-amp]
+            (is-y0-sym x "&" is-amp)
+            (to-meta-vec-elem is-amp x xs out)))
+(fact (to-meta-vec [] []))
+
+(all [flag x xs out] (to-meta-vec-elem flag x xs out ! "Invalid flag" flag))
+(all [x tail out]
+     (to-meta-vec-elem :yes x [tail] out) <-
+     (exist [amp tail']
+            (symbolize "y0.core" ["&"] amp)
+            (to-meta-pattern tail tail')
+            (= out [amp tail'])))
+(all [x xs out]
+     (to-meta-vec-elem :no x xs out) <-
+     (exist [x' xs']
+            (to-meta-pattern x x')
+            (to-meta-vec xs xs')
+            (= out [x' & xs'])))
+
+;; ## Binding Vectors
+;;
+;; Binding vectors in `all` and `exist` must be vectors of symbols (or a
+;; meta-variable bound by an enclosing `with-meta`).
+(all [bs meta-scope out-vec]
+     (binding-vector bs meta-scope out-vec) <-
+     (exist [k]
+            (inspect bs k)
+            (binding-vector-kind k bs meta-scope out-vec)))
+
+(all [k bs meta-scope out-vec]
+     (binding-vector-kind k bs meta-scope out-vec
+                          ! "Expected a vector of variable symbols, got" bs))
+(all [bs meta-scope]
+     (binding-vector-kind :vector bs meta-scope bs) <-
+     (symbol-vector bs))
+(all [bs meta-scope]
+     (binding-vector-kind :symbol bs meta-scope []) <-
+     (exist [in-m]
+            (in-scope meta-scope bs in-m)
+            (= in-m :yes ! "Expected a vector of variable symbols, got" bs)
+            (meta-var-ref bs)))
+
+(all [v] (symbol-vector v ! "Expected a vector of symbols, got" v))
+(all [x xs]
+     (symbol-vector [x & xs]) <-
+     (inspect x :symbol ! "Binding variable must be a symbol, got" x)
+     (exist [res]
+            (is-reserved x res)
+            (= res :no ! "Cannot bind reserved y0 keyword" x))
+     (symbol-vector xs))
+(fact (symbol-vector []))
+
+;; `with-meta` bindings must be a vector of `[symbol term ...]` pairs (even length).
+(all [bs scope meta-scope subj-ok out-mvars]
+     (with-meta-bindings bs scope meta-scope subj-ok out-mvars
+                         ! "with-meta bindings must be a vector of [var val ...] pairs, got" bs))
+(all [v val rest scope meta-scope subj-ok out-mvars]
+     (with-meta-bindings [v val & rest] scope meta-scope subj-ok out-mvars) <-
+     (inspect v :symbol ! "with-meta variable must be a symbol, got" v)
+     (term val scope meta-scope subj-ok :no)
+     (exist [rest-mvars]
+            (with-meta-bindings rest scope meta-scope subj-ok rest-mvars)
+            (= out-mvars [v & rest-mvars])))
+(all [v scope meta-scope subj-ok out-mvars]
+     (with-meta-bindings [v] scope meta-scope subj-ok out-mvars
+                         ! "with-meta bindings must have an even number of elements;" v "has no value"))
+(all [scope meta-scope subj-ok]
+     (with-meta-bindings [] scope meta-scope subj-ok []))
+
+;; ## Predicate Tracking (Base Rules and Predicate Existence)
+;;
+;; Every non-`?` top-level deduction predicate `(pred, arity)` must define a base
+;; rule (whose first argument is a free variable bound by that rule's `all`) before
+;; any specific rule. `base-rule-present` tracks whether a base rule has been
+;; defined for `(pred, arity)`, and `pred-defined` tracks whether any rule has
+;; been defined for `(pred, arity)` so eager `assert`/`assert!` blocks can verify
+;; that called predicates exist.
+(all [sym] (base-rule-present sym :no))
+
+(all [sym already]
+     (mark-base-rule sym) =>
+     (assert!
+      (base-rule-present sym already))
+     (maybe-fact-base-rule already sym))
+
+(all [flag sym] (maybe-fact-base-rule flag sym) =>)
+(all [sym]
+     (maybe-fact-base-rule :no sym) =>
+     (fact (base-rule-present sym :yes)))
+
+(all [sym] (pred-defined sym :no))
+
+(all [sym already]
+     (register-pred-exists sym) =>
+     (assert!
+      (pred-defined sym already))
+     (maybe-fact-pred-defined already sym))
+
+(all [flag sym] (maybe-fact-pred-defined flag sym) =>)
+(all [sym]
+     (maybe-fact-pred-defined :no sym) =>
+     (fact (pred-defined sym :yes)))
+
+(all [pred arity]
+     (check-pred-defined pred arity) <-
+     (exist [sym res]
+            (symbolize "y0.pdef" [pred arity] sym)
+            (pred-defined sym res)
+            (= res :yes ! "Undefined predicate" pred "with arity" arity)))
+
+(all [pred arity head]
+     (check-base-for-specific pred arity head) <-
+     (exist [sym present]
+            (symbolize "y0.pdef" [pred arity] sym)
+            (base-rule-present sym present)
+            (check-base-for-specific-cont present pred arity head)))
+
+(all [present pred arity head]
+     (check-base-for-specific-cont present pred arity head ! "Invalid flag" present))
+(all [pred arity head]
+     (check-base-for-specific-cont :yes pred arity head))
+(all [pred arity head]
+     (check-base-for-specific-cont :no pred arity head) <-
+     (exist [s]
+            (symbol-name pred s)
+            (re-match s ".*\\?"
+                      ! "A specific rule for" head
+                      "is defined without first defining a base rule for predicate"
+                      pred "with arity" arity)))
+
+;; ## Deduction Rule Heads and Mirroring
+;;
+;; `valid-pred-name` checks that `pred` is a valid predicate symbol (not a
+;; reserved keyword and not a built-in predicate when defining a rule).
+(all [pred]
+     (valid-def-pred-name pred) <-
+     (inspect pred :symbol ! "Predicate name must be a symbol, got" pred)
+     (exist [r]
+            (is-reserved pred r)
+            (= r :no ! "Cannot define a rule for reserved y0 keyword" pred))
+     (exist [b]
+            (builtin-pred pred b)
+            (= b :no ! "Cannot redefine built-in predicate" pred)))
+
+;; Validate a deduction rule head `(pred arg1 ... [! expl...])` (or a meta-var
+;; bound by an enclosing `with-meta`), returning `pred`, `args`, `why-not`, and
+;; `arity`.
+(all [head rule-bindings scope meta-scope pred args why-not arity]
+     (validate-deduction-head head rule-bindings scope meta-scope pred args why-not arity) <-
+     (exist [k]
+            (inspect head k)
+            (validate-deduction-head-kind k head rule-bindings scope meta-scope pred args why-not arity)))
+
+(all [k head rule-bindings scope meta-scope pred args why-not arity]
+     (validate-deduction-head-kind k head rule-bindings scope meta-scope pred args why-not arity
+                                   ! "Rule head must be a list, got" head))
+(all [head rule-bindings scope meta-scope pred args why-not arity]
+     (validate-deduction-head-kind :list head rule-bindings scope meta-scope pred args why-not arity) <-
+     (exist [core-head b-list in-own]
+            (split-bang head core-head why-not)
+            (= core-head (pred & args) ! "Rule head cannot be empty")
+            (valid-def-pred-name pred)
+            (prepend-vec rule-bindings () b-list)
+            (in-scope b-list pred in-own)
+            (= in-own :no ! "Predicate name" pred "cannot be a free variable bound by the same rule")
+            (length args arity)
+            (check-deduction-arity pred arity core-head)
+            (terms args scope meta-scope :no :no)
+            (check-why-not why-not scope meta-scope :yes :no)))
+(all [head rule-bindings scope meta-scope]
+     (validate-deduction-head-kind :symbol head rule-bindings scope meta-scope head () :none 0) <-
+     (exist [in-m]
+            (in-scope meta-scope head in-m)
+            (= in-m :yes ! "Rule head must be a list, got" head)
+            (meta-var-ref head)))
+
+;; Non-`?` predicates require at least 1 argument (since $y_0$ dispatches on the
+;; first argument).
+(all [pred arity head]
+     (check-deduction-arity pred arity head) <-
+     (check-arity-nonzero arity pred head))
+
+(all [arity pred head] (check-arity-nonzero arity pred head))
+(all [pred head]
+     (check-arity-nonzero 0 pred head) <-
+     (exist [s]
+            (symbol-name pred s)
+            (re-match s ".*\\?"
+                      ! "Predicate" pred "requires at least one argument in" head)))
+
+;; Classify whether a top-level deduction rule is a base rule (its first argument
+;; is a symbol bound in `rule-bindings`) or a specific rule.
+(all [args rule-bindings res]
+     (is-base-rule args rule-bindings res ! "Invalid args" args))
+(all [a1 rest rule-bindings res]
+     (is-base-rule (a1 & rest) rule-bindings res) <-
+     (exist [k]
+            (inspect a1 k)
+            (is-base-rule-kind k a1 rule-bindings res)))
+(all [rule-bindings]
+     (is-base-rule () rule-bindings :no))
+
+(all [k a1 rule-bindings res] (is-base-rule-kind k a1 rule-bindings :no))
+(all [a1 rule-bindings res]
+     (is-base-rule-kind :symbol a1 rule-bindings res) <-
+     (exist [b-list]
+            (prepend-vec rule-bindings () b-list)
+            (in-scope b-list a1 res)))
+
+;; Register a top-level deduction rule:
+;; 1. If `pred` is a concrete predicate (not bound in outer scope/meta-scope),
+;;    check base-rule presence (for specific rules), mark base rule (for base
+;;    rules), register predicate existence for `assert` checks, and mirror the
+;;    rule into `y0.mirror` via `with-meta` so $y_0$'s `predstore` enforces
+;;    specificity ordering, duplicate-key conflicts, and ambiguity exclusions.
+(all [bindings pred args arity core-head]
+     (register-top-deduction bindings pred args arity core-head) =>
+     (assert
+      (exist [is-base]
+             (is-base-rule args bindings is-base)
+             (check-top-base-rule is-base pred arity core-head)))
+     (register-top-deduction-facts bindings pred args arity))
+
+(all [is-base pred arity head]
+     (check-top-base-rule is-base pred arity head ! "Invalid flag" is-base))
+(all [pred arity head]
+     (check-top-base-rule :yes pred arity head))
+(all [pred arity head]
+     (check-top-base-rule :no pred arity head) <-
+     (check-base-for-specific pred arity head))
+
+(all [bindings pred args arity
+      is-base pdef-sym mirror-pred meta-args mirror-head]
+     (register-top-deduction-facts bindings pred args arity) =>
+     (assert!
+      (exist []
+             (is-base-rule args bindings is-base)
+             (symbolize "y0.pdef" [pred arity] pdef-sym)
+             (symbolize "y0.mirror" [pred] mirror-pred)
+             (to-meta-list args meta-args)
+             (= mirror-head (mirror-pred & meta-args))))
+     (maybe-mark-base is-base pdef-sym)
+     (register-pred-exists pdef-sym)
+     (with-meta [$bindings bindings
+                 $head mirror-head]
+       (all $bindings $head)))
+
+(all [flag sym] (maybe-mark-base flag sym) =>)
+(all [sym]
+     (maybe-mark-base :yes sym) =>
+     (mark-base-rule sym))
+
+;; ## Conditions
+;;
+;; `conditions` validates a list of conditions in context:
+;; - `mode`: `:eager` (top-level `assert`/`assert!`, requires predicates to be
+;;   defined) or `:lazy` (inside `<-` or `=>` bodies, allows forward references)
+(all [cs scope meta-scope subj-ok mode]
+     (conditions cs scope meta-scope subj-ok mode ! "Expected a list of conditions, got" cs))
+(all [c cs scope meta-scope subj-ok mode]
+     (conditions (c & cs) scope meta-scope subj-ok mode) <-
+     (condition c scope meta-scope subj-ok mode)
+     (conditions cs scope meta-scope subj-ok mode))
+(all [scope meta-scope subj-ok mode]
+     (conditions () scope meta-scope subj-ok mode))
+
+;; `condition` dispatches on the condition form.
+(all [c scope meta-scope subj-ok mode]
+     (condition c scope meta-scope subj-ok mode
+                ! "Invalid condition" c))
+
+;; General list condition (more generic `{:list :any}` must precede specialized
+;; `exist`/`given`/`trace` rules): either debug `(? args...)` or a goal.
+(all [head rest scope meta-scope subj-ok mode]
+     (condition (head & rest) scope meta-scope subj-ok mode) <-
+     (exist [is-q]
+            (is-y0-sym head "?" is-q)
+            (condition-list is-q head rest scope meta-scope subj-ok mode)))
+
+;; `(exist [vars...] conds...)`
+(all [args scope meta-scope subj-ok mode]
+     (condition (y0.lang/exist & args) scope meta-scope subj-ok mode) <-
+     (exist [bs body bvec scope']
+            (= args (bs & body) ! "exist requires a binding vector, got" args)
+            (binding-vector bs meta-scope bvec)
+            (prepend-vec bvec scope scope')
+            (conditions body scope' meta-scope subj-ok mode)))
+
+;; `(given stmt conds...)`
+(all [args scope meta-scope subj-ok mode]
+     (condition (y0.lang/given & args) scope meta-scope subj-ok mode) <-
+     (exist [stmt body]
+            (= args (stmt & body) ! "given requires a statement, got" args)
+            (nested-statement stmt scope meta-scope subj-ok mode)
+            (given-body mode stmt body scope meta-scope subj-ok)))
+
+;; `(trace conds...)`
+(all [body scope meta-scope subj-ok mode]
+     (condition (y0.lang/trace & body) scope meta-scope subj-ok mode) <-
+     (conditions body scope meta-scope subj-ok mode))
+
+;; If `given` introduces a local `fact` or `all` deduction rule in `:eager` mode,
+;; make that predicate visible within `body`.
+(all [mode stmt body scope meta-scope subj-ok]
+     (given-body mode stmt body scope meta-scope subj-ok ! "Invalid mode" mode))
+(all [stmt body scope meta-scope subj-ok]
+     (given-body :lazy stmt body scope meta-scope subj-ok) <-
+     (conditions body scope meta-scope subj-ok :lazy))
+(all [stmt body scope meta-scope subj-ok]
+     (given-body :eager stmt body scope meta-scope subj-ok) <-
+     (given-body-eager stmt body scope meta-scope subj-ok))
+
+(all [stmt body scope meta-scope subj-ok]
+     (given-body-eager stmt body scope meta-scope subj-ok) <-
+     (conditions body scope meta-scope subj-ok :eager))
+(all [head body scope meta-scope subj-ok]
+     (given-body-eager (y0.lang/fact head) body scope meta-scope subj-ok) <-
+     (exist [core wn pred args arity sym]
+            (split-bang head core wn)
+            (= core (pred & args))
+            (length args arity)
+            (symbolize "y0.pdef" [pred arity] sym)
+            (given (register-pred-exists sym)
+                   (conditions body scope meta-scope subj-ok :eager))))
+(all [bs head rest body scope meta-scope subj-ok]
+     (given-body-eager (y0.lang/all bs head & rest) body scope meta-scope subj-ok) <-
+     (given-all-body rest head body scope meta-scope subj-ok))
+
+(all [rest head body scope meta-scope subj-ok]
+     (given-all-body rest head body scope meta-scope subj-ok) <-
+     (exist [core wn pred args arity sym]
+            (split-bang head core wn)
+            (= core (pred & args))
+            (length args arity)
+            (symbolize "y0.pdef" [pred arity] sym)
+            (given (register-pred-exists sym)
+                   (conditions body scope meta-scope subj-ok :eager))))
+(all [stmts head body scope meta-scope subj-ok]
+     (given-all-body (y0.lang/=> & stmts) head body scope meta-scope subj-ok) <-
+     (conditions body scope meta-scope subj-ok :eager))
+
+(all [flag head rest scope meta-scope subj-ok mode]
+     (condition-list flag head rest scope meta-scope subj-ok mode ! "Invalid flag" flag))
+(all [head rest scope meta-scope subj-ok mode]
+     (condition-list :yes head rest scope meta-scope subj-ok mode) <-
+     (terms rest scope meta-scope subj-ok :no))
+(all [head rest scope meta-scope subj-ok mode]
+     (condition-list :no head rest scope meta-scope subj-ok mode) <-
+     (goal-condition head rest scope meta-scope subj-ok mode))
+
+;; Validate a goal condition `(pred args... [! expl...])`.
+(all [pred rest scope meta-scope subj-ok mode]
+     (goal-condition pred rest scope meta-scope subj-ok mode) <-
+     (inspect pred :symbol ! "Goal predicate must be a symbol, got" pred)
+     (exist [r]
+            (is-reserved pred r)
+            (= r :no ! "Invalid use of reserved y0 keyword" pred "as a goal predicate"))
+     (exist [args why-not]
+            (split-bang rest args why-not)
+            (check-goal-call pred args scope meta-scope subj-ok mode)
+            (check-why-not why-not scope meta-scope subj-ok :yes)))
+
+;; Dispatch goal call: built-in predicate vs bound/meta variable vs user predicate.
+(all [pred args scope meta-scope subj-ok mode]
+     (check-goal-call pred args scope meta-scope subj-ok mode) <-
+     (exist [b]
+            (builtin-pred pred b)
+            (check-goal-builtin b pred args scope meta-scope subj-ok mode)))
+
+(all [b pred args scope meta-scope subj-ok mode]
+     (check-goal-builtin b pred args scope meta-scope subj-ok mode ! "Invalid builtin flag" b))
+
+(all [expected pred args scope meta-scope subj-ok mode]
+     (check-goal-builtin [:yes expected] pred args scope meta-scope subj-ok mode) <-
+     (exist [actual]
+            (length args actual)
+            (= actual expected
+               ! "Built-in predicate" pred "expects" expected "arguments, but" actual "were given"))
+     (builtin-ref pred expected)
+     (terms args scope meta-scope subj-ok :no)
+     (check-builtin-specific pred args scope meta-scope))
+
+(all [pred args scope meta-scope subj-ok mode]
+     (check-goal-builtin :no pred args scope meta-scope subj-ok mode) <-
+     (terms args scope meta-scope subj-ok :no)
+     (exist [in-v]
+            (in-scope scope pred in-v)
+            (check-goal-var in-v pred args meta-scope mode)))
+
+(all [flag pred args meta-scope mode]
+     (check-goal-var flag pred args meta-scope mode ! "Invalid flag" flag))
+(all [pred args meta-scope mode]
+     (check-goal-var :yes pred args meta-scope mode) <-
+     (bound-var-ref pred))
+(all [pred args meta-scope mode]
+     (check-goal-var :no pred args meta-scope mode) <-
+     (exist [in-m]
+            (in-scope meta-scope pred in-m)
+            (check-goal-metavar in-m pred args mode)))
+
+(all [flag pred args mode]
+     (check-goal-metavar flag pred args mode ! "Invalid flag" flag))
+(all [pred args mode]
+     (check-goal-metavar :yes pred args mode) <-
+     (meta-var-ref pred))
+(all [pred args mode]
+     (check-goal-metavar :no pred args mode) <-
+     (exist [arity]
+            (length args arity)
+            (pred-ref pred arity)
+            (check-user-pred-mode mode pred arity)))
+
+(all [mode pred arity] (check-user-pred-mode mode pred arity ! "Invalid mode" mode))
+(all [pred arity] (check-user-pred-mode :lazy pred arity))
+(all [pred arity]
+     (check-user-pred-mode :eager pred arity) <-
+     (check-pred-defined pred arity))
+
+;; Extra static checks for specific built-in predicates.
+(all [pred args scope meta-scope]
+     (check-builtin-specific pred args scope meta-scope))
+
+;; `(inspect term kind)`: if `kind` is a concrete keyword, check it is a valid kind.
+(all [x k scope meta-scope]
+     (check-builtin-specific y0.lang/inspect (x k) scope meta-scope) <-
+     (exist [kk]
+            (inspect k kk)
+            (check-inspect-kind-arg kk k)))
+
+(all [kk k] (check-inspect-kind-arg kk k))
+(all [k]
+     (check-inspect-kind-arg :keyword k) <-
+     (valid-inspect-kind k))
+
+;; `(symbolize base values newsym)`: `values` must be a vector or bound/meta variable.
+(all [base vals sym scope meta-scope]
+     (check-builtin-specific y0.lang/symbolize (base vals sym) scope meta-scope) <-
+     (exist [vk]
+            (inspect vals vk)
+            (check-symbolize-vals vk vals scope meta-scope)))
+
+(all [vk vals scope meta-scope]
+     (check-symbolize-vals vk vals scope meta-scope
+                           ! "Second argument to symbolize must be a vector or variable, got" vals))
+(all [vals scope meta-scope] (check-symbolize-vals :vector vals scope meta-scope))
+(all [vals scope meta-scope]
+     (check-symbolize-vals :symbol vals scope meta-scope) <-
+     (exist [in-v in-m]
+            (in-scope scope vals in-v)
+            (in-scope meta-scope vals in-m)
+            (either-yes in-v in-m
+                        ! "Second argument to symbolize must be a vector or bound variable, got" vals)))
+
+;; `(re-match s re)`: `re` must be a string or bound/meta variable.
+(all [s re scope meta-scope]
+     (check-builtin-specific y0.lang/re-match (s re) scope meta-scope) <-
+     (exist [rk]
+            (inspect re rk)
+            (check-rematch-pattern rk re scope meta-scope)))
+
+(all [rk re scope meta-scope]
+     (check-rematch-pattern rk re scope meta-scope
+                            ! "Second argument to re-match must be a regex string or variable, got" re))
+(all [re scope meta-scope] (check-rematch-pattern :string re scope meta-scope))
+(all [re scope meta-scope]
+     (check-rematch-pattern :symbol re scope meta-scope) <-
+     (exist [in-v in-m]
+            (in-scope scope re in-v)
+            (in-scope meta-scope re in-m)
+            (either-yes in-v in-m
+                        ! "Second argument to re-match must be a regex string or bound variable, got" re)))
+
+(all [a b] (either-yes a b ! "Expected :yes"))
+(all [b] (either-yes :yes b))
+(all [a] (either-yes :no :yes))
+
+;; ## Assertion Blocks (`assert` and `assert!`)
+;;
+;; Each entry in an `assert`/`assert!` block may be followed by `! expected-expl...`
+;; (even when the entry is `exist` or `given`), because `y0` splits each assertion
+;; on `!` before checking the condition.
+(all [assertions scope meta-scope subj-ok mode]
+     (assert-entries assertions scope meta-scope subj-ok mode
+                     ! "Expected a list of assertions, got" assertions))
+(all [a as scope meta-scope subj-ok mode]
+     (assert-entries (a & as) scope meta-scope subj-ok mode) <-
+     (assert-entry a scope meta-scope subj-ok mode)
+     (assert-entries as scope meta-scope subj-ok mode))
+(all [scope meta-scope subj-ok mode]
+     (assert-entries () scope meta-scope subj-ok mode))
+
+(all [a scope meta-scope subj-ok mode]
+     (assert-entry a scope meta-scope subj-ok mode) <-
+     (inspect a :list ! "Assertion must be a list condition, got" a)
+     (exist [core wn]
+            (split-bang a core wn)
+            (condition core scope meta-scope subj-ok mode)
+            (check-why-not wn scope meta-scope subj-ok :yes)))
+
+;; ## Translation Rule Heads
+;;
+;; A translation rule head must be a non-empty list or vector (or a meta-var)
+;; and must not attempt to redefine built-in statement keywords (`all`, `fact`,
+;; `assert`, `assert!`, `with-meta`, `export`, `import`).
+(all [head scope meta-scope]
+     (valid-trans-head head scope meta-scope) <-
+     (exist [k]
+            (inspect head k)
+            (valid-trans-head-kind k head scope meta-scope)))
+
+(all [k head scope meta-scope]
+     (valid-trans-head-kind k head scope meta-scope
+                            ! "Translation rule head must be a non-empty list or vector, got" head))
+(all [head scope meta-scope]
+     (valid-trans-head-kind :list head scope meta-scope) <-
+     (exist [h rest]
+            (= head (h & rest) ! "Translation rule head cannot be empty")
+            (term h scope meta-scope :yes :no)
+            (term-list rest scope meta-scope :no :no)))
+(all [head scope meta-scope]
+     (valid-trans-head-kind :vector head scope meta-scope) <-
+     (exist [h rest]
+            (= head [h & rest] ! "Translation rule head cannot be empty")
+            (term-vec head scope meta-scope :no :no)))
+(all [head scope meta-scope]
+     (valid-trans-head-kind :symbol head scope meta-scope) <-
+     (exist [in-m]
+            (in-scope meta-scope head in-m)
+            (= in-m :yes ! "Translation rule head must be a non-empty list or vector, got" head)
+            (meta-var-ref head)))
+
+;; Check whether a translation rule head starts with one of `y0.lang`'s own
+;; statement keywords (which `y0.y0` itself matches when self-hosting, so we
+;; avoid re-registering a duplicate mirror translation rule for those).
+(all [h] (is-y0-stmt-kw h :no))
+(fact (is-y0-stmt-kw y0.lang/all :yes))
+(fact (is-y0-stmt-kw y0.lang/fact :yes))
+(fact (is-y0-stmt-kw y0.lang/assert :yes))
+(fact (is-y0-stmt-kw y0.lang/assert! :yes))
+(fact (is-y0-stmt-kw y0.lang/with-meta :yes))
+(fact (is-y0-stmt-kw y0.lang/export :yes))
+(fact (is-y0-stmt-kw y0.lang/import :yes))
+
+(all [head] (is-y0-lang-stmt-head head :no))
+(all [h rest res]
+     (is-y0-lang-stmt-head (h & rest) res) <-
+     (exist [r1]
+            (is-y0-stmt-kw h r1)
+            (is-y0-lang-stmt-head-cont r1 h res)))
+
+(all [r1 h res] (is-y0-lang-stmt-head-cont r1 h res ! "Invalid flag" r1))
+(all [h] (is-y0-lang-stmt-head-cont :yes h :yes))
+(all [h res]
+     (is-y0-lang-stmt-head-cont :no h res) <-
+     (is-y0-sym h "?" res))
+
+;; Mirror a top-level translation rule head so top-level normal statements (like
+;; `(arith-binop :add)` in `c0.y0` or `(operator d0.core/+)` in `d0.y0`) are
+;; accepted if and only if they match a defined translation rule.
+(all [bindings head
+      skip meta-head]
+     (register-top-trans bindings head) =>
+     (assert!
+      (exist []
+             (is-y0-lang-stmt-head head skip)
+             (to-meta-pattern head meta-head)))
+     (maybe-mirror-trans skip bindings meta-head))
+
+(all [skip bindings meta-head] (maybe-mirror-trans skip bindings meta-head) =>)
+(all [bindings meta-head]
+     (maybe-mirror-trans :no bindings meta-head) =>
+     (with-meta [$bindings bindings
+                 $head meta-head]
+       (all $bindings
+            $head =>
+            (assert
+             (term ? () () :no :no)))))
+
+;; ## Nested Statements (Inside `=>`, `given`, `export`, and `with-meta`)
+
+(all [stmts scope meta-scope subj-ok mode]
+     (nested-statements stmts scope meta-scope subj-ok mode
+                        ! "Expected a list of statements, got" stmts))
+(all [s ss scope meta-scope subj-ok mode]
+     (nested-statements (s & ss) scope meta-scope subj-ok mode) <-
+     (nested-statement s scope meta-scope subj-ok mode)
+     (nested-statements ss scope meta-scope subj-ok mode))
+(all [scope meta-scope subj-ok mode]
+     (nested-statements () scope meta-scope subj-ok mode))
+
+;; A nested statement may be a built-in statement (`all`, `fact`, `assert`,
+;; `assert!`, `with-meta`, `export`, `import`, `?`), a normal list/vector
+;; statement, a bound/meta variable (e.g. `(given stmt ...)`), or `?`.
+(all [s scope meta-scope subj-ok mode]
+     (nested-statement s scope meta-scope subj-ok mode) <-
+     (exist [k]
+            (inspect s k)
+            (nested-statement-kind k s scope meta-scope subj-ok mode)))
+
+(all [k s scope meta-scope subj-ok mode]
+     (nested-statement-kind k s scope meta-scope subj-ok mode
+                            ! "Invalid statement" s))
+
+;; A bare symbol statement is valid if it is `?` (when `subj-ok = :yes`) or a
+;; bound variable / meta-variable in scope.
+(all [s scope meta-scope subj-ok mode]
+     (nested-statement-kind :symbol s scope meta-scope subj-ok mode) <-
+     (exist [is-q]
+            (is-y0-sym s "?" is-q)
+            (nested-sym-stmt is-q s scope meta-scope subj-ok)))
+
+(all [flag s scope meta-scope subj-ok]
+     (nested-sym-stmt flag s scope meta-scope subj-ok ! "Invalid flag" flag))
+(all [s scope meta-scope subj-ok]
+     (nested-sym-stmt :yes s scope meta-scope subj-ok) <-
+     (= subj-ok :yes ! "? can only be used as a statement inside a rule where a subject is in scope"))
+(all [s scope meta-scope subj-ok]
+     (nested-sym-stmt :no s scope meta-scope subj-ok) <-
+     (exist [in-v in-m]
+            (in-scope scope s in-v)
+            (in-scope meta-scope s in-m)
+            (either-yes in-v in-m
+                        ! "Symbol" s "is not a valid statement (not a bound variable in scope)"))
+     (decorate-var s scope meta-scope))
+
+;; Vector normal statement (e.g. `[:vardef ...]`).
+(all [s scope meta-scope subj-ok mode]
+     (nested-statement-kind :vector s scope meta-scope subj-ok mode) <-
+     (exist [h rest]
+            (= s [h & rest] ! "Statement vector cannot be empty")
+            (term-vec s scope meta-scope subj-ok :no)))
+
+;; List statement: dispatch on the leading keyword or validate as a normal list statement.
+(all [s scope meta-scope subj-ok mode]
+     (nested-statement-kind :list s scope meta-scope subj-ok mode) <-
+     (nested-list-stmt s scope meta-scope subj-ok mode))
+
+(all [s scope meta-scope subj-ok mode]
+     (nested-list-stmt s scope meta-scope subj-ok mode) <-
+     (exist [h rest is-q]
+            (= s (h & rest) ! "Statement list cannot be empty")
+            (is-y0-sym h "?" is-q)
+            (nested-other-list-stmt is-q s rest scope meta-scope subj-ok)))
+
+(all [flag s rest scope meta-scope subj-ok]
+     (nested-other-list-stmt flag s rest scope meta-scope subj-ok ! "Invalid flag" flag))
+(all [s rest scope meta-scope subj-ok]
+     (nested-other-list-stmt :yes s rest scope meta-scope subj-ok) <-
+     (check-debug-stmt-args rest scope meta-scope subj-ok))
+(all [s rest scope meta-scope subj-ok]
+     (nested-other-list-stmt :no s rest scope meta-scope subj-ok) <-
+     (term-list s scope meta-scope subj-ok :no))
+
+;; Nested `(all [bindings...] head [<- conds... | => stmts...])`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/all & args) scope meta-scope subj-ok mode) <-
+     (check-all-args args scope meta-scope :lazy))
+
+;; Nested `(fact head)`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/fact & args) scope meta-scope subj-ok mode) <-
+     (check-fact-args args scope meta-scope))
+
+;; Nested `(assert conds...)` and `(assert! conds...)`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/assert & args) scope meta-scope subj-ok mode) <-
+     (assert-entries args scope meta-scope subj-ok :lazy))
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/assert! & args) scope meta-scope subj-ok mode) <-
+     (assert-entries args scope meta-scope subj-ok :lazy))
+
+;; Nested `(with-meta [mvar val ...] stmt)`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/with-meta & args) scope meta-scope subj-ok mode) <-
+     (check-with-meta-args args scope meta-scope subj-ok mode))
+
+;; Nested `(export [#{keys...}] [imp exp] stmts...)`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/export & args) scope meta-scope subj-ok mode) <-
+     (check-export-args args scope meta-scope subj-ok))
+
+;; Nested `(import sym [key] [! expl...])`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/import & args) scope meta-scope subj-ok mode) <-
+     (check-import-args args scope meta-scope subj-ok))
+
+;; ## Shared Validation Helpers for Built-in Statement Forms
+
+;; `check-all-args` validates the arguments of `(all bindings head [op & body])`.
+(all [args scope meta-scope mode]
+     (check-all-args args scope meta-scope mode) <-
+     (exist [bs head rest bvec scope']
+            (= args (bs head & rest)
+               ! "all requires at least a binding vector and a rule head, got" args)
+            (binding-vector bs meta-scope bvec)
+            (prepend-vec bvec scope scope')
+            (check-all-rest rest bvec head scope' meta-scope mode)))
+
+(all [rest bvec head scope meta-scope mode]
+     (check-all-rest rest bvec head scope meta-scope mode
+                     ! "Invalid rule body" rest))
+
+;; Reject unknown operators after the rule head (`{:list :any}` must precede
+;; the more specific `<-` and `=>` rules).
+(all [op tail bvec head scope meta-scope mode]
+     (check-all-rest (op & tail) bvec head scope meta-scope mode
+                     ! "Invalid rule operator" op "; expected <- or =>"))
+
+;; Trivial rule / universal fact: `(all [vars...] head)`
+(all [bvec head scope meta-scope mode]
+     (check-all-rest () bvec head scope meta-scope mode) <-
+     (exist [pred args wn arity]
+            (validate-deduction-head head bvec scope meta-scope pred args wn arity)))
+
+;; Deduction rule: `(all [vars...] head <- conds...)`
+(all [conds bvec head scope meta-scope mode]
+     (check-all-rest (y0.lang/<- & conds) bvec head scope meta-scope mode) <-
+     (exist [pred args wn arity]
+            (validate-deduction-head head bvec scope meta-scope pred args wn arity)
+            (= wn :none ! "A deduction rule with <- cannot also have ! in its head:" head)
+            (conditions conds scope meta-scope :yes :lazy)))
+
+;; Translation rule: `(all [vars...] head => stmts...)`
+(all [stmts bvec head scope meta-scope mode]
+     (check-all-rest (y0.lang/=> & stmts) bvec head scope meta-scope mode) <-
+     (valid-trans-head head scope meta-scope)
+     (nested-statements stmts scope meta-scope :yes :lazy))
+
+;; `check-fact-args` validates `(fact head)`.
+(all [args scope meta-scope]
+     (check-fact-args args scope meta-scope) <-
+     (exist [head pred hargs wn arity]
+            (= args (head) ! "fact requires exactly one argument, got" args)
+            (validate-deduction-head head [] scope meta-scope pred hargs wn arity)))
+
+;; `check-with-meta-args` validates `(with-meta [mvar val ...] stmt)`.
+(all [args scope meta-scope subj-ok mode]
+     (check-with-meta-args args scope meta-scope subj-ok mode) <-
+     (exist [bs stmt mvars meta-scope']
+            (= args (bs stmt) ! "with-meta requires a binding vector and a body statement, got" args)
+            (with-meta-bindings bs scope meta-scope subj-ok mvars)
+            (prepend-vec mvars meta-scope meta-scope')
+            (nested-statement stmt scope meta-scope' subj-ok mode)))
+
+;; `check-export-args` validates `(export [#{keys...}] [imp exp] stmts...)`.
+(all [args scope meta-scope subj-ok]
+     (check-export-args args scope meta-scope subj-ok) <-
+     (exist [first rest k]
+            (= args (first & rest) ! "export requires a binding vector [imp exp], got" args)
+            (inspect first k)
+            (check-export-first k first rest scope meta-scope subj-ok)))
+
+(all [k first rest scope meta-scope subj-ok]
+     (check-export-first k first rest scope meta-scope subj-ok
+                         ! "export requires an optional key set followed by [imp exp], got" first))
+(all [keyset rest scope meta-scope subj-ok]
+     (check-export-first :set keyset rest scope meta-scope subj-ok) <-
+     (exist [keys]
+            (to-vec keyset keys)
+            (term-vec keys scope meta-scope subj-ok :no))
+     (exist [bind stmts]
+            (= rest (bind & stmts) ! "export requires [imp exp] after key set")
+            (check-export-body bind stmts scope meta-scope subj-ok)))
+(all [bind stmts scope meta-scope subj-ok]
+     (check-export-first :vector bind stmts scope meta-scope subj-ok) <-
+     (check-export-body bind stmts scope meta-scope subj-ok))
+
+(all [bind stmts scope meta-scope subj-ok]
+     (check-export-body bind stmts scope meta-scope subj-ok) <-
+     (exist [imp exp scope']
+            (= bind [imp exp] ! "export binding must be a 2-element vector [imp exp], got" bind)
+            (inspect imp :symbol ! "export imported symbol must be a symbol, got" imp)
+            (term exp scope meta-scope subj-ok :no)
+            (= scope' (imp & scope))
+            (nested-statements stmts scope' meta-scope subj-ok :lazy)))
+
+;; `check-import-args` validates `(import sym [key] [! expl...])`.
+(all [args scope meta-scope subj-ok]
+     (check-import-args args scope meta-scope subj-ok) <-
+     (exist [core wn]
+            (split-bang args core wn)
+            (check-import-core core scope meta-scope subj-ok)
+            (check-why-not wn scope meta-scope subj-ok :yes)))
+
+(all [core scope meta-scope subj-ok]
+     (check-import-core core scope meta-scope subj-ok
+                        ! "import expects 1 or 2 arguments (module [key]), got" core))
+(all [sym scope meta-scope subj-ok]
+     (check-import-core (sym) scope meta-scope subj-ok) <-
+     (term sym scope meta-scope subj-ok :no))
+(all [sym key scope meta-scope subj-ok]
+     (check-import-core (sym key) scope meta-scope subj-ok) <-
+     (term sym scope meta-scope subj-ok :no)
+     (term key scope meta-scope subj-ok :no))
+
+;; ## Top-Level Statement Translation Rules
+;;
+;; Each built-in $y_0$ statement form has a top-level translation rule that
+;; validates the statement and, for top-level rules, mirrors its predicate or
+;; translation-rule registration so subsequent statements are checked accurately.
+
+;; ### Top-level `all`
+(all [args]
+     (y0.lang/all & args) =>
+     (assert
+      (check-all-args args () () :lazy))
+     (handle-top-all args))
+
+(all [args] (handle-top-all args) =>)
+
+;; Top-level trivial deduction rule: `(all [vars...] head)`
+(all [bs head
+      core wn pred hargs arity]
+     (handle-top-all (bs head)) =>
+     (assert!
+      (exist []
+             (split-bang head core wn)
+             (= core (pred & hargs))
+             (length hargs arity)))
+     (register-top-deduction bs pred hargs arity core))
+
+;; Top-level deduction rule: `(all [vars...] head <- conds...)`
+(all [bs head conds
+      core wn pred hargs arity]
+     (handle-top-all (bs head y0.lang/<- & conds)) =>
+     (assert!
+      (exist []
+             (split-bang head core wn)
+             (= core (pred & hargs))
+             (length hargs arity)))
+     (register-top-deduction bs pred hargs arity core))
+
+;; Top-level translation rule: `(all [vars...] head => stmts...)`
+(all [bs head stmts]
+     (handle-top-all (bs head y0.lang/=> & stmts)) =>
+     (register-top-trans bs head))
+
+;; ### Top-level `fact`
+(all [args]
+     (y0.lang/fact & args) =>
+     (assert
+      (check-fact-args args () ()))
+     (handle-top-fact args))
+
+(all [args] (handle-top-fact args) =>)
+(all [head
+      core wn pred hargs arity]
+     (handle-top-fact (head)) =>
+     (assert!
+      (exist []
+             (split-bang head core wn)
+             (= core (pred & hargs))
+             (length hargs arity)))
+     (register-top-deduction [] pred hargs arity core))
+
+;; ### Top-level `assert` and `assert!`
+(all [args]
+     (y0.lang/assert & args) =>
+     (assert
+      (assert-entries args () () :no :eager)))
+
+(all [args]
+     (y0.lang/assert! & args) =>
+     (assert
+      (assert-entries args () () :no :eager)))
+
+;; ### Top-level `with-meta`
+(all [args]
+     (y0.lang/with-meta & args) =>
+     (assert
+      (check-with-meta-args args () () :no :lazy)))
+
+;; ### Top-level `export`
+(all [args]
+     (y0.lang/export & args) =>
+     (assert
+      (check-export-args args () () :no)))
+
+;; ### Top-level `import`
+(all [args]
+     (y0.lang/import & args) =>
+     (assert
+      (check-import-args args () () :no)))
+
+;; ### Top-level `?` (debug statement)
+(all [args]
+     (y0.lang/? & args) =>
+     (assert
+      (check-debug-stmt-args args () () :no)))
+
+(all [args scope meta-scope subj-ok]
+     (check-debug-stmt-args args scope meta-scope subj-ok
+                            ! "? debug statement takes 0 or 1 argument, got" args))
+(all [scope meta-scope subj-ok]
+     (check-debug-stmt-args () scope meta-scope subj-ok))
+(all [x scope meta-scope subj-ok]
+     (check-debug-stmt-args (x) scope meta-scope subj-ok) <-
+     (term x scope meta-scope subj-ok :no))

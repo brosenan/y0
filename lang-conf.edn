@@ -228,4 +228,46 @@
                              :hover (str (with-pred [option :type :prev]
                                            ["Union option type:" :type]))
                              :hover-md (str (with-pred [option :type :prev]
-                                              ["Union option type: `" :type "`"]))}]}}
+                                              ["Union option type: `" :type "`"]))}]}
+ "y0-lang" {;; Use an EDN parser
+            :parser :edn
+            ;; Initialize the root namespace from a list of symbols
+            :root-refer-map :root-symbols
+            ;; All y0 built-in keywords and predicates
+            :root-symbols [all fact assert assert! with-meta
+                           exist given export import trace
+                           & <- => ! ? !?
+                           = inspect replace-meta to-list to-vec
+                           symbolize length re-match symbol-name]
+            ;; Object-level namespace distinct from meta-level y0.core
+            :root-namespace "y0.lang"
+            ;; The resolver is based on a prefix list
+            :resolver :prefix-list
+            ;; Dot-separated module paths
+            :relative-path-resolution :dots
+            ;; The file extension for source files
+            :file-ext "y0"
+            ;; The module that defines y0's static semantics
+            :y0-modules ["y0"]
+            ;; Read files using Clojure's slurp function
+            :reader :slurp
+            ;; Decorate the parse tree for LSP services
+            :decorate :true
+            ;; Language stylesheet
+            :stylesheet [{}
+                         .bound-var-ref {:token-type "variable"
+                                         :hover "Bound variable"
+                                         :hover-md "**Bound variable**"}
+                         .meta-var-ref {:token-type "typeParameter"
+                                        :hover "Meta-variable"
+                                        :hover-md "**Meta-variable**"}
+                         .pred-ref {:token-type "function"
+                                    :hover (str (with-pred [pred-ref :arity]
+                                                  ["Predicate (arity" :arity ")"]))
+                                    :hover-md (str (with-pred [pred-ref :arity]
+                                                     ["Predicate (arity `" :arity "`)"]))}
+                         .builtin-ref {:token-type "keyword"
+                                       :hover (str (with-pred [builtin-ref :arity]
+                                                     ["Built-in predicate (arity" :arity ")"]))
+                                       :hover-md (str (with-pred [builtin-ref :arity]
+                                                        ["Built-in predicate (arity `" :arity "`)"]))}]}}
