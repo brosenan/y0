@@ -34,7 +34,7 @@
        ;; Language stylesheet
        :stylesheet [{}
                     .expression {:token-type "variable"}
-                    .tree-node {:token-type "parameter"
+                    .tree-node {:token-type "typeParameter"
                                 :hover "Parse-tree node"
                                 :hover-md "**Parse-tree node**"}
                     .free-var {:token-type "typeParameter"
