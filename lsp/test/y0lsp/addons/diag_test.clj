@@ -67,7 +67,7 @@
             {:uri "file:///path/to/foo.c0"}
             :content-changes [{:text "void foo() { bar(); }"}]})
    @ret => {:uri "file:///path/to/foo.c0"
-            :diagnostics [{:range {:start {:line 0 :character 12}
+            :diagnostics [{:range {:start {:line 0 :character 13}
                                   :end {:line 0 :character 16}}
                           :severity 1
                           :source "y0lsp"

@@ -8,17 +8,65 @@
 
 (def layout-separator "--layout--")
 
-(defn- parser-with-line-nums [parser]
-  (fn [text]
-    (insta/add-line-and-column-info-to-metadata text (parser text))))
+(defn- make-layout-skipper [layout-grammar layout-parser]
+  (let [start-name (name (:start-production layout-parser))
+        ws-probe (insta/parser (str "__y0_layout_probe__ = " start-name " !\"\"\n" layout-grammar))
+        skip-once (fn [text start end]
+                    (if (>= start end)
+                      start
+                      (let [sub (subs text start end)
+                            res (ws-probe sub)
+                            k (:index (insta/get-failure res))]
+                        (loop [k k]
+                          (cond
+                            (<= k 0) start
+                            (not (insta/failure? (layout-parser (subs sub 0 k)))) (+ start k)
+                            :else (recur (dec k)))))))]
+    (fn [text start end]
+      (loop [pos start]
+        (let [next-pos (skip-once text pos end)]
+          (if (> next-pos pos)
+            (recur next-pos)
+            pos))))))
+
+(defn- trim-leading-layout [tree text skip-layout]
+  (if (or (nil? skip-layout) (insta/failure? tree))
+    tree
+    (let [cache (atom {})
+          text-len (count text)
+          skip-from (fn [start end]
+                      (if (>= start end)
+                        start
+                        (let [trimmed (if-let [cached (get @cache start)]
+                                        cached
+                                        (let [v (skip-layout text start text-len)]
+                                          (swap! cache assoc start v)
+                                          v))]
+                          (min trimmed end))))]
+      (postwalk-meta
+       (fn [{:instaparse.gll/keys [start-index end-index] :as m}]
+         (if (and (some? start-index) (some? end-index))
+           (assoc m :instaparse.gll/start-index (skip-from start-index end-index))
+           m))
+       tree))))
+
+(defn- parser-with-line-nums
+  ([parser]
+   (parser-with-line-nums parser nil))
+  ([parser skip-layout]
+   (fn [text]
+     (let [tree (-> (parser text)
+                    (trim-leading-layout text skip-layout))]
+       (insta/add-line-and-column-info-to-metadata text tree)))))
 
 (defn instaparse-grammar [grammar]
   (if (str/includes? grammar layout-separator)
     (let [index (str/index-of grammar layout-separator)
           layout-grammar (subs grammar (+ index (count layout-separator)))
           layout-parser (insta/parser layout-grammar)
+          skip-layout (make-layout-skipper layout-grammar layout-parser)
           grammar (subs grammar 0 index)]
-      (parser-with-line-nums (insta/parser grammar :auto-whitespace layout-parser)))
+      (parser-with-line-nums (insta/parser grammar :auto-whitespace layout-parser) skip-layout))
     (parser-with-line-nums (insta/parser grammar))))
 
 (defn add-locations [tree path]

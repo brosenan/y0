@@ -1,6 +1,7 @@
 * [Instaparse Parser](#instaparse-parser)
   * [Instaparse Grammars](#instaparse-grammars)
   * [Translating Code Locations](#translating-code-locations)
+    * [Trimming Leading Layout](#trimming-leading-layout)
   * [Namespaces and Dependencies](#namespaces-and-dependencies)
     * [Turning Identifiers into Symbols](#turning-identifiers-into-symbols)
     * [Collecting Dependencies](#collecting-dependencies)
@@ -94,6 +95,65 @@ parser and adds $y_0$ location information to the nodes.
    ;; Location of "a a"
    (-> tree-with-locs second second meta) =>
    {:path "foo.txt" :start 1000001 :end 1000004}))
+
+```
+### Trimming Leading Layout
+By default, Instaparse's `:auto-whitespace` includes leading layout (whitespace
+and comments) in the start index of each parsed node. `instaparse-grammar`
+trims that leading layout using the grammar's own `--layout--` definition so
+every node's `:start` points to its first non-layout character.
+```clojure
+(fact "leading whitespace and language-defined comments are excluded from node start locations"
+      (let [grammar "S = item+
+                     item = ident <';'> | div <';'>
+                     div = ident <'/'> ident
+                     ident = #'[a-z]+'
+                     --layout--
+                     ws = (#'\\s+' | line_comment | block_comment)+
+                     line_comment = '//' #'[^\\n]*'
+                     block_comment = '/*' (#'[^/*]' | '/' !'*' | '*' !'/' | block_comment)* '*/'"
+            parser (instaparse-grammar grammar)
+            text "  // leading line comment\n  foo;\n  /* outer /* nested */ comment */\n  a / b;"
+            tree (add-locations (parser text) "demo.txt")
+            [_S item1 item2] tree]
+        ;; `foo;` starts on line 2, column 3 (skipping line 1 comment and indentation)
+        (meta item1) => {:path "demo.txt" :start 2000003 :end 2000007}
+        ;; `a / b;` starts on line 4, column 3 (skipping nested block comment)
+        (meta item2) => {:path "demo.txt" :start 4000003 :end 4000009}
+        ;; `b` inside `a / b` starts on line 4, column 7 (after `/ `)
+        (-> item2 second (nth 2) meta) => {:path "demo.txt" :start 4000007 :end 4000008}))
+
+(fact "partial comment prefixes (e.g. '/') and nullable or single-unit layout grammars are handled"
+      ;; Partial comment prefix `/` right after whitespace
+      (let [grammar "S = a op b
+                     a = 'a'
+                     op = '/'
+                     b = 'b'
+                     --layout--
+                     layout = (#'\\s+' | '//' #'[^\\n]*')+"
+            parser (instaparse-grammar grammar)
+            tree (add-locations (parser "a  /  b") "div.txt")]
+        (-> tree (nth 2) meta) => {:path "div.txt" :start 1000004 :end 1000005})
+      ;; Nullable regex layout `#"\s*"`
+      (let [grammar "S = A B
+                     A = 'a'
+                     B = 'b'
+                     --layout--
+                     layout = #'\\s*'"
+            parser (instaparse-grammar grammar)
+            tree (add-locations (parser "  a   b") "null.txt")]
+        (-> tree (nth 1) meta) => {:path "null.txt" :start 1000003 :end 1000004}
+        (-> tree (nth 2) meta) => {:path "null.txt" :start 1000007 :end 1000008})
+      ;; Single-unit layout (without outer `+`) when Instaparse parses a comment
+      ;; or whitespace before a token
+      (let [grammar "S = A B
+                     A = 'a'
+                     B = 'b'
+                     --layout--
+                     layout = #'\\s+' | #';[^\\n]*\\n'"
+            parser (instaparse-grammar grammar)
+            tree (add-locations (parser "a; comment\nb") "unit.txt")]
+        (-> tree (nth 2) meta) => {:path "unit.txt" :start 2000001 :end 2000002}))
 
 ```
 ## Namespaces and Dependencies
@@ -337,7 +397,7 @@ parse-tree is given a location.
       [:expr (symbol "/path/to/my-module.y7" "a")]]]]
    ;; Location of the `a` in `a = -3`
    (-> statements (nth 2) second second meta) => {:path "/path/to/my-module.y7"
-                                                  :start 2000037
+                                                  :start 4000021
                                                   :end 4000022}
    deps => ["/bar/core.y7" "/foo/core.y7" "/path/to/y7.y0"]))
 

@@ -49,3 +49,15 @@
                                 "void foo() {} void bar() { foo($); }")]
    (send "textDocument/definition" pos) => nil
    (shutdown)))
+
+;; When the definition is preceded by blank lines or indentation, its reported
+;; start location points to the definition itself rather than the end of the
+;; previous definition.
+(fact
+ (let [{:keys [send add-module-with-pos shutdown]} (addon-test "find-def")
+       pos (add-module-with-pos "/path/to/x.c0"
+                                "void first() {}\n\n  void target() {}\nvoid caller() { $target(); }")]
+   (send "textDocument/definition" pos) => {:uri "file:///path/to/x.c0"
+                                            :range {:start {:line 2 :character 2}
+                                                    :end {:line 2 :character 18}}}
+   (shutdown)))

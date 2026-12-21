@@ -45,11 +45,11 @@ definition and both references returned.
                                    int64 v3 = v1;
                                  }")]
    (send "textDocument/documentHighlight" pos) =>
-   [{:range {:start {:line 0 :character 12}
+   [{:range {:start {:line 1 :character 35}
              :end {:line 1 :character 48}}}
-    {:range {:start {:line 3 :character 45}
+    {:range {:start {:line 3 :character 46}
              :end {:line 3 :character 48}}}
-    {:range {:start {:line 2 :character 45}
+    {:range {:start {:line 2 :character 46}
              :end {:line 2 :character 48}}}]
    (shutdown)))
 
@@ -76,11 +76,11 @@ node itself (returning the definition along with all its references).
        pos (add-module-with-pos "/path/to/a.c0"
                                 "void foo() { int64 v1 $= 1; int64 v2 = v1; int64 v3 = v1; }")]
    (send "textDocument/documentHighlight" pos) =>
-   [{:range {:start {:line 0 :character 12}
+   [{:range {:start {:line 0 :character 13}
              :end {:line 0 :character 26}}}
-    {:range {:start {:line 0 :character 52}
+    {:range {:start {:line 0 :character 53}
              :end {:line 0 :character 55}}}
-    {:range {:start {:line 0 :character 37}
+    {:range {:start {:line 0 :character 38}
              :end {:line 0 :character 40}}}]
    (shutdown)))
 ```

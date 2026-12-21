@@ -111,7 +111,7 @@ section](#node-fetching)) and return its location.
         (add-req-handler "test/foo" get-node-location))
        text-doc-pos (add-module-with-pos "/path/to/m.c0" "void $foo(){}")]
    (send "test/foo" text-doc-pos) => {:uri "file:///path/to/m.c0"
-                                      :range {:start {:line 0 :character 4}
+                                      :range {:start {:line 0 :character 5}
                                               :end {:line 0 :character 8}}}
    (shutdown)))
 ```

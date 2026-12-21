@@ -53,10 +53,10 @@
         (send "initialize"
               {:capabilities {:text-document
                               {:hover {:content-format ["markdown" "plaintext"]}
-                               :semantic-tokens {:token-types ["variable" "function" "keyword" "typeParameter"]}}}})
+                               :semantic-tokens {:token-types ["typeParameter" "enumMember" "function" "keyword"]}}}})
         ;; Valid module has no semantic errors
         (let [m (add-y0 "/virtual/ok.y0"
-                        "(ns ok)\n(all [x] (bit x ! x \"is not a bit\"))\n(fact (bit 0))\n(assert (bit 0))")]
+                        "(ns ok)\n(all [x] (bit x ! x \"is not a bit\"))\n(fact (bit 0))\n(fact (bit plain-sym))\n(assert (bit 0))")]
           (:lang m) => "y0-lang"
           @(:semantic-errs m) => nil)
         ;; Invalid module reports a semantic error
@@ -64,10 +64,16 @@
                         "(ns bad)\n(assert (undef 1))")]
           (:lang m) => "y0-lang"
           (count @(:semantic-errs m)) => 1)
-        ;; Semantic tokens are emitted for open .y0 files
+        ;; Semantic tokens highlight bound vars as typeParameter (index 0) and
+        ;; leave plain unbound symbols (like plain-sym) without a bound-var token
         (let [res (send "textDocument/semanticTokens/full"
-                        {:text-document {:uri "file:///virtual/ok.y0"}})]
-          (seq (:data res)) => truthy)
+                        {:text-document {:uri "file:///virtual/ok.y0"}})
+              triples (partition 5 (:data res))
+              token-types (map #(nth % 3) triples)]
+          (seq (:data res)) => truthy
+          ;; Line 1 has bound var `x` (type 0) 3 times + predicate `bit` (type 2);
+          ;; plain-sym on line 3 is NOT tokenized as typeParameter
+          (count (filter #(= 0 %) token-types)) => 3)
         ;; Hover on predicate call shows arity
         (let [pos (add-y0-with-pos "/virtual/hov.y0"
                                    "(ns hov)\n(all [x] (bit x))\n(assert ($bit 0))")]
