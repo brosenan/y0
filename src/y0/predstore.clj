@@ -154,7 +154,8 @@
        (ok pd-match goal)))
 
 (defn store-translation-rule [ps head body]
-  (let [key {:translations (arg-key head)}]
+  (let [key {:translations (arg-key head)}
+        body (vary-meta body assoc :head head)]
     {:ok (merge-with union ps {key #{body}})}))
 
 (defn store-statement [ps statement]

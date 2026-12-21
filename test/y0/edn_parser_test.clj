@@ -166,7 +166,12 @@
                              {:start 2000017 :end 2000018 :path "/boo.y0"}
                              {:start 2000019 :end 2000022 :path "/boo.y0"}]
    deps => ["/some/module.y0"
-            "/path/to/y7.y0"]))
+            "/path/to/y7.y0"]
+   ;; The parsed statements carry `:refer-map` and `:ns-map` in their metadata.
+   (:refer-map (meta statements)) => {"foo" "mylang.core"
+                                      "bar" "mylang.core"
+                                      "baz" "mylang.core"}
+   (:ns-map (meta statements)) => {nil "/boo.y0"}))
 
 ;; In case of a parsing error, an `:err` status is returned.
 (fact

@@ -4,7 +4,7 @@
    [y0.predstore :refer [get-exports get-rules-to-match get-statements-to-match
                          match-rule store-export store-rule store-statement
                          store-translation-rule]]
-   [y0.status :refer [->s let-s ok]]
+   [y0.status :refer [->s let-s ok ok?]]
    [y0.term-utils :refer [ground? replace-vars]]
    [y0.unify :refer [reify-term unify]]))
 
@@ -14,6 +14,7 @@
 (def ^:dynamic *update-decor* nil)
 (def ^:dynamic *error-target* nil)
 (def ^:dynamic *skip-recoverable-assertions* false)
+(def ^:dynamic *on-goal-failure* nil)
 (defn new-vars [bindings symbols]
   (loop [bindings bindings
          [sym & syms] symbols]
@@ -122,7 +123,7 @@
                      (with-bindings {#'*subject* (second goal)}
                        (check-conditions conditions ps (assoc vars `? (subject-var (second goal))) why-not))
                      (report-err why-not)))))
-        body (with-meta body {:def def})]
+        body (with-meta body {:def def :reject? (boolean why-not)})]
     (store-rule ps head' body)))
 
 (defn- expect-status [status why-not test vars primary recoverable]
@@ -176,8 +177,14 @@
                   (not= (first statement) `all)
                   (not= (first statement) `fact)
                   (not= (first statement) `assert))
-           {:err ["No rules are defined to translate statement" statement
-                  "and therefore it does not have any meaning"]}
+           (let [err ["No rules are defined to translate statement" statement
+                      "and therefore it does not have any meaning"]]
+             (when (some? *on-goal-failure*)
+               (*on-goal-failure* {:kind :translation
+                                   :statement (reify-term statement)
+                                   :ps ps
+                                   :err err}))
+             {:err err})
            (loop [trans-rules trans-rules
                   ps ps]
              (if (empty? trans-rules)
@@ -353,8 +360,26 @@
 
 (defn satisfy-goal [ps goal why-not]
   (let [[goal why-not] (split-goal goal why-not)
-        why-not (resolve-subject why-not)]
-    (let-s [rule (match-rule ps goal)]
-           (let [update-decor (update-decorations goal rule)]
-             (binding [*update-decor* update-decor]
-               (rule goal why-not ps))))))
+        why-not (resolve-subject why-not)
+        rule-status (match-rule ps goal)]
+    (if (ok? rule-status)
+      (let [rule (:ok rule-status)
+            update-decor (update-decorations goal rule)
+            res (binding [*update-decor* update-decor]
+                  (rule goal why-not ps))]
+        (when (and (some? *on-goal-failure*)
+                   (not (ok? res)))
+          (*on-goal-failure* {:kind :goal
+                              :goal (reify-term goal)
+                              :ps ps
+                              :rule rule
+                              :err (:err res)}))
+        res)
+      (do
+        (when (some? *on-goal-failure*)
+          (*on-goal-failure* {:kind :goal
+                              :goal (reify-term goal)
+                              :ps ps
+                              :rule nil
+                              :err (:err rule-status)}))
+        rule-status))))

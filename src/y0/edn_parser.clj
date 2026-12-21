@@ -84,8 +84,10 @@
                                                            {:postprocess #(annotate-location % path)}))
               [paths ns-map refer-map] (parse-ns-decl ns-decl resolve)
               refer-map (ok (merge refer-map root-refer-map))
-              statements (ok (for [statement statements]
-                               (convert-ns statement ns-map refer-map)))]
+              statements (ok (with-meta (doall (for [statement statements]
+                                                 (convert-ns statement ns-map refer-map)))
+                               {:refer-map refer-map
+                                :ns-map ns-map}))]
              (if (= path (get ns-map nil))
                (ok [statements (concat paths
                                        extra-modules)])

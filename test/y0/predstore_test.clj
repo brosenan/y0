@@ -377,7 +377,10 @@
         (do res => set?
             (->> res
                  (map #(apply % []))
-                 (into #{})) => #{42 43})))
+                 (into #{})) => #{42 43}
+            (->> res
+                 (map #(-> % meta :head first))
+                 (into #{})) => #{`defoo})))
 
 ;; Statements are also stored in a similar manner. `store-statement` takes a predstore
 ;; and a statement (s-expression) and adds it to a key. The key is of the form:
@@ -401,7 +404,10 @@
         (do res => set?
             (->> res
                  (map #(apply % []))
-                 (into #{})) => #{42 43})))
+                 (into #{})) => #{42 43}
+            (->> res
+                 (map #(-> % meta :head first))
+                 (into #{})) => #{`defoo})))
 
 ;; If the statement doesn't match any rules, an empty set is returned.
 (fact
