@@ -21,6 +21,8 @@
        :path-prefixes-env "Y1-PATH"
        ;; Read files using Clojure's slurp function.
        :reader :slurp
+       ;; Caret placeholder identifier for LSP autocomplete
+       :caret-identifier "__CARET1234__"
        ;; Empty language stylesheet
        :stylesheet [{}]}
  "c0" {;; Use an Instaparser
@@ -191,6 +193,9 @@
        :expr-stringifier :extract-text
        ;; Decorate the tree
        :decorate :true
+       ;; Caret placeholder identifier and trigger characters for LSP autocomplete
+       :caret-identifier "__CARET1234__"
+       :completion-trigger-characters ["." ":"]
        ;; Language stylesheet
        :stylesheet [{}
                     .typeof {:token-type "variable"
@@ -253,6 +258,9 @@
             :reader :slurp
             ;; Decorate the parse tree for LSP services
             :decorate :true
+            ;; Caret placeholder identifier and trigger characters for LSP autocomplete
+            :caret-identifier "__CARET1234__"
+            :completion-trigger-characters [":" "/"]
             ;; Language stylesheet
             :stylesheet [{}
                          .bound-var-decl {:token-type "typeParameter"

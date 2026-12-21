@@ -13,12 +13,17 @@
    [y0lsp.workspace :refer [new-workspace]]))
 
 (defn- to-language-map [conf-spec lang-config]
-  (language-map-from-config lang-config
-                            (-> conf-spec
-                                (assoc :lss {:default {:func #(compile-stylesheet %)
-                                                        :args [:stylesheet]}}))
-                            (-> keys-map
-                                (assoc :lss :lss))))
+  (let [lang-map (language-map-from-config lang-config
+                                           (-> conf-spec
+                                               (assoc :lss {:default {:func #(compile-stylesheet %)
+                                                                      :args [:stylesheet]}}))
+                                           (-> keys-map
+                                               (assoc :lss :lss)))]
+    (reduce-kv (fn [m lang conf]
+                 (update m lang merge
+                         (select-keys conf [:caret-identifier :completion-trigger-characters])))
+               lang-map
+               lang-config)))
 
 (defn create-language-map [{:keys [config config-spec] :as ctx}]
   (-> ctx
