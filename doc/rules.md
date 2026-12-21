@@ -11,6 +11,7 @@
       * [Propagating `:def` through Exports and Imports](#propagating-`:def`-through-exports-and imports)
       * [Propagating `:def` to Rule Bodies](#propagating-`:def`-to-rule-bodies)
     * [Updating Decorations](#updating-decorations)
+  * [Failure Instrumentation](#failure-instrumentation)
 ```clojure
 (ns y0.rules-test
   (:require
@@ -19,8 +20,8 @@
    [y0.core :refer [! <- all export given import] :as y0]
    [y0.explanation :refer [explanation-to-str]]
    [y0.predstore :refer [get-statements-to-match match-rule]]
-   [y0.rules :refer [add-rule apply-normal-statement apply-statements new-vars
-                     satisfy-goal]]
+   [y0.rules :refer [*on-goal-failure* add-rule apply-normal-statement
+                     apply-statements new-vars satisfy-goal]]
    [y0.status :refer [->s let-s ok]]
    [y0.unify :refer [reify-term]]))
 
@@ -571,5 +572,65 @@ decoration atom so helper predicates can decorate the subject directly.
          _ (apply-statements [node] ps {})]
         (-> node meta :matches deref reify-term)) =>
  {`tag {:args [`int] :def nil}})
+
+```
+## Failure Instrumentation
+
+To support tooling such as IDE autocompletion, `$y_0$` provides a dynamic
+hook `*on-goal-failure*`. When bound to a callback function, it is invoked
+whenever a goal fails (either during `match-rule` or rule evaluation) or when
+a normal statement has no matching translation rules, receiving the failed
+goal/statement along with the exact `ps` in effect at that point.
+```clojure
+(fact
+ (let [events (atom [])
+       {:keys [ok]} (->s (ok {})
+                         (add-rule `(all [x] (inner x ! x "is not valid")) {})
+                         (add-rule `(all [x] (outer x) y0/<-
+                                         (y0/given (y0/fact (inner local-ok))
+                                                   (inner x))) {}))]
+   (binding [*on-goal-failure* #(swap! events conj %)]
+     (satisfy-goal ok `(outer missing) nil))
+   (count @events) => 2
+   ;; Inner failure sees the local `given` fact in its `ps`.
+   (:kind (first @events)) => :goal
+   (:goal (first @events)) => `(inner missing)
+   (-> (first @events) :ps
+       (get {:name (str `inner) :arity 1})
+       (contains? {:symbol (str `local-ok)})) => true
+   ;; Outer failure sees the outer `ps` without the local fact.
+   (:goal (second @events)) => `(outer missing)
+   (-> (second @events) :ps
+       (get {:name (str `inner) :arity 1})
+       (contains? {:symbol (str `local-ok)})) => false))
+
+```
+Rejecting deduction rules (those with `!` in their head) are tagged with
+`:reject? true` in their metadata, while normal rules have `:reject? false`.
+```clojure
+(fact
+ (let [{:keys [ok]} (->s (ok {})
+                         (add-rule `(all [x] (p x ! "bad")) {})
+                         (add-rule `(all [] (p good)) {})
+                         (add-rule `(all [] (p bad ! "explicitly bad")) {}))
+       pd (get ok {:name (str `p) :arity 1})]
+   (-> pd (get {}) meta :reject?) => true
+   (-> pd (get {:symbol (str `good)}) meta :reject?) => false
+   (-> pd (get {:symbol (str `bad)}) meta :reject?) => true))
+
+```
+When a normal statement has no matching translation rules, `*on-goal-failure*`
+is invoked with `:kind :translation`.
+```clojure
+(fact
+ (let [events (atom [])
+       {:keys [ok]} (add-rule {} `(all [x] (known x) y0/=>) {})]
+   (binding [*on-goal-failure* #(swap! events conj %)]
+     (apply-statements `[(unknown 1)] ok {}))
+   (count @events) => 1
+   (:kind (first @events)) => :translation
+   (:statement (first @events)) => `(unknown 1)
+   (contains? (:ps (first @events))
+              {:translations {:list 2 :symbol (str `known)}}) => true))
 ```
 

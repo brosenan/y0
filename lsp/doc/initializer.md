@@ -98,7 +98,14 @@ map based on the config and the spec.
          f2 (-> lang-map (get "c0") :lss)
          some-node (with-meta [:some-node] {:matches (atom {})})]
      (f1 some-node :foo) => 1
-     (f2 some-node :foo) => 2)))
+     (f2 some-node :foo) => 2)
+   ;; Optional autocomplete keys are propagated without defaulting when absent.
+   (-> lang-map (get "c0") :caret-identifier) => "__CARET1234__"
+   (-> lang-map (get "c0") :completion-trigger-characters) => ["." ":"]
+   (let [ctx-no-caret (-> {:config (update (read-lang-config) "c0" dissoc :caret-identifier)
+                           :config-spec lang-config-spec}
+                          create-language-map)]
+     (-> ctx-no-caret :lang-map (get "c0") :caret-identifier) => nil)))
 
 ```
 ## Module Loader Creation
