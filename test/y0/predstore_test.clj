@@ -87,7 +87,12 @@
  (arg-key {:keyword ":foo"}) => {:value {:keyword ":foo"}}
  (arg-key {:foo (atom {:keyword ":foo"})}) => {:value {:foo {:keyword ":foo"}}}
  (arg-key {:foo (atom {:keyword ":foo"})}) =>
- (arg-key {:foo (atom {:keyword ":foo"})}))
+ (arg-key {:foo (atom {:keyword ":foo"})})
+ ;; Non-ground maps (containing unbound variables) key to `{:map :any}`,
+ ;; and ground maps generalize to `{:map :any}` before `{}`.
+ (arg-key {:foo (atom nil)}) => {:map :any}
+ (arg-key-generalizations {:value {:a 1}}) => [{:value {:a 1}} {:map :any} {}]
+ (arg-key-generalizations {:map :any}) => [{:map :any} {}])
 
 ;; ### Argument Key Generalization
 

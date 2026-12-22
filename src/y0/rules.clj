@@ -1,9 +1,10 @@
 (ns y0.rules
   (:require
-   [y0.core :refer [! !? <- => ? exist given trace]]
+   [y0.core :refer [! !? <- => ? ?prev exist given on-conflict trace]]
+   [y0.explanation :refer [code-location]]
    [y0.predstore :refer [get-exports get-rules-to-match get-statements-to-match
-                         match-rule store-export store-rule store-statement
-                         store-translation-rule]]
+                         match-rule store-conflict-rule store-export store-rule
+                         store-statement store-translation-rule]]
    [y0.status :refer [->s let-s ok ok?]]
    [y0.term-utils :refer [ground? replace-vars]]
    [y0.unify :refer [reify-term unify]]))
@@ -43,7 +44,10 @@
 
 (defn- check-given-condition [condition why-not vars ps]
   (let-s [[_given statement & conditions] (ok condition)
-          statement (ok statement vary-meta assoc :def *subject*)
+          statement (ok statement vary-meta
+                        #(-> %
+                             (assoc :def *subject*)
+                             (update :origin (fn [o] (or o *subject*)))))
           ps' (apply-statement statement ps vars)]
          (check-conditions conditions ps' vars why-not)))
 
@@ -99,7 +103,7 @@
               {:path path :start start :end end})}
       {:err why-not})))
 
-(defn- add-deduction-rule [ps bindings head conditions vars def]
+(defn- add-deduction-rule [ps bindings head conditions vars def origin]
   (let [[head why-not] (split-goal head nil)
         vars' (new-vars vars bindings)
         head' (replace-vars head vars')
@@ -123,8 +127,62 @@
                      (with-bindings {#'*subject* (second goal)}
                        (check-conditions conditions ps (assoc vars `? (subject-var (second goal))) why-not))
                      (report-err why-not)))))
-        body (with-meta body {:def def :reject? (boolean why-not)})]
+        body (with-meta body {:def def :origin origin :reject? (boolean why-not)})]
     (store-rule ps head' body)))
+
+(defn- clone-free-vars [term]
+  (let [copies (atom {})]
+    (letfn [(walk [x]
+              (cond
+                (instance? clojure.lang.Atom x)
+                (if (nil? @x)
+                  (or (get @copies x)
+                      (let [c (atom nil)]
+                        (swap! copies assoc x c)
+                        c))
+                  (walk @x))
+                (vector? x) (with-meta (mapv walk x) (meta x))
+                (seq? x) (if (empty? x) x (with-meta (doall (map walk x)) (meta x)))
+                (map? x) (with-meta (into {} (map (fn [[k v]] [(walk k) (walk v)]) x)) (meta x))
+                (set? x) (with-meta (into #{} (map walk x)) (meta x))
+                :else x))]
+      (walk term))))
+
+(defn- add-conflict-rule [ps statement vars]
+  (let [[_oc bindings head & rest] statement]
+    (cond
+      (not (vector? bindings))
+      {:err ["on-conflict requires a binding vector, got" bindings]}
+      (not (seq? head))
+      {:err ["on-conflict head must be a list, got" head]}
+      (not= (first rest) `!)
+      {:err ["on-conflict requires ! followed by an explanation, got" rest]}
+      :else
+      (let [why-not (vec (clojure.core/rest rest))
+            vars' (new-vars vars bindings)
+            head' (replace-vars head vars')
+            handler (fn [new-head existing-rule new-rule]
+                      (let [vars (new-vars vars bindings)
+                            pat-head (replace-vars head vars)
+                            new-head-copy (clone-free-vars new-head)]
+                        (when (unify new-head-copy pat-head)
+                          (let [new-meta (meta new-rule)
+                                old-meta (meta existing-rule)
+                                new-def (or (:def new-meta) (:origin new-meta) new-head)
+                                old-def (or (:def old-meta) (:origin old-meta) (:head old-meta))
+                                expl (-> why-not
+                                         (replace-vars vars)
+                                         (->> (replace {`? new-def
+                                                        `?prev old-def}))
+                                         vec
+                                         reify-term)
+                                loc (or (code-location (:origin new-meta))
+                                        (code-location (:def new-meta))
+                                        (code-location new-head))]
+                            (if loc
+                              (with-meta expl (select-keys loc [:path :start :end]))
+                              expl)))))]
+        (store-conflict-rule ps head' handler)))))
 
 (defn- expect-status [status why-not test vars primary recoverable]
   (if (nil? why-not)
@@ -162,8 +220,10 @@
           (if (nil? assertion)
             (ok ps)
             (let-s [[assertion why-not] (ok assertion split-goal nil)
+                    status (ok (binding [*error-target* (if (some? why-not) nil *error-target*)]
+                                 (check-condition assertion ps vars why-not-context)))
                     _nil (expect-status
-                          (check-condition assertion ps vars why-not-context)
+                          status
                           why-not assertion vars
                           (nil? origin)
                           recoverable)]
@@ -189,9 +249,16 @@
                   ps ps]
              (if (empty? trans-rules)
                (ok ps)
-               (let-s [[rule & rules] (ok trans-rules)
-                       ps (rule statement ps)]
-                      (recur rules ps)))))))
+               (let [[rule & rules] trans-rules
+                     status (rule statement ps)]
+                 (if (ok? status)
+                   (recur rules (:ok status))
+                   (if (and (-> status meta :conflict?)
+                            (some? *error-target*))
+                     (do
+                       (swap! *error-target* conj status)
+                       (ok ps))
+                     status))))))))
 
 (defn- apply-with-meta-block [ps statement vars]
   (let-s [[_with-meta bindings statement] (ok statement)
@@ -227,16 +294,26 @@
         [[imp exp] & statements] statement
         exp-sym (reify-term (replace-vars exp vars))
         ps (store-export ps (namespace exp-sym) keys
-                         (fn [ps impns]
-                           (let [imp-sym (symbol impns (name exp-sym))
-                                 vars (assoc vars imp imp-sym)
-                                 statements (->> statements
-                                                 (map #(vary-meta % assoc :def def)))]
-                             (apply-statements statements ps vars))))]
+                         (fn
+                           ([ps impns]
+                            (let [imp-sym (symbol impns (name exp-sym))
+                                  vars (assoc vars imp imp-sym)
+                                  statements (->> statements
+                                                  (map #(vary-meta % assoc :def def)))]
+                              (apply-statements statements ps vars)))
+                           ([ps impns import-origin]
+                            (let [imp-sym (symbol impns (name exp-sym))
+                                  vars (assoc vars imp imp-sym)
+                                  statements (->> statements
+                                                  (map #(vary-meta % assoc
+                                                                   :def def
+                                                                   :origin import-origin)))]
+                              (apply-statements statements ps vars)))))]
     {:ok ps}))
 
 (defn- apply-import [ps statement vars]
-  (let [[statement why-not] (split-goal statement nil)
+  (let [import-origin (or (-> statement meta :origin) statement)
+        [statement why-not] (split-goal statement nil)
         statement (-> statement (replace-vars vars) reify-term)
         [_import sym key] statement
         key (if (nil? key) :all key)
@@ -249,9 +326,16 @@
              ps ps]
         (if (empty? fns)
           {:ok ps}
-          (let-s [[f & fns] (ok fns)
-                  ps (f ps impns)]
-                 (recur fns ps)))))))
+          (let [[f & fns] fns
+                status (f ps impns import-origin)]
+            (if (ok? status)
+              (recur fns (:ok status))
+              (if (and (-> status meta :conflict?)
+                       (some? *error-target*))
+                (do
+                  (swap! *error-target* conj status)
+                  (recur fns ps))
+                status))))))))
 
 (defn- add-fact [ps statement vars]
   (let [[_fact fact] statement]
@@ -264,6 +348,7 @@
                               (case form
                                 y0.core/all (add-rule ps statement vars)
                                 y0.core/fact (add-fact ps statement vars)
+                                y0.core/on-conflict (add-conflict-rule ps statement vars)
                                 y0.core/assert (apply-assert-block ps statement vars true)
                                 y0.core/assert! (apply-assert-block ps statement vars false)
                                 y0.core/with-meta (apply-with-meta-block ps statement vars)
@@ -334,7 +419,8 @@
   (let [[_all bindings head op & terms] rule]
     (cond
       (or (nil? op) (= op `<-)) (add-deduction-rule ps bindings head terms vars
-                                                    (-> rule meta :def))
+                                                    (-> rule meta :def)
+                                                    (-> rule meta :origin))
       (= op `=>) (add-translation-rule ps bindings head terms vars)
       :else {:err ["Invalid rule operator" op]})))
 

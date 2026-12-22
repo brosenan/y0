@@ -9,6 +9,7 @@
 (def-symbols
   all
   fact
+  on-conflict
   assert
   assert!
   with-meta
@@ -22,6 +23,7 @@
   =>
   !
   ?
+  ?prev
   !?
   ;; Built-ins
   =
