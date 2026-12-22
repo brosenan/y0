@@ -34,10 +34,10 @@
 (on-conflict [name _tr] (d0.pred/declconst name _tr)
   ! "Conflicting constant declaration" name ". Previous definition:" ?prev)
 (on-conflict [tr pat] (impl {:trait tr :pattern pat})
-  ! "Duplicate implementation of trait" tr "for pattern" pat ". Previous implementation:" ?prev)
+  ! "Duplicate implementation of trait" tr "in" ? ". Previous implementation:" ?prev)
 (on-conflict [tr pat _vars _tr-args _p _defs]
   (d0.pred/impl {:trait tr :pattern pat} _vars _tr-args _p _defs)
-  ! "Duplicate implementation of trait" tr "for pattern" pat ". Previous implementation:" ?prev)
+  ! "Duplicate implementation of trait" tr "in" ? ". Previous implementation:" ?prev)
 (on-conflict [v] (free-var v)
   ! "Duplicate free variable" v ". Previous binding:" ?prev)
 (on-conflict [h _hm _vs' _vs] (form-header h _hm _vs' _vs)

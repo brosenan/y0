@@ -1222,10 +1222,8 @@ void foo() {
 }
 ```
 ```status
-ERROR: The rule for (option-is-covered v) conflicts with a previous rule defining (option-is-covered v) in predicate option-is-covered with arity 1
+ERROR: Duplicate case for union option int32_val . Previous case: int32_val: {x}
 ```
-
-**TODO**: Improve this error message.
 
 The cases in the case expression must all be options in the `union`. The
 following example fails to compile due to a misspelled option.

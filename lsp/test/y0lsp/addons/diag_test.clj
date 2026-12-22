@@ -1,6 +1,6 @@
 (ns y0lsp.addons.diag-test
   (:require
-   [midje.sweet :refer [fact =>]]
+   [midje.sweet :refer [fact => truthy]]
    [y0lsp.addons.diag :refer :all]
    [y0lsp.addons.init]
    [y0lsp.addons.docsync]
@@ -89,4 +89,43 @@
                            :severity 1
                            :source "y0lsp"
                            :message "Syntax error"}]}
+   (shutdown)))
+
+;; Custom `on-conflict` handlers produce domain-specific conflict diagnostics
+;; anchored to the conflicting (second) definition, and recoverable conflict
+;; handling skips cascading conflicts on the same statement while continuing to
+;; analyze subsequent definitions and statements.
+(fact
+ (let [ret (atom nil)
+       {:keys [notify on-notification shutdown]} (addon-test "docsync" "diag")]
+   (on-notification "textDocument/publishDiagnostics" (fn [params]
+                                                        (reset! ret params)))
+   ;; Duplicate function reports custom conflict message on line 1 (second `foo`)
+   ;; while still checking line 2 (`bar` calling `missing()`).
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/dup_fn.c0"
+             :text "void foo() {}\nvoid foo() {}\nvoid bar() { missing(); }"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 2
+     (some #(and (= (:message %) "Conflicting definition for function foo . Previous definition: void foo() {}")
+                 (= (-> % :range :start :line) 1))
+           diags) => truthy
+     (some #(and (= (:message %) "Call to undefined function missing in missing();")
+                 (= (-> % :range :start :line) 2))
+           diags) => truthy)
+   ;; Duplicate local variable reports a single conflict diagnostic (not both
+   ;; `typeof` and `lexpr`) and still analyzes subsequent statements.
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/dup_var.c0"
+             :text "void main() {\n  int64 x = 1;\n  int64 x = 2;\n  int64 y = undef;\n}"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 2
+     (some #(and (= (:message %) "Conflicting definition for variable x . Previous definition: int64 x = 1;")
+                 (= (-> % :range :start :line) 2))
+           diags) => truthy
+     (some #(and (= (:message %) "Invalid expression undef in int64 y = undef;")
+                 (= (-> % :range :start :line) 3))
+           diags) => truthy)
    (shutdown)))

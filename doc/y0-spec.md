@@ -395,6 +395,7 @@ Supported condition forms are goals, `exist`, `given`, `trace`, and debug
 (ns example)
 
 (all [x] (ok-val x))
+(on-conflict [x] (ok-val x) ! "Duplicate ok-val" x)
 (fact (ok-val 1))
 
 (all [x]
@@ -415,6 +416,9 @@ visible within the `given` body.
 
 ```clojure
 (ns example)
+
+(on-conflict [x] (local-p x) ! "Duplicate local-p" x)
+(on-conflict [x] (local-q? x) ! "Duplicate local-q?" x)
 
 (assert
  (given (all [x] (local-p x))
@@ -632,6 +636,7 @@ including `exist` and `given`.
 (ns example)
 
 (all [x] (even-bit x ! x "is not 0"))
+(on-conflict [x] (even-bit x) ! "Duplicate even-bit" x)
 (fact (even-bit 0))
 
 (assert
@@ -714,7 +719,9 @@ matching translation rule has been defined.
 (ns example)
 
 (all [x] (foo x ! x "is not foo"))
+(on-conflict [x] (foo x) ! "Duplicate foo" x)
 (all [x] (bar x ! x "is not bar"))
+(on-conflict [x] (bar x) ! "Duplicate bar" x)
 
 (all [x]
      (defoo x) =>
@@ -874,6 +881,7 @@ vector, and `imp` is bound in the scope of the exported statements.
 (ns example)
 
 (all [x] (word x ! x "is not a word"))
+(on-conflict [x] (word x) ! "Duplicate word" x)
 
 (all [w]
      (defword w) =>
@@ -969,4 +977,67 @@ Passing more than one argument to the `?` debug statement is rejected.
 ```
 ```status
 ERROR: ? debug statement takes 0 or 1 argument, got (a b) in (? a b)
+```
+
+## Custom Conflict Handlers (`on-conflict`)
+
+`on-conflict` defines a custom conflict explanation for a predicate when two
+rules collide on the same `arg-key`. Multiple `on-conflict` handlers may be
+defined for the same predicate (ordered from generic to specific), and `?` and
+`?prev` refer to the incoming and previous definitions respectively.
+
+```clojure
+(ns example)
+
+(all [x t] (fn-def x t ! x "is not defined"))
+(on-conflict [x _t] (fn-def x _t)
+  ! "Conflicting definition for" x "in" ? ". Previous:" ?prev)
+(on-conflict [k _t] (fn-def [:special k] _t)
+  ! "Conflicting special definition for" k ". Previous:" ?prev)
+
+(all [x t]
+     (def-fn x t) =>
+     (fact (fn-def x t)))
+```
+```status
+Success
+```
+
+Any concrete predicate that has deduction rules generated dynamically inside a
+translation rule (`=>`), `given`, or `export` must have an `on-conflict`
+handler declared beforehand.
+
+```clojure
+(ns example)
+
+(all [x] (p x ! x "is not p"))
+(all [x]
+     (def-p x) =>
+     (fact (p x)))
+```
+```status
+ERROR: Predicate p with arity 1 is defined dynamically without an on-conflict handler in (all [x] (def-p ...) ...)
+```
+
+`?prev` can only be used inside an `on-conflict` explanation.
+
+```clojure
+(ns example)
+
+(all [x] (p x ! "bad" ?prev))
+```
+```status
+ERROR: ?prev can only be used inside an on-conflict explanation in (all [x] (p ...))
+```
+
+`on-conflict` requires `!` followed by an explanation, and its head cannot
+contain `!`.
+
+```clojure
+(ns example)
+
+(on-conflict [x] (p x) "missing bang")
+```
+```status
+ERROR: on-conflict requires ! followed by an explanation, got ("missing bang") in (on-conflict [x] (p ...) ...)
 ```

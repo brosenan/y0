@@ -538,13 +538,8 @@ Two simple patterns are identical if they are using the same symbol or keyword.
 (impl [] (my-trait) foo)
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:symbol example/foo}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:symbol example/foo}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
-
-Note: due to a current limitation in $y_0$, the error message for such conflicts
-talk about the internal representation rather than the source code features that
-cause it. At this point we disregard the messages themselves and just regard
-whether an error was reported or not.
 
 ```clojure
 (ns example)
@@ -555,7 +550,7 @@ whether an error was reported or not.
 (impl [] (my-trait) :foo)
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:keyword :foo}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:keyword :foo}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
 
 This uniquness is specific per-trait, so defining instances for the same pattern
@@ -588,7 +583,7 @@ trait.
 (impl [] (my-trait) [])
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vector :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:vector :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
 
 ```clojure
@@ -600,7 +595,7 @@ ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vector :empty}}) 
 (impl [] (my-trait) ())
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:list :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:list :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
 
 Form heads need to be unique.
@@ -614,7 +609,7 @@ Form heads need to be unique.
 (impl [] (my-trait) (foo))
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:list :nonempty, :head {:value example/foo}, :tail :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:list :nonempty, :head {:value example/foo}, :tail :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
 
 ```clojure
@@ -626,7 +621,7 @@ ERROR: The rule for (impl {:trait example/my-trait, :pattern {:list :nonempty, :
 (impl [] (my-trait) [foo])
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vector :nonempty, :head {:value example/foo}, :tail :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:vector :nonempty, :head {:value example/foo}, :tail :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [] (my-trait) ...) . Previous implementation: (impl [] (my-trait) ...)
 ```
 
 If the head is a free variable, the name of the variable doesn't matter for
@@ -641,7 +636,7 @@ uniqueness.
 (impl [bar] (my-trait) (bar))
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:list :nonempty, :head :any, :tail :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:list :nonempty, :head :any, :tail :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [bar] (my-trait) ...) . Previous implementation: (impl [foo] (my-trait) ...)
 ```
 
 Similarly, two wildcard free-variable patterns for the same trait conflict
@@ -656,7 +651,7 @@ regardless of the variable name.
 (impl [w] (my-trait) w)
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern :any}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern :any}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [w] (my-trait) ...) . Previous implementation: (impl [v] (my-trait) ...)
 ```
 
 ```clojure
@@ -668,7 +663,7 @@ ERROR: The rule for (impl {:trait example/my-trait, :pattern :any}) conflicts wi
 (impl [bar] (my-trait) [bar])
 ```
 ```status
-ERROR: The rule for (impl {:trait example/my-trait, :pattern {:vector :nonempty, :head :any, :tail :empty}}) conflicts with a previous rule defining (impl {:trait example/my-trait, :pattern {:vector :nonempty, :head :any, :tail :empty}}) in predicate impl with arity 1
+ERROR: Duplicate implementation of trait my-trait in (impl [bar] (my-trait) ...) . Previous implementation: (impl [foo] (my-trait) ...)
 ```
 
 Two patterns of the same head and a different arity can co-exist.
@@ -2757,7 +2752,7 @@ Success
   42)
 ```
 ```status
-ERROR: The rule for (root-expr main node ...) conflicts with a previous rule defining (root-expr main node ...) in predicate root-expr with arity 4
+ERROR: Conflicting root-expr definition for main . Previous definition: (root-expr main [node ...] ...)
 ```
 
 ## Mutable Values
