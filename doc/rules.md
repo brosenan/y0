@@ -12,6 +12,7 @@
       * [Propagating `:def` to Rule Bodies](#propagating-`:def`-to-rule-bodies)
     * [Updating Decorations](#updating-decorations)
   * [Failure Instrumentation](#failure-instrumentation)
+  * [Custom Conflict Messages (`on-conflict`)](#custom-conflict-messages-(`on-conflict`))
 ```clojure
 (ns y0.rules-test
   (:require
@@ -20,8 +21,9 @@
    [y0.core :refer [! <- all export given import] :as y0]
    [y0.explanation :refer [explanation-to-str]]
    [y0.predstore :refer [get-statements-to-match match-rule]]
-   [y0.rules :refer [*on-goal-failure* add-rule apply-normal-statement
-                     apply-statements new-vars satisfy-goal]]
+   [y0.rules :refer [*error-target* *on-goal-failure* add-rule
+                     apply-normal-statement apply-statements new-vars
+                     satisfy-goal]]
    [y0.status :refer [->s let-s ok]]
    [y0.unify :refer [reify-term]]))
 
@@ -632,5 +634,85 @@ is invoked with `:kind :translation`.
    (:statement (first @events)) => `(unknown 1)
    (contains? (:ps (first @events))
               {:translations {:list 2 :symbol (str `known)}}) => true))
+
+```
+## Custom Conflict Messages (`on-conflict`)
+
+A predicate can define one or more `on-conflict` handlers (ordered by
+specificity, just like deduction rules) to produce domain-specific error
+messages when two rules collide on the same `arg-key`. Within the
+explanation, `?` refers to the incoming conflicting definition (`:def` /
+`:origin`) and `?prev` refers to the existing definition it collided with.
+```clojure
+(fact
+ (let [def1 (with-meta `(def-fn foo 1) {:path "/a.c0" :start 1000001 :end 1000010})
+       def2 (with-meta `(def-fn foo 2) {:path "/a.c0" :start 2000001 :end 2000010})
+       {:keys [ok]} (apply-statements
+                     `[(all [f t] (fn-def f t ! f "is undefined"))
+                       (y0/on-conflict [f t] (fn-def f t)
+                                       y0/! "Duplicate function" f "in" y0/? "conflicts with" y0/?prev)
+                       (all [f t] (def-fn f t) y0/=> (y0/fact (fn-def f t)))]
+                     {} {})
+       res (apply-statements [def1 def2] ok {})]
+   (:err res) => ["Duplicate function" `foo "in" def2 "conflicts with" def1]
+   ;; Diagnostic location metadata is anchored to the incoming conflicting definition.
+   (meta (:err res)) => {:path "/a.c0" :start 2000001 :end 2000010}))
+
+```
+Multiple `on-conflict` rules can be defined for the same predicate and are
+dispatched by specificity (including non-ground map patterns like `{:k x}`).
+```clojure
+(fact
+ (let [{:keys [ok]} (apply-statements
+                     `[(all [x] (item x ! "unknown"))
+                       (y0/on-conflict [x] (item x) y0/! "Generic conflict for" x)
+                       (y0/on-conflict [k] (item {:k k}) y0/! "Map conflict for key" k)
+                       (y0/on-conflict [a] (item [:tag a]) y0/! "Tag conflict for" a)
+                       (y0/fact (item foo))
+                       (y0/fact (item {:k 42}))
+                       (y0/fact (item [:tag bar]))]
+                     {} {})]
+   (:err (apply-statements `[(y0/fact (item foo))] ok {})) => ["Generic conflict for" `foo]
+   (:err (apply-statements `[(y0/fact (item {:k 42}))] ok {})) => ["Map conflict for key" 42]
+   (:err (apply-statements `[(y0/fact (item [:tag bar]))] ok {})) => ["Tag conflict for" `bar]))
+
+```
+When `*error-target*` is bound, a rule conflict inside a normal statement's
+translation rules is recorded in `*error-target*`, remaining translation
+rules for that same statement are skipped (preventing cascading duplicate
+errors), and subsequent statements still execute.
+```clojure
+(fact
+ (let [errs (atom [])
+       {:keys [ok]} (apply-statements
+                     `[(all [x] (p1 x ! "no p1"))
+                       (all [x] (p2 x ! "no p2"))
+                       (y0/on-conflict [x] (p1 x) y0/! "Conflict p1:" x)
+                       (y0/on-conflict [x] (p2 x) y0/! "Conflict p2:" x)
+                       (all [x] (decl x) y0/=> (y0/fact (p1 x)))
+                       (all [x] (decl x) y0/=> (y0/fact (p2 x)))]
+                     {} {})
+       res (binding [*error-target* errs]
+             (apply-statements `[(decl a) (decl a) (decl b)] ok {}))]
+   ;; Only one conflict error recorded (not both p1 and p2), and `(decl b)` still ran.
+   (count @errs) => 1
+   (contains? #{["Conflict p1:" `a] ["Conflict p2:" `a]} (:err (first @errs))) => true
+   (satisfy-goal (:ok res) `(p1 b) nil) => {:ok nil}))
+
+```
+Negative assertions (`! expected`) still receive conflict errors directly
+even when `*error-target*` is bound.
+```clojure
+(fact
+ (let [errs (atom [])
+       {:keys [ok]} (apply-statements
+                     `[(all [x] (p x ! "no"))
+                       (y0/on-conflict [x] (p x) y0/! "Dup" x)
+                       (y0/fact (p a))]
+                     {} {})
+       res (binding [*error-target* errs]
+             (apply-statements `[(y0/assert (y0/given (y0/fact (p a)) y0/! "Dup" a))] ok {}))]
+   (contains? res :ok) => true
+   @errs => []))
 ```
 

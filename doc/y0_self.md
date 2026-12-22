@@ -163,6 +163,13 @@ modules—as well as targeted positive and negative test cases.
       (err-contains? "(ns example) (with-meta [$x] (assert (= 1 1)))"
                      "even number of elements") => true
       (err-contains? "(ns example) (? a b)"
-                     "? debug statement takes 0 or 1 argument") => true)
+                     "? debug statement takes 0 or 1 argument") => true
+      (err-contains? "(ns example) (all [x] (p x)) (all [x] (def-p x) => (fact (p x)))"
+                     "defined dynamically without an on-conflict handler") => true
+      (err-contains? "(ns example) (all [x] (p x)) (all [x] (q x) <- (given (fact (p x)) (p x)))"
+                     "defined dynamically without an on-conflict handler") => true
+      (err-contains? "(ns example) (all [x] (p x ! ?prev))"
+                     "?prev can only be used inside an on-conflict explanation") => true
+      (check-y0-str "(ns example) (all [x] (p x)) (on-conflict [x] (p x) ! \"Dup\" x \"prev:\" ?prev) (all [x] (def-p x) => (fact (p x)))") => :ok)
 ```
 

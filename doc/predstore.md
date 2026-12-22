@@ -16,6 +16,7 @@
 (ns y0.predstore-test
   (:require [midje.sweet :refer [fact =>]]
             [y0.predstore :refer [pred-key arg-key arg-key-generalizations
+                                  conflict-arg-key conflict-arg-key-generalizations
                                   pd-store-rule pd-match store-rule match-rule generalize-arg
                                   store-translation-rule store-statement get-rules-to-match
                                   get-statements-to-match store-export get-exports]]
@@ -128,7 +129,13 @@ produce equal keys regardless of the identity of the atoms holding their (bound)
  (arg-key {:keyword ":foo"}) => {:value {:keyword ":foo"}}
  (arg-key {:foo (atom {:keyword ":foo"})}) => {:value {:foo {:keyword ":foo"}}}
  (arg-key {:foo (atom {:keyword ":foo"})}) =>
- (arg-key {:foo (atom {:keyword ":foo"})}))
+ (arg-key {:foo (atom {:keyword ":foo"})})
+ ;; For `on-conflict` dispatch (`conflict-arg-key`), non-ground maps key to
+ ;; `{:map :any}` and ground maps generalize to `{:map :any}` before `{}`
+ ;; without changing `arg-key` for deduction rules.
+ (conflict-arg-key {:foo (atom nil)}) => {:map :any}
+ (conflict-arg-key-generalizations {:value {:a 1}}) => [{:value {:a 1}} {:map :any} {}]
+ (conflict-arg-key-generalizations {:map :any}) => [{:map :any} {}])
 
 ```
 ### Argument Key Generalization

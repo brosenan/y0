@@ -262,6 +262,8 @@ provided for non-lambda expressions.
 ```clojure
 (all [x]
      (lambda-expr x ! x "is not a lambda-calulus expression"))
+(on-conflict [v] (lambda-expr v)
+  ! "Duplicate lambda binding" v ". Previous binding:" ?prev)
 (assert
  (lambda-expr foo ! foo "is not a lambda-calulus expression"))
 
