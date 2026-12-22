@@ -24,6 +24,8 @@
 (all [x] (same-sym x :no))
 (all [x xs] (same-sym [x & xs] :no))
 (all [x] (same-sym [x] :no))
+(on-conflict [x _res] (same-sym x _res)
+  ! "Internal error: duplicate same-sym entry for" x)
 
 (all [s x res]
      (eq-sym s x res) <-
@@ -119,6 +121,7 @@
 (all [sym] (reserved-keyword sym :no))
 (fact (reserved-keyword y0.lang/all :yes))
 (fact (reserved-keyword y0.lang/fact :yes))
+(fact (reserved-keyword y0.lang/on-conflict :yes))
 (fact (reserved-keyword y0.lang/assert :yes))
 (fact (reserved-keyword y0.lang/assert! :yes))
 (fact (reserved-keyword y0.lang/with-meta :yes))
@@ -130,7 +133,7 @@
 (fact (reserved-keyword y0.lang/<- :yes))
 (fact (reserved-keyword y0.lang/=> :yes))
 
-;; Special check for punctuation-like keywords (`!`, `?`, `!?`, `&`) via
+;; Special check for punctuation-like keywords (`!`, `?`, `!?`, `?prev`, `&`) via
 ;; `is-y0-sym` so they never appear literally in `y0.y0` rule heads.
 (all [sym res]
      (is-reserved sym res) <-
@@ -166,6 +169,14 @@
 (all [sym] (is-reserved-4 :yes sym :yes))
 (all [sym res]
      (is-reserved-4 :no sym res) <-
+     (exist [r5]
+            (is-y0-sym sym "?prev" r5)
+            (is-reserved-5 r5 sym res)))
+
+(all [r sym res] (is-reserved-5 r sym res ! "Invalid flag" r))
+(all [sym] (is-reserved-5 :yes sym :yes))
+(all [sym res]
+     (is-reserved-5 :no sym res) <-
      (is-y0-sym sym "&" res))
 
 ;; `builtin-pred` maps each of the 9 built-in $y_0$ predicates to `[:yes arity]`
@@ -201,6 +212,8 @@
 ;; `pred-ref` and `def-pred` decorate user predicate references and link them to
 ;; their first definition for LSP go-to-definition and document highlighting.
 (all [p arity] (pred-ref p arity))
+(on-conflict [p _a] (pred-ref p _a)
+  ! "Internal error: duplicate pred-ref entry for" p)
 (all [p]
      (def-pred p) =>
      (all [a] (pred-ref p a)))
@@ -210,12 +223,16 @@
 ;; sites (respecting shadowing) for LSP go-to-definition and highlighting.
 (all [v] (bound-var-decl v))
 (all [v] (bound-var-ref v))
+(on-conflict [v] (bound-var-ref v)
+  ! "Internal error: duplicate bound-var-ref entry for" v)
 (all [v]
      (def-bound-var v) =>
      (fact (bound-var-ref v)))
 
 (all [v] (meta-var-decl v))
 (all [v] (meta-var-ref v))
+(on-conflict [v] (meta-var-ref v)
+  ! "Internal error: duplicate meta-var-ref entry for" v)
 (all [v]
      (def-meta-var v) =>
      (fact (meta-var-ref v)))
@@ -266,7 +283,8 @@
             (term-vec elems scope meta-scope subj-ok expl-ok)))
 
 ;; Symbol validation: check `!?` (only in explanations), `?` (only when a rule
-;; subject is in scope), and decorate bound/meta variables.
+;; subject or `on-conflict` is in scope), `?prev` (only in `on-conflict`
+;; explanations), and decorate bound/meta variables.
 (all [x scope meta-scope subj-ok expl-ok]
      (term-symbol x scope meta-scope subj-ok expl-ok) <-
      (exist [is-bq]
@@ -275,6 +293,9 @@
      (exist [is-q]
             (is-y0-sym x "?" is-q)
             (check-qmark is-q x subj-ok))
+     (exist [is-qp]
+            (is-y0-sym x "?prev" is-qp)
+            (check-qprev is-qp x subj-ok))
      (decorate-var x scope meta-scope))
 
 (all [flag x expl-ok] (check-bangq flag x expl-ok ! "Invalid flag" flag))
@@ -283,11 +304,23 @@
      (check-bangq :yes x expl-ok) <-
      (= expl-ok :yes ! "!? can only be used inside a why-not explanation"))
 
+(all [subj-ok]
+     (subj-allows-qmark subj-ok
+                        ! "? can only be used inside a rule where a subject is in scope"))
+(fact (subj-allows-qmark :yes))
+(fact (subj-allows-qmark :conflict))
+
 (all [flag x subj-ok] (check-qmark flag x subj-ok ! "Invalid flag" flag))
 (all [x subj-ok] (check-qmark :no x subj-ok))
 (all [x subj-ok]
      (check-qmark :yes x subj-ok) <-
-     (= subj-ok :yes ! "? can only be used inside a rule where a subject is in scope"))
+     (subj-allows-qmark subj-ok))
+
+(all [flag x subj-ok] (check-qprev flag x subj-ok ! "Invalid flag" flag))
+(all [x subj-ok] (check-qprev :no x subj-ok))
+(all [x subj-ok]
+     (check-qprev :yes x subj-ok) <-
+     (= subj-ok :conflict ! "?prev can only be used inside an on-conflict explanation"))
 
 (all [x scope meta-scope]
      (decorate-var x scope meta-scope) <-
@@ -514,6 +547,8 @@
 ;; been defined for `(pred, arity)` so eager `assert`/`assert!` blocks can verify
 ;; that called predicates exist.
 (all [sym] (base-rule-present sym :no))
+(on-conflict [sym _r] (base-rule-present sym _r)
+  ! "Internal error: duplicate base-rule-present entry for" sym)
 
 (all [sym already]
      (mark-base-rule sym) =>
@@ -527,7 +562,55 @@
      (fact (base-rule-present sym :yes)))
 
 (all [sym] (pred-defined sym :no))
+(on-conflict [sym _r] (pred-defined sym _r)
+  ! "Internal error: duplicate pred-defined entry for" sym)
 (all [sym] (pred-has-def sym :no))
+(on-conflict [sym _r] (pred-has-def sym _r)
+  ! "Internal error: duplicate pred-has-def entry for" sym)
+(all [sym] (conflict-handler-present sym :no))
+(on-conflict [sym _r] (conflict-handler-present sym _r)
+  ! "Internal error: duplicate conflict-handler-present entry for" sym)
+
+(all [sym already]
+     (mark-conflict-handler sym) =>
+     (assert!
+      (conflict-handler-present sym already))
+     (maybe-fact-conflict-handler already sym))
+
+(all [flag sym] (maybe-fact-conflict-handler flag sym) =>)
+(all [sym]
+     (maybe-fact-conflict-handler :no sym) =>
+     (fact (conflict-handler-present sym :yes)))
+
+(all [dyn pred arity scope meta-scope]
+     (check-dyn-conflict dyn pred arity scope meta-scope ! "Invalid dynamic flag" dyn))
+(all [pred arity scope meta-scope]
+     (check-dyn-conflict :static pred arity scope meta-scope))
+(all [pred arity scope meta-scope]
+     (check-dyn-conflict :dynamic pred arity scope meta-scope) <-
+     (exist [in-v in-m]
+            (in-scope scope pred in-v)
+            (in-scope meta-scope pred in-m)
+            (check-dyn-conflict-var in-v in-m pred arity)))
+
+(all [in-v in-m pred arity]
+     (check-dyn-conflict-var in-v in-m pred arity ! "Invalid flag" in-v))
+(all [in-m pred arity] (check-dyn-conflict-var :yes in-m pred arity))
+(all [in-m pred arity]
+     (check-dyn-conflict-var :no in-m pred arity) <-
+     (check-dyn-conflict-mvar in-m pred arity))
+
+(all [in-m pred arity]
+     (check-dyn-conflict-mvar in-m pred arity ! "Invalid flag" in-m))
+(all [pred arity] (check-dyn-conflict-mvar :yes pred arity))
+(all [pred arity]
+     (check-dyn-conflict-mvar :no pred arity) <-
+     (exist [sym present]
+            (symbolize "y0.pdef" [pred arity] sym)
+            (conflict-handler-present sym present)
+            (= present :yes
+               ! "Predicate" pred "with arity" arity
+               "is defined dynamically without an on-conflict handler")))
 
 (all [sym already]
      (register-pred-exists sym) =>
@@ -733,6 +816,21 @@
 (all [sym]
      (maybe-mark-base :yes sym) =>
      (mark-base-rule sym))
+
+(all [bindings pred args arity
+      pdef-sym mirror-pred meta-args mirror-head]
+     (register-top-on-conflict bindings pred args arity) =>
+     (assert!
+      (exist []
+             (symbolize "y0.pdef" [pred arity] pdef-sym)
+             (symbolize "y0.conflict-mirror" [pred "?"] mirror-pred)
+             (to-meta-list args meta-args)
+             (= mirror-head (mirror-pred & meta-args))))
+     (mark-conflict-handler pdef-sym)
+     (register-pred-def pred)
+     (with-meta [$bindings bindings
+                 $head mirror-head]
+       (all $bindings $head)))
 
 ;; ## Conditions
 ;;
@@ -1022,6 +1120,7 @@
 (all [h] (is-y0-stmt-kw h :no))
 (fact (is-y0-stmt-kw y0.lang/all :yes))
 (fact (is-y0-stmt-kw y0.lang/fact :yes))
+(fact (is-y0-stmt-kw y0.lang/on-conflict :yes))
 (fact (is-y0-stmt-kw y0.lang/assert :yes))
 (fact (is-y0-stmt-kw y0.lang/assert! :yes))
 (fact (is-y0-stmt-kw y0.lang/with-meta :yes))
@@ -1141,12 +1240,17 @@
 ;; Nested `(all [bindings...] head [<- conds... | => stmts...])`
 (all [args scope meta-scope subj-ok mode]
      (nested-list-stmt (y0.lang/all & args) scope meta-scope subj-ok mode) <-
-     (check-all-args args scope meta-scope :lazy))
+     (check-all-args args scope meta-scope :lazy :dynamic))
 
 ;; Nested `(fact head)`
 (all [args scope meta-scope subj-ok mode]
      (nested-list-stmt (y0.lang/fact & args) scope meta-scope subj-ok mode) <-
-     (check-fact-args args scope meta-scope))
+     (check-fact-args args scope meta-scope :dynamic))
+
+;; Nested `(on-conflict [bindings...] head ! expl...)`
+(all [args scope meta-scope subj-ok mode]
+     (nested-list-stmt (y0.lang/on-conflict & args) scope meta-scope subj-ok mode) <-
+     (check-on-conflict-args args scope meta-scope))
 
 ;; Nested `(assert conds...)` and `(assert! conds...)`
 (all [args scope meta-scope subj-ok mode]
@@ -1174,51 +1278,77 @@
 ;; ## Shared Validation Helpers for Built-in Statement Forms
 
 ;; `check-all-args` validates the arguments of `(all bindings head [op & body])`.
-(all [args scope meta-scope mode]
-     (check-all-args args scope meta-scope mode) <-
+(all [args scope meta-scope mode dyn]
+     (check-all-args args scope meta-scope mode dyn) <-
      (exist [bs head rest bvec scope']
             (= args (bs head & rest)
                ! "all requires at least a binding vector and a rule head, got" args)
             (binding-vector bs meta-scope bvec)
             (prepend-vec bvec scope scope')
-            (check-all-rest rest bvec head scope' meta-scope mode)))
+            (check-all-rest rest bvec head scope' meta-scope mode dyn)))
 
-(all [rest bvec head scope meta-scope mode]
-     (check-all-rest rest bvec head scope meta-scope mode
+(all [rest bvec head scope meta-scope mode dyn]
+     (check-all-rest rest bvec head scope meta-scope mode dyn
                      ! "Invalid rule body" rest))
 
 ;; Reject unknown operators after the rule head (`{:list :any}` must precede
 ;; the more specific `<-` and `=>` rules).
-(all [op tail bvec head scope meta-scope mode]
-     (check-all-rest (op & tail) bvec head scope meta-scope mode
+(all [op tail bvec head scope meta-scope mode dyn]
+     (check-all-rest (op & tail) bvec head scope meta-scope mode dyn
                      ! "Invalid rule operator" op "; expected <- or =>"))
 
 ;; Trivial rule / universal fact: `(all [vars...] head)`
-(all [bvec head scope meta-scope mode]
-     (check-all-rest () bvec head scope meta-scope mode) <-
+(all [bvec head scope meta-scope mode dyn]
+     (check-all-rest () bvec head scope meta-scope mode dyn) <-
      (exist [pred args wn arity]
-            (validate-deduction-head head bvec scope meta-scope pred args wn arity)))
+            (validate-deduction-head head bvec scope meta-scope pred args wn arity)
+            (check-dyn-conflict dyn pred arity scope meta-scope)))
 
 ;; Deduction rule: `(all [vars...] head <- conds...)`
-(all [conds bvec head scope meta-scope mode]
-     (check-all-rest (y0.lang/<- & conds) bvec head scope meta-scope mode) <-
+(all [conds bvec head scope meta-scope mode dyn]
+     (check-all-rest (y0.lang/<- & conds) bvec head scope meta-scope mode dyn) <-
      (exist [pred args wn arity]
             (validate-deduction-head head bvec scope meta-scope pred args wn arity)
             (= wn :none ! "A deduction rule with <- cannot also have ! in its head:" head)
+            (check-dyn-conflict dyn pred arity scope meta-scope)
             (conditions conds scope meta-scope :yes :lazy)))
 
 ;; Translation rule: `(all [vars...] head => stmts...)`
-(all [stmts bvec head scope meta-scope mode]
-     (check-all-rest (y0.lang/=> & stmts) bvec head scope meta-scope mode) <-
+(all [stmts bvec head scope meta-scope mode dyn]
+     (check-all-rest (y0.lang/=> & stmts) bvec head scope meta-scope mode dyn) <-
      (valid-trans-head head scope meta-scope)
      (nested-statements stmts scope meta-scope :yes :lazy))
 
 ;; `check-fact-args` validates `(fact head)`.
-(all [args scope meta-scope]
-     (check-fact-args args scope meta-scope) <-
+(all [args scope meta-scope dyn]
+     (check-fact-args args scope meta-scope dyn) <-
      (exist [head pred hargs wn arity]
             (= args (head) ! "fact requires exactly one argument, got" args)
-            (validate-deduction-head head [] scope meta-scope pred hargs wn arity)))
+            (validate-deduction-head head [] scope meta-scope pred hargs wn arity)
+            (check-dyn-conflict dyn pred arity scope meta-scope)))
+
+;; `check-on-conflict-args` validates `(on-conflict [bindings...] head ! expl...)`.
+(all [args scope meta-scope]
+     (check-on-conflict-args args scope meta-scope) <-
+     (exist [bs head rest bvec scope']
+            (= args (bs head & rest)
+               ! "on-conflict requires a binding vector, a rule head, and ! explanation, got" args)
+            (binding-vector bs meta-scope bvec)
+            (prepend-vec bvec scope scope')
+            (check-on-conflict-body head bvec rest scope' meta-scope)))
+
+(all [head bvec rest scope meta-scope]
+     (check-on-conflict-body head bvec rest scope meta-scope) <-
+     (exist [pred hargs wn arity]
+            (validate-deduction-head head bvec scope meta-scope pred hargs wn arity)
+            (= wn :none ! "on-conflict head cannot contain !:" head))
+     (exist [bang expl is-bang]
+            (= rest (bang & expl)
+               ! "on-conflict requires ! followed by an explanation, got" rest)
+            (is-y0-sym bang "!" is-bang)
+            (= is-bang :yes
+               ! "on-conflict requires ! followed by an explanation, got" rest)
+            (terms expl scope meta-scope :conflict :no)))
 
 ;; `check-with-meta-args` validates `(with-meta [mvar val ...] stmt)`.
 (all [args scope meta-scope subj-ok mode]
@@ -1291,7 +1421,7 @@
 (all [args]
      (y0.lang/all & args) =>
      (assert
-      (check-all-args args () () :lazy))
+      (check-all-args args () () :lazy :static))
      (handle-top-all args))
 
 (all [args] (handle-top-all args) =>)
@@ -1327,7 +1457,7 @@
 (all [args]
      (y0.lang/fact & args) =>
      (assert
-      (check-fact-args args () ()))
+      (check-fact-args args () () :static))
      (handle-top-fact args))
 
 (all [args] (handle-top-fact args) =>)
@@ -1340,6 +1470,23 @@
              (= core (pred & hargs))
              (length hargs arity)))
      (register-top-deduction [] pred hargs arity core))
+
+;; ### Top-level `on-conflict`
+(all [args]
+     (y0.lang/on-conflict & args) =>
+     (assert
+      (check-on-conflict-args args () ()))
+     (handle-top-on-conflict args))
+
+(all [args] (handle-top-on-conflict args) =>)
+(all [bs head bang expl
+      pred hargs arity]
+     (handle-top-on-conflict (bs head bang & expl)) =>
+     (assert!
+      (exist []
+             (= head (pred & hargs))
+             (length hargs arity)))
+     (register-top-on-conflict bs pred hargs arity))
 
 ;; ### Top-level `assert` and `assert!`
 (all [args]

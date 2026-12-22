@@ -44,7 +44,7 @@
       "patterns": [
         {
           "name": "keyword.declaration.y0",
-          "match": "(?<=\\()\\s*(all|fact|export|import)(?=[\\s()\\[\\]{}\";,]|$)"
+          "match": "(?<=\\()\\s*(all|fact|on-conflict|export|import)(?=[\\s()\\[\\]{}\";,]|$)"
         },
         {
           "name": "keyword.control.y0",
@@ -68,7 +68,7 @@
         },
         {
           "name": "keyword.operator.explanation.y0",
-          "match": "(?<=[\\s()\\[\\]{}]|^)(!\\?|!|\\?)(?=[\\s()\\[\\]{}\";,]|$)"
+          "match": "(?<=[\\s()\\[\\]{}]|^)(!\\?|!|\\?prev|\\?)(?=[\\s()\\[\\]{}\";,]|$)"
         },
         {
           "name": "keyword.operator.rest.y0",

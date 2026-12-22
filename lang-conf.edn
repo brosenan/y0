@@ -237,9 +237,9 @@
             ;; Initialize the root namespace from a list of symbols
             :root-refer-map :root-symbols
             ;; All y0 built-in keywords and predicates
-            :root-symbols [all fact assert assert! with-meta
+            :root-symbols [all fact on-conflict assert assert! with-meta
                            exist given export import trace
-                           & <- => ! ? !?
+                           & <- => ! ? ?prev !?
                            = inspect replace-meta to-list to-vec
                            symbolize length re-match symbol-name]
             ;; Object-level namespace distinct from meta-level y0.core
