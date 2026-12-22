@@ -170,6 +170,11 @@ modules—as well as targeted positive and negative test cases.
                      "defined dynamically without an on-conflict handler") => true
       (err-contains? "(ns example) (all [x] (p x ! ?prev))"
                      "?prev can only be used inside an on-conflict explanation") => true
-      (check-y0-str "(ns example) (all [x] (p x)) (on-conflict [x] (p x) ! \"Dup\" x \"prev:\" ?prev) (all [x] (def-p x) => (fact (p x)))") => :ok)
+      (check-y0-str "(ns example) (all [x] (p x)) (on-conflict [x] (p x) ! \"Dup\" x \"prev:\" ?prev) (all [x] (def-p x) => (fact (p x)))") => :ok
+      (err-contains? "(ns example) (all [frame] (f frame))"
+                     "Cannot bind reserved y0 keyword") => true
+      (err-contains? "(ns example) (all [x] (p x)) (all [x] (q x) <- (frame (given (fact (p x)) (p x))))"
+                     "defined dynamically without an on-conflict handler") => true
+      (check-y0-str "(ns example) (all [x] (p x)) (on-conflict [x] (p x) ! \"Dup\" x) (all [x] (q x) <- (frame (given (fact (p x)) (p x)))) (assert (frame (q 1)))") => :ok)
 ```
 
