@@ -385,6 +385,10 @@
    (let [pos (add-module-with-pos "/path/to/recover.c0"
                                   "void main() { int64 good_var = 1; int64 bad = unknown_sym; int64 y = g$; }")]
      (labels (send "textDocument/completion" pos)) => ["good_var"])
+   ;; Completion inside a nested `if` block frame sees shadowed, inner, and outer variables
+   (let [pos (add-module-with-pos "/path/to/shadow_block.c0"
+                                  "void main(bool cond) { int64 alpha = 1; int64 altitude = 2; if (cond) { string alpha = \"hi\"; int64 alpaca = 3; int64 r = al$; } }")]
+     (labels (send "textDocument/completion" pos)) => ["alpaca" "alpha" "altitude"])
    (shutdown)))
 
 ;; Verify workspace purity: requesting completion on a broken buffer (`p.`)

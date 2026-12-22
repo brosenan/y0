@@ -2658,3 +2658,80 @@ void bad_inferred_return() {
 ```status
 ERROR: Function returning non-void type int64 ends without a return statement in var f = lambda(int64 x) { ... };
 ```
+
+## Variable Shadowing in Enclosed Scopes
+
+Inner blocks (`if`, `else`, `while`), lambdas, functions, and `case` expressions
+introduce new lexical frames, allowing local definitions to shadow variables
+from enclosing scopes (even with a different type) while keeping the outer
+binding intact after the inner scope ends.
+
+```c
+int64 shadow_in_blocks(bool cond, int64 x) {
+    if (cond) {
+        string x = "inner";
+        string s = x;
+    } else {
+        bool x = true;
+        if (x) {
+            int64 x = 42;
+            return x;
+        }
+    }
+    while (cond) {
+        float64 x = 1.5;
+        float64 y = x + 0.5;
+    }
+    return x + 1;
+}
+```
+```status
+Success
+```
+
+Lambda parameters and locals can shadow variables from the enclosing function,
+and `case` bindings can shadow outer variables and support nested `case`
+expressions.
+
+```c
+type Val = struct {
+    union v {
+        int64 i;
+        string s;
+    }
+};
+
+int64 shadow_in_lambda_and_case(int64 x, Val a, Val b) {
+    var f = lambda(string x) {
+        int64 y = 1;
+        return x;
+    };
+    string r = f("ok");
+    int64 n = case (x = a.v) {
+        i: case (x = b.v) {
+            i: x,
+            s: 0
+        },
+        s: 0
+    };
+    return x + n;
+}
+```
+```status
+Success
+```
+
+Redefining the same variable twice in the *same* inner block is still an error.
+
+```c
+void dup_in_block(bool cond) {
+    int64 x = 1;
+    if (cond) {
+        int64 x = 2;
+        int64 x = 3;
+    }
+}
+```
+```status
+ERROR: Conflicting definition for variable x . Previous definition: int64 x = 2;
+```

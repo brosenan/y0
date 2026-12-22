@@ -1041,3 +1041,60 @@ contain `!`.
 ```status
 ERROR: on-conflict requires ! followed by an explanation, got ("missing bang") in (on-conflict [x] (p ...) ...)
 ```
+
+## Scoped Frames (`frame`)
+
+`(frame cond...)` evaluates its conditions conjunctively in a derived child
+predstore, allowing local definitions (via `given`) to shadow outer definitions
+without conflicting.
+
+```clojure
+(ns example)
+
+(all [x t] (typeof x t ! x "is undefined"))
+(on-conflict [x _t] (typeof x _t) ! "Duplicate variable" x)
+
+(fact (typeof a int))
+
+(all [x t]
+     (with-shadow x t) <-
+     (frame
+      (given (fact (typeof x t))
+             (typeof x t))))
+
+(assert
+ (with-shadow a string)
+ (typeof a int))
+```
+```status
+Success
+```
+
+`frame` is a reserved `$y_0$` keyword and cannot be bound as a variable or used
+as a user predicate name.
+
+```clojure
+(ns example)
+
+(all [frame] (p frame))
+```
+```status
+ERROR: Cannot bind reserved y0 keyword frame in (all [frame] (p ...))
+```
+
+Dynamic rules defined inside a `frame` still require an `on-conflict` handler
+because conflicting definitions within the same frame remain possible.
+
+```clojure
+(ns example)
+
+(all [x] (p x ! x "is not p"))
+(all [x]
+     (q x) <-
+     (frame
+      (given (fact (p x))
+             (p x))))
+```
+```status
+ERROR: Predicate p with arity 1 is defined dynamically without an on-conflict handler in (all [x] (q ...) ...)
+```
