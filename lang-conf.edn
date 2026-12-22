@@ -191,8 +191,9 @@
        :expr-stringifier :extract-text
        ;; Decorate the tree
        :decorate :true
-       ;; Trigger characters for LSP autocomplete
+       ;; Trigger characters and candidate suffixes for LSP autocomplete
        :completion-trigger-characters ["." ":"]
+       :completion-suffixes ["" "()" "();"]
        ;; Language stylesheet
        :stylesheet [{}
                     .typeof {:token-type "variable"

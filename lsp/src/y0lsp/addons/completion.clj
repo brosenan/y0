@@ -9,10 +9,12 @@
    [y0lsp.server :refer [register-req]]))
 
 (s/def ::kind (s/and int? #(<= 1 % 25)))
+(s/def ::insert-text-format (s/and int? #(<= 1 % 2)))
 (s/def ::completion-item
   (s/keys :req-un [::coercer/label]
           :opt-un [::kind ::coercer/text-edit ::coercer/detail
-                   ::coercer/insert-text ::coercer/filter-text]))
+                   ::coercer/insert-text ::insert-text-format
+                   ::coercer/filter-text]))
 (s/def ::completion-items (s/coll-of ::completion-item))
 
 (register-req "textDocument/completion" ::completion-items)
@@ -26,14 +28,25 @@
        distinct
        vec))
 
-(defn- handle-completion [{:keys [lang-map] :as ctx}
+(defn- snippet-supported? [client-capabilities]
+  (boolean (some-> client-capabilities
+                   deref
+                   :text-document
+                   :completion
+                   :completion-item
+                   :snippet-support)))
+
+(defn- handle-completion [{:keys [lang-map client-capabilities] :as ctx}
                           {:keys [text-document position]}]
   (let [path (uri-to-path (:uri text-document))
         {:keys [lang]} (get-module ctx path)
-        caret-id (get-in lang-map [lang :caret-identifier])]
+        lang-def (get lang-map lang)
+        caret-id (:caret-identifier lang-def)
+        suffixes (:completion-suffixes lang-def)]
     (if (not caret-id)
       []
-      (completion/complete ctx path position caret-id))))
+      (completion/complete ctx path position caret-id suffixes
+                           (snippet-supported? client-capabilities)))))
 
 (register-addon "completion"
                 (fn [{:keys [config] :as ctx}]

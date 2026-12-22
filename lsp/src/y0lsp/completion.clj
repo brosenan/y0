@@ -38,10 +38,13 @@
         (recur (inc i) cur-line)))))
 
 (defn inject-caret
-  "Insert `caret-id` into `text` at the 0-based LSP `position`."
-  [text position caret-id]
-  (let [offset (line-col->offset text position)]
-    (str (subs text 0 offset) caret-id (subs text offset))))
+  "Insert `caret-id` (followed by optional `suffix`) into `text` at the 0-based
+  LSP `position`."
+  ([text position caret-id]
+   (inject-caret text position caret-id ""))
+  ([text position caret-id suffix]
+   (let [offset (line-col->offset text position)]
+     (str (subs text 0 offset) caret-id suffix (subs text offset)))))
 
 (defn analyze-with-caret
   "Parse and evaluate `injected-text` for `path` on an immutable snapshot of the
@@ -310,49 +313,79 @@
         (when (keyword? cand)
           (:keyword coercer/completion-item-kind->enum-val)))))
 
+(defn- escape-snippet [s]
+  (-> s
+      (str/replace "\\" "\\\\")
+      (str/replace "$" "\\$")
+      (str/replace "}" "\\}")))
+
 (defn format-completion-items
   "Convert raw candidate maps into deduplicated, sorted LSP CompletionItem maps
-  with wire-format integer `:kind` and exact `:text-edit`."
-  [candidates lss {:keys [line character]}]
-  (->> candidates
-       (map (fn [{:keys [cand pred prefix explicit-ns?]}]
-              (let [bare-kw? (and (keyword? cand) (not explicit-ns?))
-                    label (if bare-kw?
-                            (str ":" (name cand))
-                            (name cand))
-                    start-char (max 0 (- character
-                                         (count prefix)
-                                         (if bare-kw? 1 0)))
-                    kind (infer-kind lss cand pred)]
-                (cond-> {:label label
-                         :text-edit {:range {:start {:line line :character start-char}
-                                             :end {:line line :character character}}
-                                     :new-text label}}
-                  kind (assoc :kind kind)))))
-       (reduce (fn [acc item]
-                 (let [lbl (:label item)
-                       existing (get acc lbl)]
-                   (if (and existing (some? (:kind existing)))
-                     acc
-                     (assoc acc lbl item))))
-               {})
-       vals
-       (sort-by :label)
-       vec))
+  with wire-format integer `:kind`, exact `:text-edit`, and (when a non-empty
+  `:suffix` was used and `snippet-support?` is true) snippet cursor placement
+  after the identifier and before the suffix (`<ident>$0<suffix>`)."
+  ([candidates lss position]
+   (format-completion-items candidates lss position false))
+  ([candidates lss {:keys [line character]} snippet-support?]
+   (->> candidates
+        (map (fn [{:keys [cand pred prefix explicit-ns? suffix]}]
+               (let [suffix (or suffix "")
+                     has-suffix? (pos? (count suffix))
+                     bare-kw? (and (keyword? cand) (not explicit-ns?))
+                     base-label (if bare-kw?
+                                  (str ":" (name cand))
+                                  (name cand))
+                     label (str base-label suffix)
+                     new-text (if (and has-suffix? snippet-support?)
+                                (str (escape-snippet base-label)
+                                     "$0"
+                                     (escape-snippet suffix))
+                                label)
+                     start-char (max 0 (- character
+                                          (count prefix)
+                                          (if bare-kw? 1 0)))
+                     kind (infer-kind lss cand pred)]
+                 [base-label
+                  (cond-> {:label label
+                           :text-edit {:range {:start {:line line :character start-char}
+                                               :end {:line line :character character}}
+                                       :new-text new-text}}
+                    has-suffix? (assoc :filter-text base-label)
+                    (and has-suffix? snippet-support?) (assoc :insert-text-format 2)
+                    kind (assoc :kind kind))])))
+        (reduce (fn [acc [base-label item]]
+                  (let [existing (get acc base-label)]
+                    (cond
+                      (nil? existing) (assoc acc base-label item)
+                      (and (= (:label existing) (:label item))
+                           (nil? (:kind existing))
+                           (some? (:kind item))) (assoc acc base-label item)
+                      :else acc)))
+                {})
+        vals
+        (sort-by :label)
+        vec)))
 
 (defn complete
   "Compute LSP CompletionItem maps for `path` at 0-based LSP `position` using
-  `caret-id`."
-  [{:keys [lang-map] :as ctx} path position caret-id]
-  (let [{:keys [text lang]} (get-module ctx path)]
-    (if (or (nil? text) (nil? caret-id))
-      []
-      (let [injected (inject-caret text position caret-id)
-            analysis (analyze-with-caret ctx path injected)]
-        (if (nil? analysis)
-          []
-          (let [{:keys [module failures]} analysis
-                refer-map (or (-> module :statements meta :refer-map) {})
-                lss (get-in lang-map [(or (:lang module) lang) :lss])
-                candidates (extract-candidates failures text position refer-map caret-id)]
-            (format-completion-items candidates lss position)))))))
+  `caret-id`, trying each suffix in `suffixes` (in order) and merging results."
+  ([ctx path position caret-id]
+   (complete ctx path position caret-id [""] false))
+  ([{:keys [lang-map] :as ctx} path position caret-id suffixes snippet-support?]
+   (let [{:keys [text lang]} (get-module ctx path)]
+     (if (or (nil? text) (not caret-id))
+       []
+       (let [suffixes (if (seq suffixes) suffixes [""])
+             results (for [suffix suffixes
+                           :let [injected (inject-caret text position caret-id suffix)
+                                 analysis (analyze-with-caret ctx path injected)]
+                           :when analysis]
+                       (let [{:keys [module failures]} analysis
+                             refer-map (or (-> module :statements meta :refer-map) {})
+                             cands (extract-candidates failures text position refer-map caret-id)]
+                         {:lang (or (:lang module) lang)
+                          :candidates (map #(assoc % :suffix suffix) cands)}))
+             resolved-lang (or (:lang (first results)) lang)
+             lss (get-in lang-map [resolved-lang :lss])
+             all-candidates (mapcat :candidates results)]
+         (format-completion-items all-candidates lss position snippet-support?))))))

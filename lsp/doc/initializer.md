@@ -99,10 +99,12 @@ map based on the config and the spec.
          some-node (with-meta [:some-node] {:matches (atom {})})]
      (f1 some-node :foo) => 1
      (f2 some-node :foo) => 2)
-   ;; Autocomplete defaults `:caret-identifier` to `default-caret-identifier`,
-   ;; allows overriding it, and allows disabling it with `:caret-identifier nil`.
+   ;; Autocomplete defaults `:caret-identifier` and `:completion-suffixes`,
+   ;; allows overriding them, and allows disabling autocomplete with `:caret-identifier nil`.
    (-> lang-map (get "c0") :caret-identifier) => default-caret-identifier
    (-> lang-map (get "c0") :completion-trigger-characters) => ["." ":"]
+   (-> lang-map (get "c0") :completion-suffixes) => ["" "()" "();"]
+   (-> lang-map (get "y1") :completion-suffixes) => default-completion-suffixes
    (let [ctx-custom (-> {:config (update (read-lang-config) "c0" assoc :caret-identifier "__CUSTOM__")
                          :config-spec lang-config-spec}
                         create-language-map)

@@ -51,6 +51,7 @@
  (line-col->offset "abc\ndef" {:line 1 :character 2}) => 6
  (inject-caret "p." {:line 0 :character 2} "__CARET__") => "p.__CARET__"
  (inject-caret "foobar" {:line 0 :character 3} "__CARET__") => "foo__CARET__bar"
+ (inject-caret "void main() { f }" {:line 0 :character 15} "__CARET__" "();") => "void main() { f__CARET__(); }"
  (inject-caret "" {:line 0 :character 0} "__CARET__") => "__CARET__")
 
 ;; ## Capabilities
@@ -91,13 +92,14 @@
 (fact
  (let [{:keys [send add-module-with-pos shutdown]} (addon-test "init" "completion")]
    (send "initialize" {})
-   ;; Empty prefix after `=`
+   ;; Empty prefix after `=` suggests in-scope variables (from suffix `""`) and
+   ;; callable functions (from suffix `"()"`)
    (let [pos (add-module-with-pos "/path/to/v1.c0"
                                   "void main(int64 arg_a) { int64 foo = 1; int64 bar = $; }")
          res (send "textDocument/completion" pos)]
-     (labels res) => ["arg_a" "foo"]
-     ;; Kind 6 is LSP CompletionItemKind.Variable (from .typeof -> "variable")
-     (mapv :kind res) => [6 6]
+     (labels res) => ["arg_a" "foo" "main()"]
+     ;; Kind 6 is Variable (.typeof), Kind 3 is Function (.function)
+     (mapv :kind res) => [6 6 3]
      (:text-edit (first res)) => {:range {:start {:line 0 :character 52}
                                           :end {:line 0 :character 52}}
                                   :new-text "arg_a"})
@@ -120,7 +122,83 @@
    ;; Cursor immediately before an identifier (`|bar` uses empty prefix `""`)
    (let [pos (add-module-with-pos "/path/to/v5.c0"
                                   "void main() { int64 alpha = 1; int64 beta = 2; int64 x = $beta; }")]
-     (labels (send "textDocument/completion" pos)) => ["alpha" "beta"])
+     (labels (send "textDocument/completion" pos)) => ["alpha" "beta" "main();"])
+   (shutdown)))
+
+;; ### Completion Suffixes and Snippet Caret Placement
+
+;; Languages can configure `:completion-suffixes` (defaulting to `[""]`), a list
+;; of suffixes appended to `:caret-identifier` when attempting to parse. For
+;; `$c_0$`, `:completion-suffixes` is `["" "()" "();"]`, allowing completion of:
+;; - variables (`""`) and function calls (`"()"`) within an expression,
+;; - top-level function call statements (`"();"`) before typing `();`,
+;; - scoped function calls (`m::f|` within expressions or statements).
+;;
+;; When the client advertises `snippetSupport`, items derived from a non-empty
+;; suffix use LSP snippet format (`:insert-text-format 2`) with `$0` placed
+;; right after the identifier and before the suffix (e.g., `foo$0()` or `foo$0();`).
+(fact
+ (let [{:keys [send add-module-with-pos shutdown]} (addon-test "init" "completion")]
+   (send "initialize"
+         {:capabilities {:text-document
+                         {:completion
+                          {:completion-item {:snippet-support true}}}}})
+   ;; Within an expression (`int64 x = f$;`): suggests variable `f_var` (no suffix)
+   ;; and function call `f_fn()` with snippet caret before `()`
+   (let [pos (add-module-with-pos
+              "/path/to/suf_expr.c0"
+              "int64 f_fn() { return 1; } void main() { int64 f_var = 1; int64 x = f$; }")
+         res (send "textDocument/completion" pos)]
+     (labels res) => ["f_fn()" "f_var"]
+     (first res) => {:label "f_fn()"
+                     :filter-text "f_fn"
+                     :kind 3
+                     :insert-text-format 2
+                     :text-edit {:range {:start {:line 0 :character 68}
+                                         :end {:line 0 :character 69}}
+                                 :new-text "f_fn$0()"}}
+     (second res) => {:label "f_var"
+                      :kind 6
+                      :text-edit {:range {:start {:line 0 :character 68}
+                                          :end {:line 0 :character 69}}
+                                  :new-text "f_var"}})
+   ;; Top-level statement without `();` (`void main() { f$ }`): suffix `"();"`
+   ;; parses and inserts `f_fn$0();`
+   (let [pos (add-module-with-pos
+              "/path/to/suf_stmt.c0"
+              "void f_fn() {} void main() { f$ }")
+         res (send "textDocument/completion" pos)]
+     (labels res) => ["f_fn();"]
+     (first res) => {:label "f_fn();"
+                     :filter-text "f_fn"
+                     :kind 3
+                     :insert-text-format 2
+                     :text-edit {:range {:start {:line 0 :character 29}
+                                         :end {:line 0 :character 30}}
+                                 :new-text "f_fn$0();"}})
+   ;; When `();` is already present (`f$();`), suffix `""` wins and no extra `()`
+   ;; is duplicated
+   (let [pos (add-module-with-pos
+              "/path/to/suf_existing.c0"
+              "void f_fn() {} void main() { f$(); }")
+         res (send "textDocument/completion" pos)]
+     (labels res) => ["f_fn"]
+     (:insert-text-format (first res)) => nil
+     (-> res first :text-edit :new-text) => "f_fn")
+   (shutdown)))
+
+;; Without client `snippetSupport`, suffixes are still appended in plain text
+;; without emitting literal `$0` placeholders.
+(fact
+ (let [{:keys [send add-module-with-pos shutdown]} (addon-test "init" "completion")]
+   (send "initialize" {})
+   (let [pos (add-module-with-pos
+              "/path/to/suf_plain.c0"
+              "void f_fn() {} void main() { f$ }")
+         res (send "textDocument/completion" pos)]
+     (labels res) => ["f_fn();"]
+     (:insert-text-format (first res)) => nil
+     (-> res first :text-edit :new-text) => "f_fn();")
    (shutdown)))
 
 ;; ### Functions and Callable Variables
@@ -267,10 +345,13 @@
    (let [pos (open-with-pos "/virtual/global_use.c0"
                             "import lib; void main() { lib_$(); }")]
      (labels (send "textDocument/completion" pos)) => ["lib_alpha" "lib_beta"])
-   ;; Scoped import: `m::` completes `lib`'s exported functions
+   ;; Scoped import: `m::` completes `lib`'s exported functions (with or without `();`)
    (let [pos (open-with-pos "/virtual/scoped_use.c0"
                             "import m = lib; void main() { m::lib_$(); }")]
      (labels (send "textDocument/completion" pos)) => ["lib_alpha" "lib_beta"])
+   (let [pos (open-with-pos "/virtual/scoped_stmt.c0"
+                            "import m = lib; void main() { m::lib_$ }")]
+     (labels (send "textDocument/completion" pos)) => ["lib_alpha();" "lib_beta();"])
    ;; Scoped import: unqualified call does NOT leak `lib_alpha` / `lib_beta`
    (let [pos (open-with-pos "/virtual/scoped_no_leak.c0"
                             "import m = lib; void local_fn() {} void main() { l$(); }")]

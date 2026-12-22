@@ -13,6 +13,7 @@
    [y0lsp.workspace :refer [new-workspace]]))
 
 (def default-caret-identifier "y0_caret_7f3a9c2e8b1d")
+(def default-completion-suffixes [""])
 
 (defn- to-language-map [conf-spec lang-config]
   (let [lang-map (language-map-from-config lang-config
@@ -25,7 +26,11 @@
                  (let [caret-id (if (contains? conf :caret-identifier)
                                   (:caret-identifier conf)
                                   default-caret-identifier)
-                       extras (cond-> {:caret-identifier caret-id}
+                       suffixes (if (contains? conf :completion-suffixes)
+                                  (:completion-suffixes conf)
+                                  default-completion-suffixes)
+                       extras (cond-> {:caret-identifier caret-id
+                                       :completion-suffixes suffixes}
                                 (contains? conf :completion-trigger-characters)
                                 (assoc :completion-trigger-characters
                                        (:completion-trigger-characters conf)))]
