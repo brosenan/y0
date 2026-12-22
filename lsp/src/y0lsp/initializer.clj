@@ -12,6 +12,8 @@
    [y0lsp.tree-index :refer [index-nodes]]
    [y0lsp.workspace :refer [new-workspace]]))
 
+(def default-caret-identifier "y0_caret_7f3a9c2e8b1d")
+
 (defn- to-language-map [conf-spec lang-config]
   (let [lang-map (language-map-from-config lang-config
                                            (-> conf-spec
@@ -20,8 +22,14 @@
                                            (-> keys-map
                                                (assoc :lss :lss)))]
     (reduce-kv (fn [m lang conf]
-                 (update m lang merge
-                         (select-keys conf [:caret-identifier :completion-trigger-characters])))
+                 (let [caret-id (if (contains? conf :caret-identifier)
+                                  (:caret-identifier conf)
+                                  default-caret-identifier)
+                       extras (cond-> {:caret-identifier caret-id}
+                                (contains? conf :completion-trigger-characters)
+                                (assoc :completion-trigger-characters
+                                       (:completion-trigger-characters conf)))]
+                   (update m lang merge extras)))
                lang-map
                lang-config)))
 

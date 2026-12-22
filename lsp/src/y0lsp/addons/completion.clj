@@ -19,7 +19,9 @@
 
 (defn- collect-trigger-characters [config]
   (->> (vals config)
-       (filter :caret-identifier)
+       (filter #(if (contains? % :caret-identifier)
+                  (boolean (:caret-identifier %))
+                  true))
        (mapcat :completion-trigger-characters)
        distinct
        vec))
@@ -29,7 +31,7 @@
   (let [path (uri-to-path (:uri text-document))
         {:keys [lang]} (get-module ctx path)
         caret-id (get-in lang-map [lang :caret-identifier])]
-    (if (nil? caret-id)
+    (if (not caret-id)
       []
       (completion/complete ctx path position caret-id))))
 

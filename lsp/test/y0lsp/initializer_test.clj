@@ -92,13 +92,18 @@
          some-node (with-meta [:some-node] {:matches (atom {})})]
      (f1 some-node :foo) => 1
      (f2 some-node :foo) => 2)
-   ;; Optional autocomplete keys are propagated without defaulting when absent.
-   (-> lang-map (get "c0") :caret-identifier) => "__CARET1234__"
+   ;; Autocomplete defaults `:caret-identifier` to `default-caret-identifier`,
+   ;; allows overriding it, and allows disabling it with `:caret-identifier nil`.
+   (-> lang-map (get "c0") :caret-identifier) => default-caret-identifier
    (-> lang-map (get "c0") :completion-trigger-characters) => ["." ":"]
-   (let [ctx-no-caret (-> {:config (update (read-lang-config) "c0" dissoc :caret-identifier)
+   (let [ctx-custom (-> {:config (update (read-lang-config) "c0" assoc :caret-identifier "__CUSTOM__")
+                         :config-spec lang-config-spec}
+                        create-language-map)
+         ctx-disabled (-> {:config (update (read-lang-config) "c0" assoc :caret-identifier nil)
                            :config-spec lang-config-spec}
                           create-language-map)]
-     (-> ctx-no-caret :lang-map (get "c0") :caret-identifier) => nil)))
+     (-> ctx-custom :lang-map (get "c0") :caret-identifier) => "__CUSTOM__"
+     (-> ctx-disabled :lang-map (get "c0") :caret-identifier) => nil)))
 
 ;; ## Module Loader Creation
 

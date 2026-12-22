@@ -22,9 +22,10 @@
 ;; asks the language server for valid completions at a given cursor position.
 
 ;; In `y0lsp`, autocomplete is derived directly from the language's `$y_0$`
-;; semantic definition. Each language that opts in configures a
-;; `:caret-identifier` (such as `"__CARET1234__"`) and optionally
-;; `:completion-trigger-characters` in `lang-conf.edn`.
+;; semantic definition and is enabled by default for all languages using
+;; `y0lsp.initializer/default-caret-identifier`. A language can optionally
+;; override `:caret-identifier` (or set it to `nil` to disable autocomplete)
+;; and configure `:completion-trigger-characters` in `lang-conf.edn`.
 
 ;; When a `textDocument/completion` request arrives:
 ;; 1. The server injects `:caret-identifier` into the document text at the
@@ -63,11 +64,11 @@
    (-> init-resp :capabilities :completion-provider :trigger-characters set) => #{"." ":" "/"}
    (shutdown)))
 
-;; If a language does not configure `:caret-identifier`, autocomplete is
-;; disabled for that language and returns an empty vector.
+;; Setting `:caret-identifier` to `nil` explicitly disables autocomplete for
+;; that language, returning an empty vector.
 (fact
  (let [{:keys [send add-module-with-pos shutdown]}
-       (addon-test #(update-in % [:config "c0"] dissoc :caret-identifier)
+       (addon-test #(update-in % [:config "c0"] assoc :caret-identifier nil)
                    "init" "completion")
        pos (add-module-with-pos "/path/to/no_caret.c0"
                                 "void main() { int64 alpha = 1; int64 x = a$; }")]
@@ -423,7 +424,6 @@
                         :y0-modules []
                         :reader :slurp
                         :decorate :true
-                        :caret-identifier "__CARET1234__"
                         :stylesheet [{}]}}
        ctx0 (initialize-context
              conf

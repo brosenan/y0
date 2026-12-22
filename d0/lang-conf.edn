@@ -31,8 +31,7 @@
        :reader :slurp
        ;; Decorate the parse tree for LSP services
        :decorate :true
-       ;; Caret placeholder identifier and trigger characters for LSP autocomplete
-       :caret-identifier "__CARET1234__"
+       ;; Trigger characters for LSP autocomplete
        :completion-trigger-characters [":" "/"]
        ;; Language stylesheet
        :stylesheet [{}
