@@ -48,7 +48,7 @@
         },
         {
           "name": "keyword.control.y0",
-          "match": "(?<=\\()\\s*(assert!|assert|exist|given|with-meta|trace)(?=[\\s()\\[\\]{}\";,]|$)"
+          "match": "(?<=\\()\\s*(assert!|assert|exist|given|frame|with-meta|trace)(?=[\\s()\\[\\]{}\";,]|$)"
         }
       ]
     },

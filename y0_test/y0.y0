@@ -127,6 +127,7 @@
 (fact (reserved-keyword y0.lang/with-meta :yes))
 (fact (reserved-keyword y0.lang/exist :yes))
 (fact (reserved-keyword y0.lang/given :yes))
+(fact (reserved-keyword y0.lang/frame :yes))
 (fact (reserved-keyword y0.lang/export :yes))
 (fact (reserved-keyword y0.lang/import :yes))
 (fact (reserved-keyword y0.lang/trace :yes))
@@ -875,6 +876,11 @@
             (= args (stmt & body) ! "given requires a statement, got" args)
             (nested-statement stmt scope meta-scope subj-ok mode)
             (given-body mode stmt body scope meta-scope subj-ok)))
+
+;; `(frame conds...)`
+(all [body scope meta-scope subj-ok mode]
+     (condition (y0.lang/frame & body) scope meta-scope subj-ok mode) <-
+     (conditions body scope meta-scope subj-ok mode))
 
 ;; `(trace conds...)`
 (all [body scope meta-scope subj-ok mode]
