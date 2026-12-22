@@ -480,7 +480,7 @@
    (all [x] (typeof-inspected :int x int))
    (all [x] (typeof-inspected :string x string))
    (all [a b] (typeof (+ a b) int) <- (typeof a int) (typeof b int))
-   (all [bs expr t] (typeof (let bs expr) t) <- (typeof-let bs expr t))
+   (all [bs expr t] (typeof (let bs expr) t) <- (frame (typeof-let bs expr t)))
    (all [bs expr t] (typeof-let bs expr t ! \"bad let\" bs))
    (all [v e bs expr t] (typeof-let [v e & bs] expr t) <-
      (exist [vt] (typeof e vt) (given (fact (typeof v vt)) (typeof-let bs expr t))))
@@ -546,6 +546,11 @@
                            "(ns y1vars (:require [mini-y1 :refer [defn let + parse-int]]))\n(defn f [] (let [alpha 1 albatross 2 beta 3] (+ al$ 1)))")
          res (server/receive-request "textDocument/completion" ctx pos)]
      (labels res) => ["albatross" "alpha"])
+   ;; Nested `let` frames: inner frame sees inner, shadowed, and outer variables
+   (let [pos (add-with-pos "/virtual/y1nested.my1"
+                           "(ns y1nested (:require [mini-y1 :refer [defn let +]]))\n(defn f [] (let [alpha 1 altitude 2] (let [alpha \"shadow\" alpaca 3] (+ al$ 1))))")
+         res (server/receive-request "textDocument/completion" ctx pos)]
+     (labels res) => ["alpaca" "alpha" "altitude"])
    ;; List-head function completion via `:refer`
    (let [pos (add-with-pos "/virtual/y1fns.my1"
                            "(ns y1fns (:require [mini-y1 :refer [defn parse-int parse-float floor]]))\n(defn f [] (par$ \"42\"))")

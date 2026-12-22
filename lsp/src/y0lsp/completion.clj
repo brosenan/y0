@@ -3,7 +3,7 @@
    [clojure.string :as str]
    [lsp4clj.coercer :as coercer]
    [y0.builtins :refer [add-builtins]]
-   [y0.predstore :refer [arg-key pred-key]]
+   [y0.predstore :refer [arg-key lookup-pd pred-key]]
    [y0.rules :refer [*error-target* *on-goal-failure*
                      *skip-recoverable-assertions* apply-statements]]
    [y0.status :refer [ok?]]
@@ -163,16 +163,40 @@
 
              :else false)))))
 
+(defn- pd-entries
+  "Collect visible `[k v]` rule entries from `pd` and its `:parent` chain.
+  Closer frames shadow outer keys, and a base rule (`{}`) in a closer frame
+  masks all outer frames (mirroring `pd-match`)."
+  [pd]
+  (loop [pd pd
+         seen #{}
+         acc []]
+    (if (nil? pd)
+      acc
+      (let [here (for [[k v] pd
+                       :when (and (map? k)
+                                  (fn? v)
+                                  (not (contains? seen k)))]
+                   [k v])
+            seen' (into seen (map first here))
+            acc' (into acc here)]
+        (if (and (contains? pd {}) (fn? (get pd {})))
+          acc'
+          (recur (:parent pd) seen' acc'))))))
+
+(defn- ps-chain
+  "Return the sequence of predstore maps starting at `ps` and following `:parent`."
+  [ps]
+  (take-while some? (iterate :parent ps)))
+
 (defn- extract-from-pd [pd subj-key caret-tok pred text position refer-map caret-id]
   (let [tok-kind (arg-key-caret-token-kind subj-key caret-id)
         container (arg-key-container subj-key)
         prefix (caret-prefix caret-tok caret-id)]
     (when (and pd tok-kind (some? prefix))
       (let [explicit-ns? (explicit-ns-in-source? text position prefix caret-tok)]
-        (for [[k v] pd
-              :when (and (map? k)
-                         (fn? v)
-                         (not (:reject? (meta v)))
+        (for [[k v] (pd-entries pd)
+              :when (and (not (:reject? (meta v)))
                          (= (arg-key-container k) container)
                          (contains? k tok-kind))
               :let [head (:head (meta v))
@@ -218,7 +242,8 @@
             prefix (when caret-tok (caret-prefix caret-tok caret-id))]
         (when (and caret-tok (some? prefix))
           (let [explicit-ns? (explicit-ns-in-source? text position prefix caret-tok)]
-            (for [[ps-key bodies] ps
+            (for [frame-ps (ps-chain ps)
+                  [ps-key bodies] frame-ps
                   :when (and (map? ps-key) (contains? ps-key :translations))
                   :let [tk (:translations ps-key)]
                   :when (and (map? tk)
@@ -241,7 +266,8 @@
                  (caret-prefix caret-tok caret-id))]
     (when (and (some? prefix) (symbol? caret-tok))
       (let [explicit-ns? (explicit-ns-in-source? text position prefix caret-tok)]
-        (for [[ps-key _pd] ps
+        (for [frame-ps (ps-chain ps)
+              [ps-key _pd] frame-ps
               :when (and (map? ps-key)
                          (string? (:name ps-key))
                          (= (:arity ps-key) arity))
@@ -269,7 +295,7 @@
             container (arg-key-container subj-key)]
         (when tok-kind
           (let [caret-tok (extract-pattern-token subj subj-key container tok-kind)
-                pd (get ps pk)]
+                pd (lookup-pd ps pk)]
             (when (and caret-tok pd)
               (extract-from-pd pd subj-key caret-tok (first goal)
                                text position refer-map caret-id))))))))
