@@ -43,12 +43,29 @@
     (instance? clojure.lang.Atom arg) (recur @arg)
     (seq? arg) (sequential-key arg :list)
     (vector? arg) (sequential-key arg :vec)
-    (map? arg) (if (ground? arg)
-                 {:value (reify-term arg)}
-                 {:map :any})
+    (map? arg) {:value (reify-term arg)}
     :else {:value arg}))
 
 (defn generalize-arg [key]
+  (let [keys []
+        keys (if (and (= (:list key) :any) (= (count key) 1)) (conj keys (dissoc key :list)) keys)
+        keys (if (and (= (:vec key) :any) (= (count key) 1)) (conj keys (dissoc key :vec)) keys)
+        keys (if (contains? key :symbol) (conj keys (dissoc key :symbol)) keys)
+        keys (if (contains? key :keyword) (conj keys (dissoc key :keyword)) keys)
+        keys (if (contains? key :value) (conj keys (dissoc key :value)) keys)
+        keys (if (int? (:list key)) (conj keys (assoc key :list :any)) keys)
+        keys (if (int? (:vec key)) (conj keys (assoc key :vec :any)) keys)]
+    keys))
+
+(defn conflict-arg-key [arg]
+  (cond
+    (instance? clojure.lang.Atom arg) (if (nil? @arg) {} (recur @arg))
+    (map? arg) (if (ground? arg)
+                 {:value (reify-term arg)}
+                 {:map :any})
+    :else (arg-key arg)))
+
+(defn- conflict-generalize-arg [key]
   (let [keys []
         keys (if (and (= (:list key) :any) (= (count key) 1)) (conj keys (dissoc key :list)) keys)
         keys (if (and (= (:vec key) :any) (= (count key) 1)) (conj keys (dissoc key :vec)) keys)
@@ -63,6 +80,16 @@
         keys (if (int? (:list key)) (conj keys (assoc key :list :any)) keys)
         keys (if (int? (:vec key)) (conj keys (assoc key :vec :any)) keys)]
     keys))
+
+(defn- conflict-arg-keys-generalizations [keys used]
+  (if (empty? keys)
+    keys
+    (lazy-seq (concat keys (conflict-arg-keys-generalizations (->> keys
+                                                                   (mapcat conflict-generalize-arg))
+                                                              (union used keys))))))
+
+(defn conflict-arg-key-generalizations [key]
+  (distinct (conflict-arg-keys-generalizations [key] #{})))
 
 (defn- arg-keys-generalizations [keys used]
   (if (empty? keys)
@@ -155,15 +182,32 @@
             name)]
     (concat err [label (symbol ns n) "with arity" arity])))
 
+(defn- pd-store-conflict-rule [pd head body]
+  (let-s [arg (ok head second)
+          [key & keys] (ok (conflict-arg-key arg) conflict-arg-key-generalizations)
+          pd (pd-check-generalizations pd head keys true)]
+         (if (contains? pd key)
+           (let [existing (get pd key)]
+             (cond
+               (map? existing) {:err ["Rule" head "must be defined before rule"
+                                      (:overriden-by existing) "because it is more generic"]}
+               (fn? existing) {:err ["The rule for" head
+                                     "conflicts with a previous rule defining"
+                                     (-> existing meta :head)]}))
+           (->s
+            (ok pd)
+            (pd-update-tags arg)
+            (ok assoc key (vary-meta body #(assoc % :head head)))))))
+
 (defn store-conflict-rule [ps head handler]
   (let [pk (pred-key head)]
-    (update-with-status ps {:on-conflict pk} #(pd-store-rule % head handler true)
+    (update-with-status ps {:on-conflict pk} #(pd-store-conflict-rule % head handler)
                         (fn [err _]
                           (format-pred-err err pk "in on-conflict for predicate")))))
 
 (defn match-conflict-rules [ps head]
   (when-let [cpd (get ps {:on-conflict (pred-key head)})]
-    (->> head second arg-key arg-key-generalizations
+    (->> head second conflict-arg-key conflict-arg-key-generalizations
          (keep #(let [v (get cpd %)]
                   (when (fn? v) v))))))
 

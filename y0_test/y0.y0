@@ -823,14 +823,14 @@
      (assert!
       (exist []
              (symbolize "y0.pdef" [pred arity] pdef-sym)
-             (symbolize "y0.conflict-mirror" [pred "?"] mirror-pred)
+             (symbolize "y0.conflict-mirror" [pred] mirror-pred)
              (to-meta-list args meta-args)
              (= mirror-head (mirror-pred & meta-args))))
      (mark-conflict-handler pdef-sym)
      (register-pred-def pred)
      (with-meta [$bindings bindings
                  $head mirror-head]
-       (all $bindings $head)))
+       (on-conflict $bindings $head ! "duplicate on-conflict")))
 
 ;; ## Conditions
 ;;

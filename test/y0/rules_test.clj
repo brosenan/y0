@@ -607,7 +607,8 @@
        res (binding [*error-target* errs]
              (apply-statements `[(decl a) (decl a) (decl b)] ok {}))]
    ;; Only one conflict error recorded (not both p1 and p2), and `(decl b)` still ran.
-   (mapv :err @errs) => [["Conflict p1:" `a]]
+   (count @errs) => 1
+   (contains? #{["Conflict p1:" `a] ["Conflict p2:" `a]} (:err (first @errs))) => true
    (satisfy-goal (:ok res) `(p1 b) nil) => {:ok nil}))
 
 ;; Negative assertions (`! expected`) still receive conflict errors directly

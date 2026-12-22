@@ -44,10 +44,7 @@
 
 (defn- check-given-condition [condition why-not vars ps]
   (let-s [[_given statement & conditions] (ok condition)
-          statement (ok statement vary-meta
-                        #(-> %
-                             (assoc :def *subject*)
-                             (update :origin (fn [o] (or o *subject*)))))
+          statement (ok statement vary-meta assoc :def *subject*)
           ps' (apply-statement statement ps vars)]
          (check-conditions conditions ps' vars why-not)))
 
