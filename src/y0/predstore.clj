@@ -1,6 +1,6 @@
 (ns y0.predstore
   (:require [y0.core :refer [&]]
-            [y0.status :refer [let-s ok ->s update-with-status]]
+            [y0.status :refer [let-s ok ->s]]
             [y0.term-utils :refer [ground?]]
             [y0.unify :refer [reify-term]]
             [clojure.string :refer [ends-with?]]
@@ -100,19 +100,42 @@
 (defn arg-key-generalizations [key]
   (distinct (arg-keys-generalizations [key] #{})))
 
+(defn new-frame [ps]
+  {:parent ps})
+
+(defn lookup-pd [ps k]
+  (loop [ps ps]
+    (cond
+      (nil? ps) nil
+      (contains? ps k) (get ps k)
+      :else (recur (:parent ps)))))
+
+(defn- pd-has-key? [pd key]
+  (loop [pd pd]
+    (cond
+      (nil? pd) false
+      (contains? pd key) true
+      :else (recur (:parent pd)))))
+
 (defn pd-check-base
   ([pd head keys]
    (pd-check-base pd head keys (-> head first str (ends-with? "?"))))
   ([pd head keys allow-partial?]
-   (if (empty? keys)
-     (if allow-partial?
-       {:ok pd}
-       {:err ["A specific rule for" head
-              "is defined without first defining a base rule for the predicate with a free variable as its first argument"]})
-     (let [[key & keys] keys]
-       (if (contains? pd key)
+   (loop [pd pd
+          keys keys
+          found-in-parent? false]
+     (if (empty? keys)
+       (if (or allow-partial? found-in-parent?)
          {:ok pd}
-         (recur (assoc pd key {:overriden-by head}) head keys allow-partial?))))))
+         {:err ["A specific rule for" head
+                "is defined without first defining a base rule for the predicate with a free variable as its first argument"]})
+       (let [[key & keys] keys]
+         (if (contains? pd key)
+           {:ok pd}
+           (recur (assoc pd key {:overriden-by head})
+                  keys
+                  (or found-in-parent?
+                      (pd-has-key? (:parent pd) key)))))))))
 
 (defn- pd-check-generalizations [pd head keys allow-partial?]
   (if (empty? keys)
@@ -165,12 +188,16 @@
              (ok assoc key (vary-meta body #(assoc % :head head))))))))
 
 (defn pd-match [pd goal]
-  (loop [keys (-> goal second arg-key arg-key-generalizations)]
-    (let [[key & keys] keys]
-      (cond (nil? key) nil
-            (and (contains? pd key)
-                 (fn? (get pd key))) (get pd key)
-            :else (recur keys)))))
+  (let [all-keys (-> goal second arg-key arg-key-generalizations)]
+    (loop [pd pd]
+      (when (some? pd)
+        (or (loop [keys all-keys]
+              (let [[key & keys] keys]
+                (cond (nil? key) nil
+                      (and (contains? pd key)
+                           (fn? (get pd key))) (get pd key)
+                      :else (recur keys))))
+            (recur (:parent pd)))))))
 
 (defn- format-pred-err [err {:keys [name arity]} label]
   (let [last-slash (.lastIndexOf name "/")
@@ -199,21 +226,36 @@
             (pd-update-tags arg)
             (ok assoc key (vary-meta body #(assoc % :head head)))))))
 
+(defn- get-or-derive-pd [ps k]
+  (if (contains? ps k)
+    (get ps k)
+    (when-let [parent-pd (lookup-pd (:parent ps) k)]
+      {:parent parent-pd})))
+
 (defn store-conflict-rule [ps head handler]
-  (let [pk (pred-key head)]
-    (update-with-status ps {:on-conflict pk} #(pd-store-conflict-rule % head handler)
-                        (fn [err _]
-                          (format-pred-err err pk "in on-conflict for predicate")))))
+  (let [pk (pred-key head)
+        ck {:on-conflict pk}
+        cpd (get-or-derive-pd ps ck)
+        status (pd-store-conflict-rule cpd head handler)]
+    (if (contains? status :ok)
+      {:ok (assoc ps ck (:ok status))}
+      {:err (format-pred-err (:err status) pk "in on-conflict for predicate")})))
 
 (defn match-conflict-rules [ps head]
-  (when-let [cpd (get ps {:on-conflict (pred-key head)})]
-    (->> head second conflict-arg-key conflict-arg-key-generalizations
-         (keep #(let [v (get cpd %)]
-                  (when (fn? v) v))))))
+  (when-let [cpd (lookup-pd ps {:on-conflict (pred-key head)})]
+    (let [keys (-> head second conflict-arg-key conflict-arg-key-generalizations)]
+      (loop [cpd cpd
+             acc []]
+        (if (nil? cpd)
+          (seq acc)
+          (let [matches (keep #(let [v (get cpd %)]
+                                 (when (fn? v) v))
+                              keys)]
+            (recur (:parent cpd) (into acc matches))))))))
 
 (defn store-rule [ps head body]
   (let [pk (pred-key head)
-        pd (get ps pk)
+        pd (get-or-derive-pd ps pk)
         {:keys [ok err] :as status} (pd-store-rule pd head body)]
     (if (contains? status :ok)
       {:ok (assoc ps pk ok)}
@@ -225,18 +267,12 @@
             {:conflict? true}))
         {:err (format-pred-err err pk "in predicate")}))))
 
-(defn- get-or-err [m k err]
-  (let [v (get m k)]
-    (if (nil? v)
-      {:err err}
-      (ok v))))
-
 (defn match-rule [ps goal]
-  (->s (ok ps)
-       (get-or-err (pred-key goal) 
-                   ["Undefined predicate" (first goal) 
-                    "with arity" (-> goal count dec)])
-       (ok pd-match goal)))
+  (let [pd (lookup-pd ps (pred-key goal))]
+    (if (nil? pd)
+      {:err ["Undefined predicate" (first goal)
+             "with arity" (-> goal count dec)]}
+      (ok (pd-match pd goal)))))
 
 (defn store-translation-rule [ps head body]
   (let [key {:translations (arg-key head)}
@@ -248,15 +284,23 @@
     {:ok (merge-with union ps {key #{statement}})}))
 
 (defn get-rules-to-match [ps statement]
-  (->> statement
-       arg-key
-       arg-key-generalizations
-       (map #(get ps {:translations %} #{}))
-       (apply union)))
+  (let [keys (-> statement arg-key arg-key-generalizations)]
+    (loop [ps ps
+           acc #{}]
+      (if (nil? ps)
+        acc
+        (let [here (->> keys
+                        (map #(get ps {:translations %} #{}))
+                        (apply union))]
+          (recur (:parent ps) (union acc here)))))))
 
 (defn get-statements-to-match [ps head]
   (let [key {:statements (arg-key head)}]
-    (get ps key #{})))
+    (loop [ps ps
+           acc #{}]
+      (if (nil? ps)
+        acc
+        (recur (:parent ps) (union acc (get ps key #{})))))))
 
 (defn store-export [ps module keys value]
   (->> (for [key keys]
@@ -266,5 +310,14 @@
        (merge-with union ps)))
 
 (defn get-exports [ps module key]
-  (get ps {:export-from module
-           :key key}))
+  (let [k {:export-from module :key key}]
+    (loop [ps ps
+           acc nil]
+      (if (nil? ps)
+        acc
+        (let [here (get ps k)]
+          (recur (:parent ps)
+                 (cond
+                   (nil? here) acc
+                   (nil? acc) here
+                   :else (union acc here))))))))

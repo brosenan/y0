@@ -1,10 +1,11 @@
 (ns y0.rules
   (:require
-   [y0.core :refer [! !? <- => ? ?prev exist given on-conflict trace]]
+   [y0.core :refer [! !? <- => ? ?prev exist frame given on-conflict trace]]
    [y0.explanation :refer [code-location]]
    [y0.predstore :refer [get-exports get-rules-to-match get-statements-to-match
-                         match-rule store-conflict-rule store-export store-rule
-                         store-statement store-translation-rule]]
+                         lookup-pd match-rule new-frame store-conflict-rule
+                         store-export store-rule store-statement
+                         store-translation-rule]]
    [y0.status :refer [->s let-s ok ok?]]
    [y0.term-utils :refer [ground? replace-vars]]
    [y0.unify :refer [reify-term unify]]))
@@ -59,6 +60,8 @@
                                                       vars (new-vars vars bindings)]
                                                   (check-conditions conditions ps vars why-not))
                 (-> condition first (= `given)) (check-given-condition condition why-not vars ps)
+                (-> condition first (= `frame)) (let [[_frame & conditions] condition]
+                                                  (check-conditions conditions (new-frame ps) vars why-not))
                 (-> condition first (= `?)) (do
                                               (apply println "?" (replace-vars (rest condition) vars))
                                               {:ok nil})
@@ -355,7 +358,7 @@
                                 y0.core/? (let [[_? key] statement]
                                             (if (nil? key)
                                               (println "?" (keys ps))
-                                              (let [pd (get ps key)]
+                                              (let [pd (lookup-pd ps key)]
                                                 (println "?" pd)))
                                             {:ok ps})
                                 (apply-normal-statement ps statement vars)))

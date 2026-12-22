@@ -15,6 +15,7 @@
   with-meta
   exist
   given
+  frame
   export
   import
   trace

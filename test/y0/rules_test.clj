@@ -624,3 +624,72 @@
              (apply-statements `[(y0/assert (y0/given (y0/fact (p a)) y0/! "Dup" a))] ok {}))]
    (contains? res :ok) => true
    @errs => []))
+
+;; ## Frames (`frame`)
+
+;; `(frame cond...)` evaluates its conditions conjunctively against a derived
+;; child predstore. Definitions added via `given` inside the frame may shadow
+;; definitions from outer scopes without conflicting, while duplicate
+;; definitions within the same frame still fail with the predicate's conflict
+;; handler. After the frame exits, the outer scope is unchanged.
+(fact
+ (let [{:keys [ok]} (apply-statements
+                     `[(all [v t] (typeof v t ! v "is undefined"))
+                       (y0/on-conflict [v t] (typeof v t) y0/! "Duplicate variable" v)
+                       (y0/fact (typeof x int))
+                       (y0/fact (typeof y bool))]
+                     {} {})]
+   ;; Shadowing `x` inside a frame succeeds and leaves `y` inherited; outer `x` stays `int`.
+   (apply-statements
+    `[(y0/assert
+       (y0/frame
+        (y0/given (y0/fact (typeof x string))
+                  (typeof x string)
+                  (typeof y bool)
+                  (y0/frame
+                   (y0/given (y0/fact (typeof x float))
+                             (typeof x float)
+                             (typeof y bool)))
+                  (typeof x string)))
+       (typeof x int))]
+    ok {}) => (fn [res] (contains? res :ok))
+   ;; Defining `x` twice in the *same* frame still triggers `on-conflict`.
+   (apply-statements
+    `[(y0/assert
+       (y0/frame
+        (y0/given (y0/fact (typeof x string))
+                  (y0/given (y0/fact (typeof x float))
+                            (typeof x float)))
+        y0/! "Duplicate variable" x))]
+    ok {}) => (fn [res] (contains? res :ok))))
+
+;; An empty `(frame)` succeeds, and a failing condition inside `(frame ...)`
+;; propagates its error.
+(fact
+ (let [{:keys [ok]} (apply-statements
+                     `[(all [v] (ok-v v ! v "is bad"))
+                       (y0/fact (ok-v good))]
+                     {} {})]
+   (apply-statements `[(y0/assert (y0/frame))] ok {}) => (fn [res] (contains? res :ok))
+   (apply-statements `[(y0/assert (y0/frame (ok-v good) (ok-v nope) y0/! nope "is bad"))] ok {})
+   => (fn [res] (contains? res :ok))))
+
+;; `*on-goal-failure*` receives the frame's `ps` with its `:parent` link intact.
+(fact
+ (let [events (atom [])
+       {:keys [ok]} (apply-statements
+                     `[(all [v t] (typeof v t ! v "is undefined"))
+                       (y0/fact (typeof outer-var int))]
+                     {} {})]
+   (binding [*on-goal-failure* #(swap! events conj %)]
+     (apply-statements
+      `[(y0/assert
+         (y0/frame
+          (y0/given (y0/fact (typeof inner-var bool))
+                    (typeof missing t))))]
+      ok {}))
+   (count @events) => 1
+   (let [ps (:ps (first @events))
+         pd (get ps {:name (str `typeof) :arity 2})]
+     (contains? pd {:symbol (str `inner-var)}) => true
+     (contains? (:parent pd) {:symbol (str `outer-var)}) => true)))

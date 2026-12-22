@@ -2,7 +2,9 @@
   (:require [midje.sweet :refer [fact =>]]
             [y0.predstore :refer [pred-key arg-key arg-key-generalizations
                                   conflict-arg-key conflict-arg-key-generalizations
+                                  new-frame lookup-pd
                                   pd-store-rule pd-match store-rule match-rule generalize-arg
+                                  store-conflict-rule match-conflict-rules
                                   store-translation-rule store-statement get-rules-to-match
                                   get-statements-to-match store-export get-exports]]
             [y0.core :refer [&]]
@@ -505,3 +507,95 @@
      (store-export "my.module" [:key1 :key2] :statement1)
      (store-export "my.module" [:key2 :key3] :statement2)
      (get-exports "another.module" :key2)) => nil)
+
+;; ## Frames (`new-frame`)
+
+;; A frame derives a new, empty predstore whose `:parent` points to an enclosing
+;; predstore. Updating a predicate in a child frame derives a new predicate
+;; definition (`pd`) with `:parent` pointing to the outer `pd`, allowing inner
+;; rules to shadow outer rules without conflicting, while queries fall back to
+;; the parent `pd` when no matching rule exists in the child frame.
+(fact
+ (let [{outer :ok} (->s (ok {})
+                        (store-rule `(foo ~(atom nil)) (constantly :base))
+                        (store-rule `(foo x) (constantly :outer-x))
+                        (store-rule `(foo y) (constantly :outer-y)))
+       inner (->s (ok (new-frame outer))
+                  (store-rule `(foo x) (constantly :inner-x))
+                  (store-rule `(foo z) (constantly :inner-z)))]
+   (contains? inner :ok) => true
+   (let [inner-ps (:ok inner)]
+     ;; Inner frame shadows `x`, adds `z`, and falls back to parent for `y` and base.
+     ((:ok (match-rule inner-ps `(foo x)))) => :inner-x
+     ((:ok (match-rule inner-ps `(foo y)))) => :outer-y
+     ((:ok (match-rule inner-ps `(foo z)))) => :inner-z
+     ((:ok (match-rule inner-ps `(foo w)))) => :base
+     ;; Outer predstore is untouched.
+     ((:ok (match-rule outer `(foo x)))) => :outer-x
+     ((:ok (match-rule outer `(foo z)))) => :base)))
+
+;; Nested frames (3+ levels) chain lookups through all ancestors.
+(fact
+ (let [{lvl0 :ok} (->s (ok {})
+                       (store-rule `(p ~(atom nil)) (constantly :base))
+                       (store-rule `(p a) (constantly :lvl0-a))
+                       (store-rule `(p b) (constantly :lvl0-b)))
+       {lvl1 :ok} (->s (ok (new-frame lvl0))
+                       (store-rule `(p a) (constantly :lvl1-a))
+                       (store-rule `(p c) (constantly :lvl1-c)))
+       {lvl2 :ok} (->s (ok (new-frame lvl1))
+                       (store-rule `(p b) (constantly :lvl2-b)))]
+   ((:ok (match-rule lvl2 `(p a)))) => :lvl1-a
+   ((:ok (match-rule lvl2 `(p b)))) => :lvl2-b
+   ((:ok (match-rule lvl2 `(p c)))) => :lvl1-c
+   ((:ok (match-rule lvl2 `(p d)))) => :base))
+
+;; Redefining the base rule in a child frame masks the entire outer predicate
+;; because `pd-match` checks the child `pd` first before consulting `:parent`.
+(fact
+ (let [{outer :ok} (->s (ok {})
+                        (store-rule `(p ~(atom nil)) (constantly :outer-base))
+                        (store-rule `(p x) (constantly :outer-x)))
+       {inner :ok} (->s (ok (new-frame outer))
+                        (store-rule `(p ~(atom nil)) (constantly :inner-base)))]
+   ((:ok (match-rule inner `(p x)))) => :inner-base
+   ((:ok (match-rule inner `(p y)))) => :inner-base))
+
+;; Conflicts and specificity ordering are still enforced within the same frame,
+;; and conflict handlers (`on-conflict`) defined in an ancestor frame are
+;; inherited by child frames.
+(fact
+ (let [{outer :ok} (->s (ok {})
+                        (store-rule `(p ~(atom nil)) (constantly :base))
+                        (store-conflict-rule `(p ~(atom nil))
+                                             (fn [head _ _] ["Custom dup" (second head)]))
+                        (store-rule `(p x) (constantly :outer-x)))
+       frame1 (->s (ok (new-frame outer))
+                   (store-rule `(p x) (constantly :inner-x1)))
+       dup (store-rule (:ok frame1) `(p x) (constantly :inner-x2))
+       generic-after-specific (store-rule (:ok frame1) `(p ~(atom nil)) (constantly :late-base))]
+   (:err dup) => ["Custom dup" `x]
+   (-> dup meta :conflict?) => true
+   (contains? generic-after-specific :err) => true))
+
+;; A brand-new predicate defined inside a frame (not present in any ancestor)
+;; still requires a base rule first.
+(fact
+ (let [frame (new-frame {})
+       res (store-rule frame `(fresh a) (constantly :bad))]
+   (contains? res :err) => true))
+
+;; Translation rules, statements, and exports are visible across parent frames.
+(fact
+ (let [{base :ok} (->s (ok {})
+                       (store-translation-rule `(stmt ~(atom nil)) (constantly :outer-rule))
+                       (store-statement `(stmt 1)))
+       outer (store-export base "mod" [:all] :outer-exp)
+       {inner0 :ok} (->s (ok (new-frame outer))
+                         (store-translation-rule `(stmt ~(atom nil)) (constantly :inner-rule))
+                         (store-statement `(stmt 2)))
+       inner (store-export inner0 "mod" [:all] :inner-exp)]
+   (into #{} (map #(%) (get-rules-to-match inner `(stmt 99)))) => #{:outer-rule :inner-rule}
+   (get-statements-to-match inner `(stmt ~(atom nil))) => #{`(stmt 1) `(stmt 2)}
+   (get-exports inner "mod" :all) => #{:outer-exp :inner-exp}
+   (get-exports inner "other" :all) => nil))
