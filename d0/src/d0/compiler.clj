@@ -59,13 +59,16 @@
   "Compute a deterministic identity key for an AST node (combining source
   location metadata with structural value so wrapper nodes sharing the same
   source span, e.g. `[:expr [:int 10]]` vs `[:int 10]`, remain distinct while
-  reified copies of the exact same node agree)."
+  reified copies of the exact same node agree). For synthetic composite node
+  vectors without source metadata, recurses on elements to preserve sub-node
+  source-location identity."
   [node]
   (let [n (reify-term node)
         m (when (instance? clojure.lang.IObj n) (meta n))]
-    (if (and (:path m) (:start m))
-      [:loc (:path m) (:start m) (:end m) n]
-      [:val n])))
+    (cond
+      (and (:path m) (:start m)) [:loc (:path m) (:start m) (:end m) n]
+      (vector? n)                [:vec (mapv canonical-node-key n)]
+      :else                      [:val n])))
 
 (defn- node-param-type? [t]
   (= t 'd0.core/Node))
@@ -93,13 +96,14 @@
             [mp & mps'] mps
             [ae & aes'] aes]
         (if (node-param-type? pt)
-          (if (contains? (:nodes state) ae)
-            (let [ast-val (get (:nodes state) ae)]
-              (recur pts' mps' aes'
-                     (assoc node-bindings mp ast-val)
-                     (conj node-arg-vals ast-val)
-                     val-params val-param-types val-arg-exprs))
-            {:err ["Unknown tree node" ae "passed as Node argument to method" method-sym]})
+          (let [nres (ct/resolve-node-expr ae state)]
+            (if (:ok nres)
+              (let [ast-val (:ok nres)]
+                (recur pts' mps' aes'
+                       (assoc node-bindings mp ast-val)
+                       (conj node-arg-vals ast-val)
+                       val-params val-param-types val-arg-exprs))
+              {:err ["Unknown tree node" ae "passed as Node argument to method" method-sym]}))
           (recur pts' mps' aes'
                  node-bindings node-arg-vals
                  (conj val-params mp)
@@ -391,15 +395,15 @@
         (let [decl (get-in state [:registry :method->decl head])
               trait-sym (:trait decl)
               trait-info (get-in state [:registry :traits trait-sym])
-              node-sym (second expr)]
-          (if-not (contains? (:nodes state) node-sym)
+              node-sym (second expr)
+              node-res (ct/resolve-node-expr node-sym state)]
+          (if (:err node-res)
             {:err ["Unknown tree node" node-sym "in method call" head]}
-            (let [ast-node (get (:nodes state) node-sym)
+            (let [ast-node (:ok node-res)
                   arg-exprs (drop 2 expr)
                   node-arg-vals (vec (keep (fn [[pt ae]]
-                                             (when (and (node-param-type? pt)
-                                                        (contains? (:nodes state) ae))
-                                               (get (:nodes state) ae)))
+                                             (when (node-param-type? pt)
+                                               (:ok (ct/resolve-node-expr ae state))))
                                            (map vector (:params decl) arg-exprs)))
                   dast-match (dast/query-dast-match ast-node trait-sym
                                                     (count (:params trait-info))
@@ -949,10 +953,11 @@
   (let [registry (:registry state)
         decl (get-in registry [:method->decl method-sym])
         trait-sym (:trait decl)
-        trait-info (get-in registry [:traits trait-sym])]
-    (if-not (contains? (:nodes state) node-sym)
+        trait-info (get-in registry [:traits trait-sym])
+        node-res (ct/resolve-node-expr node-sym state)]
+    (if (:err node-res)
       {:err ["Unknown tree node" node-sym "in call to method" method-sym]}
-      (let [ast-node (get (:nodes state) node-sym)]
+      (let [ast-node (:ok node-res)]
         (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
                 {:keys [member def-bindings]} (dast/resolve-impl-member
                                                (:parsed-defs impl)

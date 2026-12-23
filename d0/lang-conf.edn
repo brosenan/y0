@@ -11,7 +11,7 @@
                       Float32 Float64
                       String Bool Node this null
                       tuple struct java mutable Fn
-                      let let! if with call const literal literal-name new get fn apply
+                      let let! if with call const literal literal-name new get fn apply node node
                       root-expr
                       + - * / rem min max
                       = not= >= <= > <

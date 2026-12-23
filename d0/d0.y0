@@ -492,8 +492,30 @@
 (fact (fn-param-types []))
 
 ;; ## Parse-tree nodes
-(all [n] (tree-node n
-                    ! n "does not represent a parse-tree node in this context"))
+(all [n] (tree-node n) <-
+     (exist [k]
+            (inspect n k)
+            (tree-node-fallback k n)))
+
+(all [k n] (tree-node-fallback k n
+                               ! n "does not represent a parse-tree node in this context"))
+
+;; Composite tree-node construction `(node a b ...)` for multi-node trait dispatch.
+(all [args] (tree-node-fallback :list (d0.core/node & args)) <- (node-args args))
+(all [xs] (node-args xs ! "Invalid node args" xs))
+(all [x xs] (node-args (x & xs)) <-
+     (node-arg x)
+     (node-args xs))
+(fact (node-args ()))
+(all [x] (node-arg x) <-
+     (exist [k]
+            (inspect x k)
+            (node-arg-kind k x)))
+(all [k x] (node-arg-kind k x) <- (tree-node x))
+(all [x] (node-arg-kind :keyword x))
+(all [x] (node-arg-kind :int x))
+(all [x] (node-arg-kind :string x))
+(all [x] (node-arg-kind :bool x))
 
 (all [ns arity] (form-tail ns arity ! ns "is not a form tail"))
 (all [n ns arity] (form-tail (n & ns) [:s arity]) <-

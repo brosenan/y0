@@ -867,3 +867,16 @@
             (:d0/target-type (meta v-init)) => [:record 'Struct_x_ok]
             free-call => '(llvm/free p)
             (:d0/type (meta free-call)) => :void))))
+
+(fact "composite (node ...) constructs multi-node terms for trait dispatch and monomorphization"
+      (let [d0-code "(ns ex)
+                     (deftrait pair-eval []
+                       (declmethod eval-pair [Int64] Int64))
+                     (impl [x] (pair-eval) [:add x]
+                       (defmethod eval-pair [v] (+ v 10)))
+                     (impl [x] (pair-eval) [:mul x]
+                       (defmethod eval-pair [v] (* v 10)))
+                     (root-expr test [n]
+                       (+ (eval-pair (node :add n) 3)
+                          (eval-pair (node :mul n) 4)))"]
+        (compile-and-run d0-code "int64 test() { return 0; }") => {:ok 53}))

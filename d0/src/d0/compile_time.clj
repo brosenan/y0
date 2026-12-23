@@ -24,30 +24,51 @@
     'd0.core/Float32 'd0.core/Float64
     'd0.core/String 'd0.core/Bool})
 
+(defn resolve-node-expr
+  "Resolve a D0 tree-node expression (a bound node symbol, a literal keyword/int/
+  string/bool inside `(node ...)`, or a composite `(d0.core/node a b ...)` vector)
+  to its y0 term value, returning `{:ok val}` or `{:err ...}`."
+  [node-expr state]
+  (cond
+    (contains? (:nodes state) node-expr)
+    (ok (get (:nodes state) node-expr))
+
+    (or (keyword? node-expr) (integer? node-expr) (string? node-expr) (boolean? node-expr))
+    (ok node-expr)
+
+    (and (seq? node-expr) (= (first node-expr) 'd0.core/node))
+    (loop [xs (rest node-expr)
+           acc []]
+      (if (empty? xs)
+        (ok acc)
+        (let-s [v (resolve-node-expr (first xs) state)]
+               (recur (rest xs) (conj acc v)))))
+
+    :else
+    {:err ["Unknown tree node:" node-expr]}))
+
 (defn literal-value
   "Convert a reified AST node value for `d0.core/literal`."
   [node-sym state]
-  (if (contains? (:nodes state) node-sym)
-    (let [v (reify-term (get (:nodes state) node-sym))]
-      (cond
-        (integer? v) (ok (long v))
-        (number? v) (ok v)
-        (boolean? v) (ok v)
-        (string? v) (ok v)
-        (symbol? v) (ok (str v))
-        (keyword? v) (ok (str v))
-        :else {:err ["Cannot convert tree node to literal:" v]}))
-    {:err ["Unknown tree node in literal:" node-sym]}))
+  (let-s [raw (resolve-node-expr node-sym state)]
+         (let [v (reify-term raw)]
+           (cond
+             (integer? v) (ok (long v))
+             (number? v) (ok v)
+             (boolean? v) (ok v)
+             (string? v) (ok v)
+             (symbol? v) (ok (str v))
+             (keyword? v) (ok (str v))
+             :else {:err ["Cannot convert tree node to literal:" v]}))))
 
 (defn literal-name-value
   "Convert a reified symbol/keyword AST node value for `d0.core/literal-name`."
   [node-sym state]
-  (if (contains? (:nodes state) node-sym)
-    (let [v (reify-term (get (:nodes state) node-sym))]
-      (if (or (symbol? v) (keyword? v))
-        (ok (name v))
-        {:err ["literal-name expects a symbol or keyword, got:" v]}))
-    {:err ["Unknown tree node in literal-name:" node-sym]}))
+  (let-s [raw (resolve-node-expr node-sym state)]
+         (let [v (reify-term raw)]
+           (if (or (symbol? v) (keyword? v))
+             (ok (name v))
+             {:err ["literal-name expects a symbol or keyword, got:" v]}))))
 
 (defn- arg-compatible? [^Class param-type arg]
   (cond
@@ -216,25 +237,23 @@
         (let [decl (get-in state [:registry :const->decl head])
               trait-sym (:trait decl)
               node-sym (second expr)]
-          (if-not (contains? (:nodes state) node-sym)
-            {:err ["Unknown tree node" node-sym "in constant" head]}
-            (let [ast-node (get (:nodes state) node-sym)]
-              (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
-                      {:keys [member def-bindings]} (dast/resolve-impl-member
-                                                     (:parsed-defs impl)
-                                                     :consts
-                                                     head
-                                                     (:def dast-match)
-                                                     trait-sym
-                                                     ast-node)]
-                     (let [callee-nodes (merge (:captured-nodes impl)
-                                               (zipmap (:tr-args impl) (:args dast-match))
-                                               pat-bindings
-                                               def-bindings)
-                           callee-state (assoc state
-                                               :nodes callee-nodes
-                                               :bindings (or (:captured-bindings impl) {}))]
-                       (eval-const member callee-state))))))
+          (let-s [ast-node (resolve-node-expr node-sym state)
+                  {:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
+                  {:keys [member def-bindings]} (dast/resolve-impl-member
+                                                 (:parsed-defs impl)
+                                                 :consts
+                                                 head
+                                                 (:def dast-match)
+                                                 trait-sym
+                                                 ast-node)]
+                 (let [callee-nodes (merge (:captured-nodes impl)
+                                           (zipmap (:tr-args impl) (:args dast-match))
+                                           pat-bindings
+                                           def-bindings)
+                       callee-state (assoc state
+                                           :nodes callee-nodes
+                                           :bindings (or (:captured-bindings impl) {}))]
+                   (eval-const member callee-state))))
 
         :else {:err ["Unsupported constant expression:" expr]}))
 
@@ -343,25 +362,23 @@
         (let [decl (get-in state [:registry :type->decl head])
               trait-sym (:trait decl)
               node-sym (second type-expr)]
-          (if-not (contains? (:nodes state) node-sym)
-            {:err ["Unknown tree node" node-sym "in associated type" head]}
-            (let [ast-node (get (:nodes state) node-sym)]
-              (let-s [{:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
-                      {:keys [member def-bindings]} (dast/resolve-impl-member
-                                                     (:parsed-defs impl)
-                                                     :types
-                                                     head
-                                                     (:def dast-match)
-                                                     trait-sym
-                                                     ast-node)]
-                     (let [callee-nodes (merge (:captured-nodes impl)
-                                               (zipmap (:tr-args impl) (:args dast-match))
-                                               pat-bindings
-                                               def-bindings)
-                           callee-state (assoc state
-                                               :nodes callee-nodes
-                                               :bindings (or (:captured-bindings impl) {}))]
-                       (eval-type member callee-state))))))
+          (let-s [ast-node (resolve-node-expr node-sym state)
+                  {:keys [impl pat-bindings dast-match]} (dast/dispatch-impl trait-sym ast-node state)
+                  {:keys [member def-bindings]} (dast/resolve-impl-member
+                                                 (:parsed-defs impl)
+                                                 :types
+                                                 head
+                                                 (:def dast-match)
+                                                 trait-sym
+                                                 ast-node)]
+                 (let [callee-nodes (merge (:captured-nodes impl)
+                                           (zipmap (:tr-args impl) (:args dast-match))
+                                           pat-bindings
+                                           def-bindings)
+                       callee-state (assoc state
+                                           :nodes callee-nodes
+                                           :bindings (or (:captured-bindings impl) {}))]
+                   (eval-type member callee-state))))
 
         :else {:err ["Unsupported type expression:" type-expr]}))
 
