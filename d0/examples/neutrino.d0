@@ -276,10 +276,18 @@
   (declmethod exec-builtin-op [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait plus-shape-op []
-  (declmethod exec-plus-shape [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod exec-plus-shape [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod exec-lt-shape [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-le-shape [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-gt-shape [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-ge-shape [(java "java.lang.Object") (java "java.lang.Object")] Bool))
 
 (deftrait d0-plus-dispatch [shape]
-  (declmethod exec-builtin-plus [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod exec-builtin-plus [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod exec-builtin-lt [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-builtin-le [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-builtin-gt [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-builtin-ge [(java "java.lang.Object") (java "java.lang.Object")] Bool))
 
 ;; Cyclic boundary for user functions & type-class instance methods!
 ;; Receiver is `(node fn-key callee-tenv ret-t)`, guaranteeing distinct
@@ -882,22 +890,37 @@
   (defmethod exec-op-target [a b]
     (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
   (defmethod exec-del-target [v]
-    (bind-one-val pats pat-ts v (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
+    (bind-two-vals pats pat-ts 0 v (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
   (defmethod exec-eq-target [a b]
     (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
   (defmethod exec-ref-eq-target [a b]
     (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
 
 (impl [t shape] (d0-plus-dispatch shape) t
-  (defmethod exec-builtin-plus [a b]
-    (exec-plus-shape shape a b)))
+  (defmethod exec-builtin-plus [a b] (exec-plus-shape shape a b))
+  (defmethod exec-builtin-lt [a b] (exec-lt-shape shape a b))
+  (defmethod exec-builtin-le [a b] (exec-le-shape shape a b))
+  (defmethod exec-builtin-gt [a b] (exec-gt-shape shape a b))
+  (defmethod exec-builtin-ge [a b] (exec-ge-shape shape a b)))
 
 (impl [] (plus-shape-op) [:prim-int64]
-  (defmethod exec-plus-shape [a b] (+ a b)))
+  (defmethod exec-plus-shape [a b] (+ a b))
+  (defmethod exec-lt-shape [a b] (< a b))
+  (defmethod exec-le-shape [a b] (<= a b))
+  (defmethod exec-gt-shape [a b] (> a b))
+  (defmethod exec-ge-shape [a b] (>= a b)))
 (impl [] (plus-shape-op) [:prim-float64]
-  (defmethod exec-plus-shape [a b] (+ a b)))
+  (defmethod exec-plus-shape [a b] (+ a b))
+  (defmethod exec-lt-shape [a b] (< a b))
+  (defmethod exec-le-shape [a b] (<= a b))
+  (defmethod exec-gt-shape [a b] (> a b))
+  (defmethod exec-ge-shape [a b] (>= a b)))
 (impl [] (plus-shape-op) [:prim-string]
-  (defmethod exec-plus-shape [a b] (call "llvm" "str_concat" a b)))
+  (defmethod exec-plus-shape [a b] (call "llvm" "str_concat" a b))
+  (defmethod exec-lt-shape [a b] (< (call "llvm" "str_cmp" a b) 0))
+  (defmethod exec-le-shape [a b] (<= (call "llvm" "str_cmp" a b) 0))
+  (defmethod exec-gt-shape [a b] (> (call "llvm" "str_cmp" a b) 0))
+  (defmethod exec-ge-shape [a b] (>= (call "llvm" "str_cmp" a b) 0)))
 
 (impl [] (builtin-op-dispatch) :plus
   (defmethod exec-builtin-op [t a b] (exec-builtin-plus t a b)))
@@ -908,13 +931,13 @@
 (impl [] (builtin-op-dispatch) :div
   (defmethod exec-builtin-op [t a b] (/ a b)))
 (impl [] (builtin-op-dispatch) :lt
-  (defmethod exec-builtin-op [t a b] (< a b)))
+  (defmethod exec-builtin-op [t a b] (exec-builtin-lt t a b)))
 (impl [] (builtin-op-dispatch) :le
-  (defmethod exec-builtin-op [t a b] (<= a b)))
+  (defmethod exec-builtin-op [t a b] (exec-builtin-le t a b)))
 (impl [] (builtin-op-dispatch) :gt
-  (defmethod exec-builtin-op [t a b] (> a b)))
+  (defmethod exec-builtin-op [t a b] (exec-builtin-gt t a b)))
 (impl [] (builtin-op-dispatch) :ge
-  (defmethod exec-builtin-op [t a b] (>= a b)))
+  (defmethod exec-builtin-op [t a b] (exec-builtin-ge t a b)))
 (impl [] (builtin-op-dispatch) :eq
   (defmethod exec-builtin-op [t a b] (direct-eq t a b)))
 

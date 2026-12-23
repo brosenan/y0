@@ -180,6 +180,17 @@ int64_t neutrino_str_free(void *ptr) {
     return 0;
 }
 
+int64_t neutrino_str_cmp(void *a_ptr, void *b_ptr) {
+    NeutrinoStr *a = (NeutrinoStr *)a_ptr;
+    NeutrinoStr *b = (NeutrinoStr *)b_ptr;
+    int64_t min_len = (a->len < b->len) ? a->len : b->len;
+    int cmp = (min_len > 0) ? memcmp(a->data, b->data, (size_t)min_len) : 0;
+    int64_t res = (cmp != 0) ? (int64_t)cmp : (a->len - b->len);
+    neutrino_str_free(a_ptr);
+    neutrino_str_free(b_ptr);
+    return res;
+}
+
 void *neutrino_str_concat(void *a_ptr, void *b_ptr) {
     NeutrinoStr *a = (NeutrinoStr *)a_ptr;
     NeutrinoStr *b = (NeutrinoStr *)b_ptr;

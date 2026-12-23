@@ -46,6 +46,7 @@
             (d0-subst-kind k tenv term out)))
 
 (all [k tenv term] (d0-subst-kind k tenv term term))
+(all [tenv term] (d0-subst-kind :unknown tenv term [neutrino.builtin/void]))
 (all [tenv sym out]
      (d0-subst-kind :symbol tenv sym out) <-
      (d0-tenv-lookup tenv sym out))
@@ -301,12 +302,12 @@
 (fact (d0-op-class-info :times neutrino.cls/times "times" 2))
 (fact (d0-op-class-info :div neutrino.cls/div "div" 2))
 (fact (d0-op-class-info :eq neutrino.cls/eq "eq" 2))
-(fact (d0-op-class-info :ref-eq neutrino.cls/ref_eq "eq" 2))
+(fact (d0-op-class-info :ref-eq neutrino.cls/ref_eq "eq_ref" 2))
 (fact (d0-op-class-info :lt neutrino.cls/ord "lt" 2))
 (fact (d0-op-class-info :le neutrino.cls/ord "le" 2))
 (fact (d0-op-class-info :gt neutrino.cls/ord "gt" 2))
 (fact (d0-op-class-info :ge neutrino.cls/ord "ge" 2))
-(fact (d0-op-class-info :del neutrino.cls/delete "del" 1))
+(fact (d0-op-class-info :del neutrino.cls/delete "del" 2))
 
 (all [op-kw cpred mname-str arity concrete-t target]
      (d0-resolve-op-with-class op-kw cpred mname-str arity concrete-t target) <-
@@ -323,7 +324,14 @@
      (d0-op-inst-or-builtin [:ok rigids concrete-vars m-ptypes m-ret pats body]
                             op-kw dkey concrete-t
                             [:class-method dkey callee-tenv pats m-ptypes body m-ret]) <-
+     (d0-unify-op-sig op-kw concrete-t m-ptypes m-ret)
      (d0-zip-tenv rigids concrete-vars callee-tenv))
+
+(all [op-kw concrete-t m-ptypes m-ret] (d0-unify-op-sig op-kw concrete-t m-ptypes m-ret))
+(all [concrete-t m-ptypes m-ret]
+     (d0-unify-op-sig :del concrete-t m-ptypes m-ret) <-
+     (= m-ptypes [[neutrino.builtin/int64] concrete-t])
+     (= m-ret [neutrino.builtin/int64]))
 
 ;; Resolve invoke-once `![]` and invoke-many `[]` (lambda closure or custom user instance!).
 (all [input target] (d0-resolve-invoke input target ! "Cannot resolve invoke" input))

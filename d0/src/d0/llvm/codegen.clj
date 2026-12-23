@@ -25,6 +25,7 @@
    ["llvm" "deref_ptr"]   {:kind :java :class "llvm.ptr"}
    ["llvm" "str_len"]     {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "str_eq"]      {:kind :primitive :name 'd0.core/Bool}
+   ["llvm" "str_cmp"]     {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "str_concat"]  {:kind :primitive :name 'd0.core/String}
    ["llvm" "str_free"]    {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "print_str"]   {:kind :primitive :name 'd0.core/Int64}
@@ -902,6 +903,16 @@
             (emit! fb (format "%s = icmp ne i8 %s, 0" r r8))
             {:val r :ty :bool :terminated? false})))
 
+      "str_cmp"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[a b] args
+                r (fresh-reg! fb "scmp")]
+            (emit! fb (format "%s = call i64 @neutrino_str_cmp(ptr %s, ptr %s)"
+                              r (:val a) (:val b)))
+            {:val r :ty :i64 :terminated? false})))
+
       "str_concat"
       (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
         (if terminated?
@@ -1222,6 +1233,7 @@
     "declare ptr @neutrino_str_lit(ptr, i64)"
     "declare i64 @neutrino_str_len(ptr)"
     "declare i8 @neutrino_str_eq(ptr, ptr)"
+    "declare i64 @neutrino_str_cmp(ptr, ptr)"
     "declare ptr @neutrino_str_concat(ptr, ptr)"
     "declare i64 @neutrino_str_free(ptr)"
     "declare void @neutrino_print_str(ptr)"

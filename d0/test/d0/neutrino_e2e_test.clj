@@ -172,3 +172,147 @@
       assert first_of(swap(pair(\"ten\", 10))) == 10;
       assert len_and_drop([1, 2, 3, 4]) == 4;
       assert len_and_drop([\"a\", \"b\"]) == 2;") => :ok))
+
+(facts "Neutrino E2E (Type Classes): dispatch, operators, superclasses, tuples, and coinductive delete"
+  (fact "type classes, recursive instances, &T instances, and generic functions"
+    (assert-neutrino-passes!
+     "class T : named_type {
+          type_name(T) -> string;
+      }
+
+      instance int64 : named_type {
+          type_name(_) = \"int64\";
+      }
+
+      instance float64 : named_type {
+          type_name(_) = \"float64\";
+      }
+
+      instance list(T) : named_type where T : named_type, T : delete {
+          type_name(l) = case l {
+              [] => \"nil\";
+              [elem | _] => \"list(\" + type_name(elem) + \")\";
+          };
+      }
+
+      class T : ref_named {
+          ref_type_name(&T) -> string;
+      }
+
+      instance string : ref_named {
+          ref_type_name(_) = \"string\";
+      }
+
+      instance &T : named_type where T : ref_named {
+          type_name(r) = ref_type_name(r);
+      }
+
+      declare greet_type(string, T) -> string where T : named_type;
+      fn greet_type(greeting, obj) = greeting + \", \" + type_name(obj);
+
+      declare borrow_greet(string) -> string;
+      fn borrow_greet(s) = greet_type(\"hi\", &s) del s;
+
+      assert greet_type(\"hello\", 42) == \"hello, int64\";
+      assert greet_type(\"hello\", 3.14) == \"hello, float64\";
+      assert greet_type(\"hello\", [1, 2, 3]) == \"hello, list(int64)\";
+      assert greet_type(\"hello\", [[1], [2]]) == \"hello, list(list(int64))\";
+      assert borrow_greet(\"world\") == \"hi, string\";") => :ok)
+
+  (fact "custom operator instances (+, -, ==, ord, ref_eq, delete), string ord, and result(T)"
+    (assert-neutrino-passes!
+     "struct vec2 = vec2(int64, int64);
+
+      instance vec2 : plus {
+          (+)(vec2(x1, y1), vec2(x2, y2)) = vec2(x1 + x2, y1 + y2);
+      }
+      instance vec2 : minus {
+          (-)(vec2(x1, y1), vec2(x2, y2)) = vec2(x1 - x2, y1 - y2);
+      }
+      instance vec2 : eq {
+          (==)(vec2(x1, y1), vec2(x2, y2)) = x1 == x2 && y1 == y2;
+      }
+      instance vec2 : ref_eq {
+          eq_ref(&vec2(x1, y1), &vec2(x2, y2)) = *x1 == *x2 && *y1 == *y2;
+      }
+      instance vec2 : ord {
+          (<)(vec2(x1, y1), vec2(x2, y2)) = x1 + y1 < x2 + y2;
+          (<=)(vec2(x1, y1), vec2(x2, y2)) = x1 + y1 <= x2 + y2;
+          (>)(vec2(x1, y1), vec2(x2, y2)) = x1 + y1 > x2 + y2;
+          (>=)(vec2(x1, y1), vec2(x2, y2)) = x1 + y1 >= x2 + y2;
+      }
+
+      declare cmp_vec_refs(vec2, vec2) -> bool;
+      fn cmp_vec_refs(a, b) = (&a == &b) del a del b;
+
+      struct box_str = box_str(string);
+
+      assert vec2(1, 2) + vec2(3, 4) == vec2(4, 6);
+      assert vec2(10, 7) - vec2(3, 2) == vec2(7, 5);
+      assert vec2(1, 2) != vec2(1, 3);
+      assert vec2(1, 2) < vec2(2, 2) && vec2(1, 2) <= vec2(2, 1);
+      assert vec2(3, 4) > vec2(1, 2) && vec2(3, 4) >= vec2(4, 3);
+      assert cmp_vec_refs(vec2(5, 6), vec2(5, 6));
+      assert not cmp_vec_refs(vec2(5, 6), vec2(5, 7));
+      assert (99 del box_str(\"cleaned up\")) == 99;
+
+      assert \"apple\" < \"banana\";
+      assert \"apple\" <= \"apple\";
+      assert \"zebra\" > \"apple\";
+      assert \"zebra\" >= \"zebra\";
+
+      assert ok(42) == ok(42);
+      assert ok(\"a\") != error(\"a\");
+      assert error(\"boom\") == error(\"boom\");
+      assert (7 del ok(\"drop\")) == 7;
+      assert (8 del error(\"drop\")) == 8;") => :ok)
+
+  (fact "superclass constraints, method-local polymorphism, parametric tuple instances, and coinductive weird(A, B) delete"
+    (assert-neutrino-passes!
+     "class T : base_cls {
+          base_op(T) -> int64;
+      }
+      class T : sub_cls where T : base_cls {
+          sub_op(T) -> int64;
+      }
+      instance int64 : base_cls {
+          base_op(x) = x + 1;
+      }
+      instance int64 : sub_cls {
+          sub_op(x) = base_op(x) * 2;
+      }
+      declare use_sub(T) -> int64 where T : sub_cls, T : basic_type;
+      fn use_sub(x) = base_op(x) + sub_op(x);
+
+      class T : wrap {
+          pair_with(T, U) -> (T, U);
+      }
+      instance list(A) : wrap {
+          pair_with(xs, u) = (xs, u);
+      }
+
+      class T : show {
+          to_str(T) -> string;
+      }
+      instance int64 : show {
+          to_str(n) = if n == 0 { \"0\" } else { \"N\" };
+      }
+      instance string : show {
+          to_str(s) = s;
+      }
+      instance (A, B) : show where A : show, B : show {
+          to_str((a, b)) = \"(\" + to_str(a) + \",\" + to_str(b) + \")\";
+      }
+      instance (A, B, C) : show where A : show, B : show, C : show {
+          to_str((a, b, c)) = \"(\" + to_str(a) + \",\" + to_str(b) + \",\" + to_str(c) + \")\";
+      }
+
+      union weird(A, B) = w_nil | w_cons(A, weird(B, A));
+      declare drop_weird(weird(string, int64)) -> int64;
+      fn drop_weird(w) = 123 del w;
+
+      assert use_sub(5) == 18;
+      assert pair_with([1, 2], \"hi\") == ([1, 2], \"hi\");
+      assert to_str((0, \"hi\")) == \"(0,hi)\";
+      assert to_str((0, \"mid\", 1)) == \"(0,mid,N)\";
+      assert drop_weird(w_cons(\"a\", w_cons(1, w_cons(\"b\", w_nil)))) == 123;") => :ok))
