@@ -1,0 +1,428 @@
+(ns neutrino-d0
+  (:declare neutrino.builtin)
+  (:declare neutrino.cls)
+  (:require [neutrino :refer [eq-sym vec-concat make-fn-key parse-def-rest
+                              gen-to-rigid-syms basic-type-kind
+                              union-def union-opt has-user-struct-ctor has-user-union-opt
+                              d0-meta d0-inst-method d0-make-inst-dkey]]))
+
+;; # Neutrino D0 Compilation Query Predicates
+;;
+;; Pure query predicates invoked by `neutrino.d0` against the analyzed Neutrino
+;; `src-ps` to perform concrete type substitution, monomorphized function/method
+;; resolution, struct/union layout instantiation, and entry-point discovery.
+
+;; Zip rigid symbols and concrete types into `tenv = [[r0 c0] [r1 c1] ...]`.
+(all [rs cs out] (d0-zip-tenv rs cs out ! "Invalid tenv zip" rs cs))
+(all [r rs c cs rest]
+     (d0-zip-tenv [r & rs] [c & cs] [[r c] & rest]) <-
+     (d0-zip-tenv rs cs rest))
+(fact (d0-zip-tenv [] [] []))
+
+;; Look up a symbol in `tenv`.
+(all [tenv sym out] (d0-tenv-lookup tenv sym out ! "Invalid tenv" tenv))
+(all [r c rest sym out]
+     (d0-tenv-lookup [[r c] & rest] sym out) <-
+     (exist [same]
+            (eq-sym r sym same)
+            (d0-tenv-lookup-step same c rest sym out)))
+(all [sym] (d0-tenv-lookup [] sym sym))
+(all [same c rest sym out] (d0-tenv-lookup-step same c rest sym out ! "Invalid flag" same))
+(all [c rest sym] (d0-tenv-lookup-step :yes c rest sym c))
+(all [c rest sym out]
+     (d0-tenv-lookup-step :no c rest sym out) <-
+     (d0-tenv-lookup rest sym out))
+
+;; Substitute rigid/mrigid type variables in `raw-t` under `tenv`.
+(all [pair out] (d0-subst pair out ! "Invalid d0-subst input" pair))
+(all [tenv raw-t out]
+     (d0-subst [tenv raw-t] out) <-
+     (d0-subst-term tenv raw-t out))
+
+(all [tenv term out]
+     (d0-subst-term tenv term out) <-
+     (exist [k]
+            (inspect term k)
+            (d0-subst-kind k tenv term out)))
+
+(all [k tenv term] (d0-subst-kind k tenv term term))
+(all [tenv sym out]
+     (d0-subst-kind :symbol tenv sym out) <-
+     (d0-tenv-lookup tenv sym out))
+(all [tenv vec out]
+     (d0-subst-kind :vector tenv vec out) <-
+     (d0-subst-vec-head vec tenv out))
+
+(all [vec tenv out]
+     (d0-subst-vec-head vec tenv out) <-
+     (d0-subst-list vec tenv out))
+(all [a r caps lam tenv a' r' caps' clos']
+     (d0-subst-vec-head [neutrino.builtin/fn-once a r caps lam] tenv
+                        [neutrino.builtin/fn-once a' r' caps' clos']) <-
+     (d0-subst-term tenv a a')
+     (d0-subst-term tenv r r')
+     (d0-subst-list caps tenv caps')
+     (d0-wrap-clos lam tenv clos'))
+(all [a r caps lam tenv a' r' caps' clos']
+     (d0-subst-vec-head [neutrino.builtin/fn-many a r caps lam] tenv
+                        [neutrino.builtin/fn-many a' r' caps' clos']) <-
+     (d0-subst-term tenv a a')
+     (d0-subst-term tenv r r')
+     (d0-subst-list caps tenv caps')
+     (d0-wrap-clos lam tenv clos'))
+
+;; Preserve an already-wrapped closure's creator `tenv`; wrap raw lambda descriptors.
+(all [lam tenv] (d0-wrap-clos lam tenv [:clos lam tenv]))
+(all [inner saved-tenv _new-tenv]
+     (d0-wrap-clos [:clos inner saved-tenv] _new-tenv [:clos inner saved-tenv]))
+
+(all [xs tenv out] (d0-subst-list xs tenv out ! "Invalid type list" xs))
+(all [x xs tenv y ys]
+     (d0-subst-list [x & xs] tenv [y & ys]) <-
+     (d0-subst-term tenv x y)
+     (d0-subst-list xs tenv ys))
+(all [tenv] (d0-subst-list [] tenv []))
+
+(all [pair out] (d0-subst-list-node pair out ! "Invalid input" pair))
+(all [tenv ts out]
+     (d0-subst-list-node [tenv ts] out) <-
+     (d0-subst-list ts tenv out))
+
+;; Classify a concrete canonical Neutrino type for `neutrino.d0`.
+(all [t shape]
+     (d0-type-shape t shape) <-
+     (exist [canon targs meta-val]
+            (= t [canon & targs] ! "Cannot classify Neutrino type" t)
+            (d0-meta canon meta-val)
+            (d0-user-type-shape meta-val t canon targs shape)))
+(fact (d0-type-shape [neutrino.builtin/int64] [:prim-int64]))
+(fact (d0-type-shape [neutrino.builtin/float64] [:prim-float64]))
+(fact (d0-type-shape [neutrino.builtin/bool] [:prim-bool]))
+(fact (d0-type-shape [neutrino.builtin/string] [:prim-string]))
+(fact (d0-type-shape [neutrino.builtin/void] [:prim-void]))
+(fact (d0-type-shape [neutrino.builtin/io] [:prim-io]))
+(all [inner] (d0-type-shape [neutrino.builtin/ref inner] [:ref inner]))
+(all [elems] (d0-type-shape [neutrino.builtin/tuple & elems] [:tuple elems]))
+(all [a r cap-ts clos]
+     (d0-type-shape [neutrino.builtin/fn-once a r cap-ts clos]
+                    [:lam-once a r cap-ts clos]))
+(all [a r cap-ts clos]
+     (d0-type-shape [neutrino.builtin/fn-many a r cap-ts clos]
+                    [:lam-many a r cap-ts clos]))
+
+(all [meta-val u-t canon targs shape]
+     (d0-user-type-shape meta-val u-t canon targs shape ! "Invalid type meta" meta-val))
+(all [gtparams fields u-t canon targs inst-fields]
+     (d0-user-type-shape [:struct gtparams fields] u-t canon targs [:struct inst-fields]) <-
+     (replace-meta gtparams [gtparams fields] [targs inst-fields]))
+(all [u-t canon targs shape]
+     (d0-user-type-shape :none u-t canon targs shape) <-
+     (exist [is-enum]
+            (basic-type-kind u-t is-enum)
+            (d0-union-shape is-enum canon targs shape)))
+
+(all [is-enum canon targs shape]
+     (d0-union-shape is-enum canon targs shape ! "Invalid enum flag" is-enum))
+(all [canon targs]
+     (d0-union-shape :yes canon targs [:enum-union canon]))
+(all [canon targs inst-opts]
+     (d0-union-shape :no canon targs [:data-union canon inst-opts]) <-
+     (exist [gtparams opts raw-inst]
+            (union-def canon gtparams opts)
+            (replace-meta gtparams [gtparams opts] [targs raw-inst])
+            (d0-number-opts raw-inst [] inst-opts)))
+
+;; Attach 0-based integer tag index to each union option: `[idx arity fields]`.
+(all [opts cnt out] (d0-number-opts opts cnt out ! "Invalid union opts" opts))
+(all [_k _s arity fs rest cnt idx cnt' rest-out]
+     (d0-number-opts [[_k _s arity fs] & rest] cnt [[idx arity fs] & rest-out]) <-
+     (length cnt idx)
+     (vec-concat [:s] cnt cnt')
+     (d0-number-opts rest cnt' rest-out))
+(all [cnt] (d0-number-opts [] cnt []))
+
+;; Query a concrete union's numbered option descriptors (for `case`).
+(all [pair out] (d0-case-opts pair out ! "Invalid d0-case-opts input" pair))
+(all [scrut-t out]
+     (d0-case-opts [scrut-t] out) <-
+     (d0-case-opts-type scrut-t out))
+
+(all [scrut-t out]
+     (d0-case-opts-type scrut-t out) <-
+     (d0-case-opts-nonref scrut-t :no out))
+(all [inner out]
+     (d0-case-opts-type [neutrino.builtin/ref inner] out) <-
+     (d0-case-opts-nonref inner :yes out))
+
+(all [u-t is-ref out]
+     (d0-case-opts-nonref u-t is-ref out) <-
+     (exist [canon targs is-enum]
+            (= u-t [canon & targs] ! "Expected union type in case" u-t)
+            (basic-type-kind u-t is-enum)
+            (d0-case-opts-kind is-enum is-ref canon targs out)))
+
+(all [is-enum is-ref canon targs out]
+     (d0-case-opts-kind is-enum is-ref canon targs out ! "Invalid enum flag" is-enum))
+(all [is-ref canon targs out]
+     (d0-case-opts-kind :yes is-ref canon targs out) <-
+     (d0-case-enum-desc is-ref canon out))
+(all [is-ref canon out] (d0-case-enum-desc is-ref canon out ! "Invalid ref flag" is-ref))
+(all [canon] (d0-case-enum-desc :no canon [:case-enum-owned canon]))
+(all [canon] (d0-case-enum-desc :yes canon [:case-enum-ref canon]))
+(all [is-ref canon targs inst-opts]
+     (d0-case-opts-kind :no is-ref canon targs [:case-data is-ref canon inst-opts]) <-
+     (exist [gtparams opts raw-inst]
+            (union-def canon gtparams opts)
+            (replace-meta gtparams [gtparams opts] [targs raw-inst])
+            (d0-number-opts raw-inst [] inst-opts)))
+
+;; Resolve a function / constructor / method call under concrete `arg-ts` and `ret-t`.
+(all [input target] (d0-resolve-call input target ! "Cannot resolve call" input))
+(all [sym arg-ts ret-t target]
+     (d0-resolve-call [sym arg-ts ret-t] target) <-
+     (exist [arity key is-sc]
+            (length arg-ts arity)
+            (make-fn-key sym arity key)
+            (has-user-struct-ctor key is-sc)
+            (d0-resolve-call-sc is-sc key sym arity arg-ts ret-t target)))
+
+(all [flag key sym arity arg-ts ret-t target]
+     (d0-resolve-call-sc flag key sym arity arg-ts ret-t target ! "Invalid flag" flag))
+(all [key sym arity arg-ts ret-t]
+     (d0-resolve-call-sc :yes key sym arity arg-ts ret-t [:struct-ctor arg-ts]))
+(all [key sym arity arg-ts ret-t target]
+     (d0-resolve-call-sc :no key sym arity arg-ts ret-t target) <-
+     (exist [is-uo]
+            (has-user-union-opt key is-uo)
+            (d0-resolve-call-uo is-uo key sym arity arg-ts ret-t target)))
+
+(all [flag key sym arity arg-ts ret-t target]
+     (d0-resolve-call-uo flag key sym arity arg-ts ret-t target ! "Invalid flag" flag))
+(all [key sym arity arg-ts ret-t target]
+     (d0-resolve-call-uo :yes key sym arity arg-ts ret-t target) <-
+     (exist [canon _tp _fs idx is-enum]
+            (union-opt key canon _tp _fs idx)
+            (basic-type-kind ret-t is-enum)
+            (d0-resolve-uo-kind is-enum idx arg-ts target)))
+(all [key sym arity arg-ts ret-t target]
+     (d0-resolve-call-uo :no key sym arity arg-ts ret-t target) <-
+     (exist [meta-val]
+            (d0-meta key meta-val)
+            (d0-resolve-call-meta meta-val key sym arity arg-ts ret-t target)))
+
+(all [is-enum idx arg-ts target] (d0-resolve-uo-kind is-enum idx arg-ts target ! "Invalid flag" is-enum))
+(all [idx arg-ts] (d0-resolve-uo-kind :yes idx arg-ts [:union-enum-ctor idx]))
+(all [idx arg-ts] (d0-resolve-uo-kind :no idx arg-ts [:union-data-ctor idx arg-ts]))
+
+(all [meta-val key sym arity arg-ts ret-t target]
+     (d0-resolve-call-meta meta-val key sym arity arg-ts ret-t target ! "Invalid fn meta" meta-val))
+(all [gvars ptypes ret pat-nodes body key sym arity arg-ts ret-t callee-tenv]
+     (d0-resolve-call-meta [:user-fn gvars ptypes ret pat-nodes body]
+                           key sym arity arg-ts ret-t
+                           [:user-fn key callee-tenv pat-nodes arg-ts body ret-t]) <-
+     (exist [fresh-vars inst-ptypes inst-ret rigids]
+            (replace-meta gvars [gvars ptypes ret] [fresh-vars inst-ptypes inst-ret])
+            (= inst-ptypes arg-ts)
+            (= inst-ret ret-t)
+            (gen-to-rigid-syms gvars rigids)
+            (d0-zip-tenv rigids fresh-vars callee-tenv)))
+(all [cpred mname-str _a gself gcparams ptypes ret extra key sym arity arg-ts ret-t target]
+     (d0-resolve-call-meta [:class-method cpred mname-str _a gself gcparams ptypes ret extra]
+                           key sym arity arg-ts ret-t target) <-
+     (exist [head-vs all-vs fresh-vs recv-t aux-ts inst-ps inst-r]
+            (vec-concat [gself] gcparams head-vs)
+            (vec-concat head-vs extra all-vs)
+            (replace-meta all-vs
+                          [all-vs gself gcparams ptypes ret]
+                          [fresh-vs recv-t aux-ts inst-ps inst-r])
+            (= inst-ps arg-ts)
+            (= inst-r ret-t)
+            (d0-lookup-inst-method cpred recv-t mname-str arity arg-ts ret-t target)))
+(all [key sym arity arg-ts ret-t target]
+     (d0-resolve-call-meta :none key sym arity arg-ts ret-t target) <-
+     (exist [s]
+            (symbol-name sym s)
+            (d0-resolve-builtin s arity arg-ts ret-t target)))
+
+;; Look up an instance method for `(cpred, recv-t, mname-str, arity)`.
+(all [cpred recv-t mname-str arity arg-ts ret-t target]
+     (d0-lookup-inst-method cpred recv-t mname-str arity arg-ts ret-t target) <-
+     (exist [dkey aux res]
+            (d0-make-inst-dkey recv-t cpred mname-str arity dkey)
+            (d0-inst-method dkey recv-t aux res)
+            (d0-unpack-inst-method res dkey recv-t arg-ts ret-t target)))
+
+(all [res dkey recv-t arg-ts ret-t target]
+     (d0-unpack-inst-method res dkey recv-t arg-ts ret-t target
+                            ! "Missing instance method implementation for" dkey "on" recv-t))
+(all [rigids concrete-vars m-ptypes m-ret pats body dkey recv-t arg-ts ret-t callee-tenv]
+     (d0-unpack-inst-method [:ok rigids concrete-vars m-ptypes m-ret pats body]
+                            dkey recv-t arg-ts ret-t
+                            [:class-method dkey callee-tenv pats arg-ts body ret-t]) <-
+     (= m-ptypes arg-ts)
+     (= m-ret ret-t)
+     (d0-zip-tenv rigids concrete-vars callee-tenv))
+
+;; Built-in function / constructor resolution.
+(all [s arity arg-ts ret-t target]
+     (d0-resolve-builtin s arity arg-ts ret-t target ! "Unknown built-in function" s))
+(all [arg-ts ret-t] (d0-resolve-builtin "true" 0 arg-ts ret-t [:builtin-true]))
+(all [arg-ts ret-t] (d0-resolve-builtin "false" 0 arg-ts ret-t [:builtin-false]))
+(all [arg-ts ret-t] (d0-resolve-builtin "void" 0 arg-ts ret-t [:builtin-void]))
+(all [arg-ts ret-t] (d0-resolve-builtin "just" 1 arg-ts ret-t [:union-data-ctor 0 arg-ts]))
+(all [arg-ts ret-t] (d0-resolve-builtin "none" 0 arg-ts ret-t [:union-data-ctor 1 []]))
+(all [arg-ts ret-t] (d0-resolve-builtin "ok" 1 arg-ts ret-t [:union-data-ctor 0 arg-ts]))
+(all [arg-ts ret-t] (d0-resolve-builtin "error" 1 arg-ts ret-t [:union-data-ctor 1 arg-ts]))
+(all [arg-ts ret-t] (d0-resolve-builtin "strlen" 1 arg-ts ret-t [:builtin-strlen]))
+(all [arg-ts ret-t] (d0-resolve-builtin "strcat" 2 arg-ts ret-t [:builtin-strcat]))
+(all [arg-ts ret-t] (d0-resolve-builtin "int64_eq" 2 arg-ts ret-t [:builtin-i64-eq]))
+(all [arg-ts ret-t] (d0-resolve-builtin "float64_eq" 2 arg-ts ret-t [:builtin-f64-eq]))
+(all [arg-ts ret-t] (d0-resolve-builtin "string_eq" 2 arg-ts ret-t [:builtin-str-eq]))
+(all [arg-ts ret-t] (d0-resolve-builtin "int64_plus" 2 arg-ts ret-t [:builtin-i64-plus]))
+(all [arg-ts ret-t] (d0-resolve-builtin "float64_plus" 2 arg-ts ret-t [:builtin-f64-plus]))
+(all [arg-ts ret-t] (d0-resolve-builtin "int64_minus" 2 arg-ts ret-t [:builtin-i64-minus]))
+(all [arg-ts ret-t] (d0-resolve-builtin "float64_minus" 2 arg-ts ret-t [:builtin-f64-minus]))
+(all [arg-ts ret-t] (d0-resolve-builtin "io_print" 2 arg-ts ret-t [:builtin-io-print]))
+(all [arg-ts ret-t] (d0-resolve-builtin "io_input" 1 arg-ts ret-t [:builtin-io-input]))
+(all [t ret-t] (d0-resolve-builtin "eq_ref" 2 [[neutrino.builtin/ref t] [neutrino.builtin/ref t]] ret-t [:builtin-eq-ref t]))
+(all [t1 f ret-t] (d0-resolve-builtin "let" 2 [t1 f] ret-t [:builtin-let t1 f ret-t]))
+
+;; Resolve operator (checking user instance override first, then built-in).
+(all [input target] (d0-resolve-op input target ! "Cannot resolve operator" input))
+(all [op-kw concrete-t target]
+     (d0-resolve-op [op-kw concrete-t] target) <-
+     (exist [cpred mname-str arity]
+            (d0-op-class-info op-kw cpred mname-str arity)
+            (d0-resolve-op-with-class op-kw cpred mname-str arity concrete-t target)))
+
+(all [op-kw cpred mname-str arity] (d0-op-class-info op-kw cpred mname-str arity ! "Unknown op" op-kw))
+(fact (d0-op-class-info :plus neutrino.cls/plus "plus" 2))
+(fact (d0-op-class-info :minus neutrino.cls/minus "minus" 2))
+(fact (d0-op-class-info :times neutrino.cls/times "times" 2))
+(fact (d0-op-class-info :div neutrino.cls/div "div" 2))
+(fact (d0-op-class-info :eq neutrino.cls/eq "eq" 2))
+(fact (d0-op-class-info :ref-eq neutrino.cls/ref_eq "eq" 2))
+(fact (d0-op-class-info :lt neutrino.cls/ord "lt" 2))
+(fact (d0-op-class-info :le neutrino.cls/ord "le" 2))
+(fact (d0-op-class-info :gt neutrino.cls/ord "gt" 2))
+(fact (d0-op-class-info :ge neutrino.cls/ord "ge" 2))
+(fact (d0-op-class-info :del neutrino.cls/delete "del" 1))
+
+(all [op-kw cpred mname-str arity concrete-t target]
+     (d0-resolve-op-with-class op-kw cpred mname-str arity concrete-t target) <-
+     (exist [dkey aux res]
+            (d0-make-inst-dkey concrete-t cpred mname-str arity dkey)
+            (d0-inst-method dkey concrete-t aux res)
+            (d0-op-inst-or-builtin res op-kw dkey concrete-t target)))
+
+(all [res op-kw dkey concrete-t target]
+     (d0-op-inst-or-builtin res op-kw dkey concrete-t target ! "Invalid op res" res))
+(all [op-kw dkey concrete-t]
+     (d0-op-inst-or-builtin :none op-kw dkey concrete-t [:builtin-op op-kw concrete-t]))
+(all [rigids concrete-vars m-ptypes m-ret pats body op-kw dkey concrete-t callee-tenv]
+     (d0-op-inst-or-builtin [:ok rigids concrete-vars m-ptypes m-ret pats body]
+                            op-kw dkey concrete-t
+                            [:class-method dkey callee-tenv pats m-ptypes body m-ret]) <-
+     (d0-zip-tenv rigids concrete-vars callee-tenv))
+
+;; Resolve invoke-once `![]` and invoke-many `[]` (lambda closure or custom user instance!).
+(all [input target] (d0-resolve-invoke input target ! "Cannot resolve invoke" input))
+(all [f-t arg-t ret-t target]
+     (d0-resolve-invoke [:once f-t arg-t ret-t] target) <-
+     (d0-resolve-invoke-once f-t arg-t ret-t target))
+(all [f-t arg-t ret-t target]
+     (d0-resolve-invoke [:many f-t arg-t ret-t] target) <-
+     (d0-resolve-invoke-many f-t arg-t ret-t target))
+
+(all [f-t arg-t ret-t target]
+     (d0-resolve-invoke-once f-t arg-t ret-t target) <-
+     (d0-lookup-inst-method neutrino.cls/fn-once f-t "invoke-once" 2 [f-t arg-t] ret-t target))
+(all [a r cap-ts clos arg-t ret-t]
+     (d0-resolve-invoke-once [neutrino.builtin/fn-once a r cap-ts clos] arg-t ret-t
+                             [:invoke-lam-once a r cap-ts clos]))
+
+(all [f-t arg-t ret-t target]
+     (d0-resolve-invoke-many f-t arg-t ret-t target) <-
+     (d0-lookup-inst-method neutrino.cls/fn-many f-t "invoke-many" 2
+                            [[neutrino.builtin/ref f-t] arg-t] ret-t target))
+(all [a r cap-ts clos arg-t ret-t]
+     (d0-resolve-invoke-many [neutrino.builtin/fn-many a r cap-ts clos] arg-t ret-t
+                             [:invoke-lam-many a r cap-ts clos]))
+
+;; Extract ordered list of `[:assert_stmt expr]` from a compilation unit.
+(all [unit asserts] (d0-unit-asserts unit asserts ! "Expected compilation_unit, got" unit))
+(all [items asserts]
+     (d0-unit-asserts [:compilation_unit & items] asserts) <-
+     (d0-collect-asserts items asserts))
+
+(all [items asserts] (d0-collect-asserts items asserts ! "Invalid items" items))
+(all [item items asserts]
+     (d0-collect-asserts [item & items] asserts) <-
+     (d0-collect-assert-item item items asserts))
+(fact (d0-collect-asserts [] []))
+
+(all [item items asserts]
+     (d0-collect-assert-item item items asserts) <-
+     (d0-collect-asserts items asserts))
+(all [e items rest]
+     (d0-collect-assert-item [:assert_stmt e] items [e & rest]) <-
+     (d0-collect-asserts items rest))
+
+;; Find `fn main(w)` (arity 1) in a compilation unit, if defined.
+(all [unit info] (d0-unit-main unit info ! "Expected compilation_unit, got" unit))
+(all [items info]
+     (d0-unit-main [:compilation_unit & items] info) <-
+     (d0-find-main items info))
+
+(all [items info] (d0-find-main items info ! "No main(io) function defined in compilation unit"))
+(all [item items info]
+     (d0-find-main [item & items] info) <-
+     (d0-check-main-item item items info))
+
+(all [item items info]
+     (d0-check-main-item item items info) <-
+     (d0-find-main items info))
+(all [fname-node rest items info]
+     (d0-check-main-item [:fn_def fname-node & rest] items info) <-
+     (exist [s]
+            (d0-ident-name fname-node s)
+            (d0-match-main-name s fname-node rest items info)))
+
+(all [node s] (d0-ident-name node ""))
+(all [sym s] (d0-ident-name [:ident sym] s) <- (symbol-name sym s))
+
+(all [s fname-node rest items info]
+     (d0-match-main-name s fname-node rest items info) <-
+     (d0-find-main items info))
+(all [sym rest items pat-nodes body]
+     (d0-match-main-name "main" [:ident sym] rest items [:main-fn pat-nodes body]) <-
+     (parse-def-rest rest pat-nodes body))
+
+;; Identity helper for extracting empty `tenv = []` from any node.
+(all [x] (d0-empty-tenv x []))
+
+;; Return-type extractor for cyclic function body runner `[key callee-tenv ret-t]`.
+(all [input r] (fn-body-runner input r ! "Invalid fn-body-runner key" input))
+(all [key callee-tenv ret-t] (fn-body-runner [key callee-tenv ret-t] ret-t))
+
+;; Extract built-in `io` type `[neutrino.builtin/io]` for `run_main`.
+(all [x] (d0-io-type x [neutrino.builtin/io]))
+
+;; Wrap a concrete type `t` into `[neutrino.builtin/ref t]`.
+(all [t] (d0-wrap-ref t [neutrino.builtin/ref t]))
+
+;; Alias for `d0-type-shape` used by `+` dispatch (int64/float64/string).
+(all [t shape]
+     (d0-plus-dispatch t shape) <-
+     (d0-type-shape t shape))
+
+;; Resolve one `bind_stmt` step (`binder << { pat = rhs; rest... }`) to
+;; `[binder-target rhs-t lam-t]` so `neutrino.d0` can construct the continuation
+;; closure and call `binder(rhs, cont)`.
+(all [input info] (d0-bind-step-info input info ! "Invalid bind step" input))
+(all [binder-id rhs-t pat rest tenv step-ct target lam-t]
+     (d0-bind-step-info [binder-id rhs-t pat rest tenv step-ct] [target lam-t]) <-
+     (exist [binder-sym pat-t body-t cap-ts blam]
+            (= binder-id [:ident binder-sym])
+            (= lam-t [neutrino.builtin/fn-once pat-t body-t cap-ts [:clos [blam binder-id] tenv]])
+            (d0-resolve-call [binder-sym [rhs-t lam-t] step-ct] target)))

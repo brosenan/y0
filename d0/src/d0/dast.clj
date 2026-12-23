@@ -115,22 +115,40 @@
             matches-map))))
 
 (defn- find-src-pred-name
-  "Find a predicate name in `src-ps` with `arity` matching `trait-sym`
-  (exact qualified name first, then unqualified suffix)."
+  "Find a predicate name (symbol or string) in `src-ps` with `arity` matching
+  `trait-sym` (exact qualified name first, then unqualified suffix)."
   [src-ps trait-sym arity]
-  (let [exact (str trait-sym)
-        suffix (str "/" (name trait-sym))
-        plain (name trait-sym)]
+  (let [exact-sym trait-sym
+        exact-str (str trait-sym)
+        plain-sym (symbol (name trait-sym))
+        plain-str (name trait-sym)
+        suffix (str "/" plain-str)]
     (cond
-      (contains? src-ps {:name exact :arity arity}) exact
-      (contains? src-ps {:name plain :arity arity}) plain
+      (contains? src-ps {:name exact-sym :arity arity}) exact-sym
+      (contains? src-ps {:name exact-str :arity arity}) exact-str
+      (contains? src-ps {:name plain-sym :arity arity}) plain-sym
+      (contains? src-ps {:name plain-str :arity arity}) plain-str
       :else (some (fn [k]
                     (when (and (map? k)
                                (= (:arity k) arity)
-                               (string? (:name k))
-                               (str/ends-with? (:name k) suffix))
+                               (some? (:name k))
+                               (let [nm (str (:name k))]
+                                 (or (= nm plain-str)
+                                     (str/ends-with? nm suffix))))
                       (:name k)))
                   (keys src-ps)))))
+
+(defn- pred-name->symbol
+  "Convert a predicate name string like `\"/path/to/mod.y0/pred\"` into a symbol
+  splitting at the LAST `/` (matching y0's `edn_parser` qualified symbols)."
+  [pred-name]
+  (if (symbol? pred-name)
+    pred-name
+    (let [s (str pred-name)
+          idx (str/last-index-of s "/")]
+      (if (and idx (pos? idx))
+        (symbol (subs s 0 idx) (subs s (inc idx)))
+        (symbol s)))))
 
 (defn query-dast-match
   "Query the DAST `:matches` decoration on `ast-node` (falling back to querying
@@ -150,7 +168,7 @@
         (when src-ps
           (when-let [pred-name (find-src-pred-name src-ps trait-sym (inc trait-arity))]
             (let [vs (repeatedly trait-arity #(atom nil))
-                  goal (apply list (symbol pred-name) ast-node vs)
+                  goal (apply list (pred-name->symbol pred-name) ast-node vs)
                   res (satisfy-goal src-ps goal nil)]
               (when (contains? res :ok)
                 (let [rule-res (match-rule src-ps goal)

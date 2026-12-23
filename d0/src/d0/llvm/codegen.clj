@@ -736,9 +736,9 @@
         {:val (intern-sentinel! mod-state tag) :ty :ptr :terminated? false})
 
       "field_addr"
-      (let [[obj-form fname] arg-forms
-            _ (when-not (string? fname)
-                (throw (ex-info "llvm/field_addr requires a string field name" {:form form})))
+      (let [[obj-form fkey] arg-forms
+            _ (when-not (or (string? fkey) (integer? fkey))
+                (throw (ex-info "llvm/field_addr requires a string field name or integer index" {:form form})))
             obj-res (compile-expr obj-form ctx)]
         (if (:terminated? obj-res)
           obj-res
@@ -748,9 +748,11 @@
               (throw (ex-info (str "llvm/field_addr requires record pointer, got " obj-ty)
                               {:form form :obj-ty obj-ty})))
             (let [rec-info (get recs (second obj-ty))
-                  field (get-in rec-info [:field-map fname])
+                  field (if (integer? fkey)
+                          (nth (:fields rec-info) (int fkey) nil)
+                          (get-in rec-info [:field-map fkey]))
                   _ (when-not field
-                      (throw (ex-info (str "Unknown field " fname " on record " (second obj-ty))
+                      (throw (ex-info (str "Unknown field " fkey " on record " (second obj-ty))
                                       {:form form})))
                   gep (fresh-reg! fb "faddr")]
               (emit! fb (format "%s = getelementptr inbounds %s, ptr %s, i32 0, i32 %d"

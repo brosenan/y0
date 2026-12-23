@@ -438,6 +438,7 @@
                           (if (:ok part-res)
                             (let [{:keys [node-bindings val-params val-arg-exprs]} (:ok part-res)
                                   callee-nodes (merge (:captured-nodes impl)
+                                                      {'d0.core/this ast-node}
                                                       (zipmap (:tr-args impl) (:args dast-match))
                                                       pat-bindings
                                                       def-bindings
@@ -546,6 +547,48 @@
     (symbol (str ".-" field-name))
     (symbol (str "." field-name))))
 
+(defn- deforest-new-expr
+  "If `expr` (peeling off enclosing `clojure.core/let` forms) terminates in
+  `(new RecName a0 ... a_{n-1})` with `n` args, return `[flat-bindings args]`
+  so spliced tuple/struct construction avoids allocating a temporary
+  intermediate record (essential under no-GC LLVM and faster on JVM too)."
+  [expr n]
+  (loop [e expr
+         bindings []]
+    (cond
+      (and (seq? e) (= (first e) 'clojure.core/let) (= (count e) 3))
+      (recur (nth e 2) (into bindings (second e)))
+
+      (and (seq? e) (= (first e) 'new) (= (count (drop 2 e)) n))
+      [bindings (vec (drop 2 e))]
+
+      :else nil)))
+
+(defn- protect-prefix-against-suffix-bindings
+  "Ensure expressions in `prefix'` are evaluated before `suffix-bindings` and
+  cannot be captured by any local bound in `suffix-bindings`."
+  [prefix' prefix-types suffix-bindings state]
+  (if (or (empty? suffix-bindings) (empty? prefix'))
+    [[] prefix']
+    (let [bound-in-suffix (set (take-nth 2 suffix-bindings))]
+      (loop [ps prefix'
+             pts prefix-types
+             st state
+             pre-bs []
+             out-ps []]
+        (if (empty? ps)
+          [pre-bs out-ps]
+          (let [p (first ps)
+                pt (first pts)]
+            (if (or (number? p) (string? p) (boolean? p) (nil? p)
+                    (and (symbol? p) (not (contains? bound-in-suffix p))))
+              (recur (rest ps) (rest pts) st pre-bs (conj out-ps p))
+              (let [[tmp used'] (alloc-temp-name! "pre" st)
+                    tmp-b (cond-> tmp
+                            pt (ct/with-d0-type pt st))]
+                (recur (rest ps) (rest pts) (assoc st :used-names used')
+                       (conj pre-bs tmp-b p) (conj out-ps tmp))))))))))
+
 (defn- compile-spliced-args
   "Compile `args` (possibly ending with `d0.core/& suffix-expr`). Returns a
   status with `{:let-bindings [...] :args [...] :arg-types [...]}` where
@@ -578,12 +621,19 @@
                         n (count elems)]
                     (if (zero? n)
                       (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
-                        (let [[tmp used'] (alloc-temp-name! "rest" state)
-                              ref-tag (ct/d0-type->ref-tag suffix-type state)
-                              tmp-binding (-> tmp
-                                              (ct/with-tag ref-tag)
-                                              (ct/with-d0-type suffix-type state))]
-                          (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
+                      (let [[tmp used'] (alloc-temp-name! "rest" state)
+                            ref-tag (ct/d0-type->ref-tag suffix-type state)
+                            tmp-binding (-> tmp
+                                            (ct/with-tag ref-tag)
+                                            (ct/with-d0-type suffix-type state))]
+                        (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
+                               (if-let [[def-bs def-args] (when ct/*emit-d0-types*
+                                                            (deforest-new-expr suffix' n))]
+                                 (let [[pre-bs prefix''] (protect-prefix-against-suffix-bindings
+                                                          prefix' prefix-types def-bs (assoc state :used-names used'))]
+                                   (ok {:let-bindings (into pre-bs def-bs)
+                                        :args (into prefix'' def-args)
+                                        :arg-types (into prefix-types elems)}))
                                  (let [unpacked (mapv (fn [i elem-t]
                                                         (-> (list (symbol (str ".f" i)) tmp)
                                                             (ct/with-d0-type elem-t state)
@@ -592,12 +642,13 @@
                                                       (range n) elems)]
                                    (ok {:let-bindings [tmp-binding suffix']
                                         :args (into prefix' unpacked)
-                                        :arg-types (into prefix-types elems)}))))))
+                                        :arg-types (into prefix-types elems)})))))))
 
                   (and (= expected-kind :struct) (= (:kind suffix-type) :struct))
                   (let [fields (:fields suffix-type)
                         fnames (mapv :name fields)
-                        ftypes (mapv :type fields)]
+                        ftypes (mapv :type fields)
+                        n (count fnames)]
                     (if (empty? fnames)
                       (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                       (let [[tmp used'] (alloc-temp-name! "rest" state)
@@ -606,15 +657,22 @@
                                             (ct/with-tag ref-tag)
                                             (ct/with-d0-type suffix-type state))]
                         (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
-                               (let [unpacked (mapv (fn [fname ftype]
-                                                      (-> (list (field-access-sym fname) tmp)
-                                                          (ct/with-d0-type ftype state)
-                                                          (cond-> ct/*emit-d0-types*
-                                                            (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
-                                                    fnames ftypes)]
-                                 (ok {:let-bindings [tmp-binding suffix']
-                                      :args (into prefix' unpacked)
-                                      :arg-types (into prefix-types ftypes)}))))))
+                               (if-let [[def-bs def-args] (when ct/*emit-d0-types*
+                                                            (deforest-new-expr suffix' n))]
+                                 (let [[pre-bs prefix''] (protect-prefix-against-suffix-bindings
+                                                          prefix' prefix-types def-bs (assoc state :used-names used'))]
+                                   (ok {:let-bindings (into pre-bs def-bs)
+                                        :args (into prefix'' def-args)
+                                        :arg-types (into prefix-types ftypes)}))
+                                 (let [unpacked (mapv (fn [fname ftype]
+                                                        (-> (list (field-access-sym fname) tmp)
+                                                            (ct/with-d0-type ftype state)
+                                                            (cond-> ct/*emit-d0-types*
+                                                              (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
+                                                      fnames ftypes)]
+                                   (ok {:let-bindings [tmp-binding suffix']
+                                        :args (into prefix' unpacked)
+                                        :arg-types (into prefix-types ftypes)})))))))
 
                   (and (= expected-kind :struct) (= (:kind suffix-type) :tuple))
                   (let [elems (:elements suffix-type)
@@ -627,15 +685,22 @@
                                             (ct/with-tag ref-tag)
                                             (ct/with-d0-type suffix-type state))]
                         (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
-                               (let [unpacked (mapv (fn [i elem-t]
-                                                      (-> (list (symbol (str ".f" i)) tmp)
-                                                          (ct/with-d0-type elem-t state)
-                                                          (cond-> ct/*emit-d0-types*
-                                                            (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
-                                                    (range n) elems)]
-                                 (ok {:let-bindings [tmp-binding suffix']
-                                      :args (into prefix' unpacked)
-                                      :arg-types (into prefix-types elems)}))))))
+                               (if-let [[def-bs def-args] (when ct/*emit-d0-types*
+                                                            (deforest-new-expr suffix' n))]
+                                 (let [[pre-bs prefix''] (protect-prefix-against-suffix-bindings
+                                                          prefix' prefix-types def-bs (assoc state :used-names used'))]
+                                   (ok {:let-bindings (into pre-bs def-bs)
+                                        :args (into prefix'' def-args)
+                                        :arg-types (into prefix-types elems)}))
+                                 (let [unpacked (mapv (fn [i elem-t]
+                                                        (-> (list (symbol (str ".f" i)) tmp)
+                                                            (ct/with-d0-type elem-t state)
+                                                            (cond-> ct/*emit-d0-types*
+                                                              (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
+                                                      (range n) elems)]
+                                   (ok {:let-bindings [tmp-binding suffix']
+                                        :args (into prefix' unpacked)
+                                        :arg-types (into prefix-types elems)})))))))
 
                   :else
                   {:err ["Incompatible type after &: expected" expected-kind
@@ -1007,6 +1072,7 @@
                    ;; outline this frame into a recursive Clojure function.
                    :else
                    (let [callee-nodes (merge (:captured-nodes impl)
+                                             {'d0.core/this ast-node}
                                              (zipmap (:tr-args impl) (:args dast-match))
                                              pat-bindings
                                              def-bindings

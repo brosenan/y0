@@ -1,0 +1,1749 @@
+;; Dynamic semantics for Neutrino, written in D0 targeting LLVM IR (no GC).
+;;
+;; Compiles Neutrino programs via D0 static monomorphization + explicit linear
+;; memory management (`new` for heap allocation, `llvm/free` / `llvm/str_free`
+;; for deallocation, global `llvm/sentinel` for nullary union variants, stack
+;; `llvm/box_*` and `llvm/field_addr` for `&` references, and `recur` for tail
+;; recursion).
+
+(ns neutrino
+  (:declare neutrino.builtin))
+
+;; ============================================================================
+;; 1. Trait Declarations (all declared upfront in dependency order)
+;; ============================================================================
+
+;; Classify a concrete Neutrino canonical type into a shape descriptor.
+(deftrait d0-type-shape [shape]
+  (decltype RunType)
+  (declmethod box-local [(RunType this)] (java "llvm.ptr"))
+  (declmethod deref-ptr [(java "llvm.ptr")] (RunType this))
+  (declmethod extract-ref-field [(java "java.lang.Object") Node] (java "llvm.ptr"))
+  (declmethod delete-val [(RunType this)] Int64)
+  (declmethod eq-vals [(RunType this) (RunType this)] Bool)
+  (declmethod ref-eq-vals [(java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod direct-delete [(RunType this)] Int64)
+  (declmethod direct-eq [(RunType this) (RunType this)] Bool)
+  (declmethod direct-ref-eq [(java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod bind-struct-pat [Node (RunType this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-ref-struct-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-tuple-pat [Node (RunType this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-ref-tuple-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod build-lambda-val [Node] (RunType this)))
+
+;; Shape-level type mapping and value operations.
+(deftrait shape-ops []
+  (decltype ShapeRunType)
+  (declmethod shape-box [(ShapeRunType this)] (java "llvm.ptr"))
+  (declmethod shape-deref [(java "llvm.ptr")] (ShapeRunType this))
+  (declmethod shape-ref-field [(java "java.lang.Object") Node] (java "llvm.ptr"))
+  (declmethod shape-delete [Node (ShapeRunType this)] Int64)
+  (declmethod shape-eq [Node (ShapeRunType this) (ShapeRunType this)] Bool)
+  (declmethod shape-ref-eq [Node (java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod shape-bind-struct [Node (ShapeRunType this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod shape-bind-ref-struct [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod shape-bind-tuple [Node (ShapeRunType this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod shape-bind-ref-tuple [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod shape-build-lambda [Node] (ShapeRunType this)))
+
+;; Fold a vector of concrete Neutrino types into a D0 `(tuple ...)`.
+(deftrait fields-tuple []
+  (decltype FieldsTuple)
+  (declmethod narrow-as-tuple [(java "llvm.ptr")] (FieldsTuple this))
+  (declmethod delete-tuple-fields [(java "java.lang.Object") Node] Int64)
+  (declmethod eq-tuple-fields [(java "java.lang.Object") (java "java.lang.Object") Node] Bool)
+  (declmethod ref-eq-tuple-fields [(java "java.lang.Object") (java "java.lang.Object") Node] Bool)
+  (declmethod eval-typed-tuple [Node Node] (FieldsTuple this))
+  (declmethod eval-caps-tuple [Node] (FieldsTuple this)))
+
+;; Optional fields tuple: `[]` -> `Int64` (zero heap alloc!), `[t & ts]` -> `(FieldsTuple ...)`.
+(deftrait opt-fields-tuple []
+  (decltype OptFieldsTuple)
+  (declmethod box-opt [(OptFieldsTuple this)] (java "llvm.ptr"))
+  (declmethod ref-field-opt [(java "java.lang.Object") Node] (java "llvm.ptr"))
+  (declmethod delete-opt [(OptFieldsTuple this)] Int64)
+  (declmethod eq-opt [(OptFieldsTuple this) (OptFieldsTuple this)] Bool)
+  (declmethod ref-eq-opt [(java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod construct-struct [Node Node] (OptFieldsTuple this))
+  (declmethod bind-opt-struct-pat [Node (OptFieldsTuple this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-opt-ref-struct-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod pack-opt-caps [Node] (OptFieldsTuple this))
+  (declmethod unpack-owned-caps [Node (OptFieldsTuple this) (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unpack-ref-caps [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Tagged union variant record: `(tuple Int64 & (FieldsTuple fs))` (tag at slot 0).
+(deftrait variant-tuple []
+  (decltype VariantTuple)
+  (declmethod narrow-variant [(java "llvm.ptr")] (VariantTuple this))
+  (declmethod construct-variant [Node Node Node] (java "llvm.ptr")))
+
+;; Compile-time 0-based integer slot counter: `[]` -> 0, `[:s prev]` -> 1 + prev.
+(deftrait slot-counter []
+  (declconst slot-num))
+
+;; Extract empty type environment `[]` from any node.
+(deftrait d0-empty-tenv [empty-env]
+  (declmethod start-asserts [Node] Int64)
+  (declmethod start-main [Node Int64] Int64))
+
+;; Extract `[neutrino.builtin/io]` type node.
+(deftrait d0-io-type [io-t]
+  (declmethod bind-main-pat-typed [Node Int64 Node] Int64))
+
+;; Wrap a concrete type `t` into `[neutrino.builtin/ref t]`.
+(deftrait d0-wrap-ref [ref-t]
+  (declmethod bind-ref-field-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Extract all `[:assert_stmt e]` expressions from a compilation unit.
+(deftrait d0-unit-asserts [asserts]
+  (declmethod run-unit-asserts [Node] Int64))
+
+(deftrait assert-list []
+  (declmethod exec-asserts [Node Node] Int64))
+
+;; Find `fn main(w)` in a compilation unit.
+(deftrait d0-unit-main [main-info]
+  (declmethod run-unit-main [Node Int64] Int64))
+
+(deftrait main-fn-dispatch []
+  (declmethod exec-main-fn [Node Int64] Int64))
+
+(deftrait main-pat-one []
+  (declmethod bind-main-pat [Int64 Node Node] Int64))
+
+;; Substitute rigid/mrigid type vars in `raw-t` under `tenv` (`(node tenv raw-t)`).
+(deftrait d0-subst [concrete-t]
+  (decltype SubstRunType)
+  (declmethod eval-typed-expr [Node Node] (RunType concrete-t))
+  (declmethod eval-ref-target [Node Node] (java "llvm.ptr"))
+  (declmethod eval-case-on [Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-bin-op-l [Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-un-op [Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-del-rhs [Node Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod eval-call-with-ret [Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-invoke-with-ft [Node Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-invoke-with-at [Node Node Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-bind-with-rt [Node Node Node Node Node Node] (java "java.lang.Object")))
+
+;; Substitute a list of raw types under `tenv` (`(node tenv ts)`).
+(deftrait d0-subst-list-node [concrete-ts]
+  (declmethod dispatch-call-with-types [Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait expr-list-head []
+  (declmethod eval-head-for-tuple [Node Node Node] (java "java.lang.Object")))
+
+(deftrait cap-list-head []
+  (declmethod eval-head-cap [Node Node] (java "java.lang.Object")))
+
+(deftrait union-variant-builder []
+  (declmethod build-union-variant [Node Node Node] (java "llvm.ptr")))
+
+(deftrait case-ref-flag []
+  (declmethod bind-case-branch [Node (java "llvm.ptr") Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait bind-lam-ops []
+  (declmethod build-bind-lam-caps [Node] (java "java.lang.Object"))
+  (declmethod run-bind-lam-once [Node Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait invoke-kind-dispatch []
+  (declmethod dispatch-invoke-kind [Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait invoke-many-unwrap []
+  (declmethod dispatch-invoke-many-inner [Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait d0-bind-step-info [bind-info]
+  (declmethod exec-bind-step [Node Node Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait bind-step-pair []
+  (declmethod run-bind-step-pair [Node Node Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait bind-target-invoke []
+  (declmethod invoke-bind-target [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Union option list operations (for auto-`delete`, built-in `eq`, and `ref_eq`).
+(deftrait union-opts-ops []
+  (declmethod delete-union-opts [Int64 (java "llvm.ptr")] Int64)
+  (declmethod eq-union-opts [Int64 (java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod ref-eq-union-opts [Int64 (java "llvm.ptr") (java "llvm.ptr")] Bool))
+
+(deftrait union-one-opt []
+  (declmethod delete-one-opt [Int64 (java "llvm.ptr") Int64] Int64)
+  (declmethod eq-one-opt [Int64 (java "llvm.ptr") (java "llvm.ptr") Bool] Bool)
+  (declmethod ref-eq-one-opt [Int64 (java "llvm.ptr") (java "llvm.ptr") Bool] Bool))
+
+(deftrait variant-field-ops []
+  (declmethod delete-variant-fields [(java "llvm.ptr")] Int64)
+  (declmethod eq-variant-fields [(java "llvm.ptr") (java "llvm.ptr")] Bool)
+  (declmethod ref-eq-variant-fields [(java "llvm.ptr") (java "llvm.ptr")] Bool))
+
+;; Single-method local variable trait (guaranteed lambda-lifting & `recur` in D0!).
+(deftrait neut-var []
+  (declmethod get-var [] (java "java.lang.Object")))
+
+;; Check whether an identifier in a pattern is a 0-arity constructor (`:no` vs `[:struct ...]`).
+(deftrait is-ctor0 [kind]
+  (declmethod bind-ident-kind [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait ident-pat-kind []
+  (declmethod apply-ident-pat [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Read static expression type `raw-t` directly from AST node's `:matches`.
+(deftrait d0-expr-t [raw-t]
+  (declmethod eval-e [Node] (java "java.lang.Object"))
+  (declmethod eval-ref-e [Node] (java "llvm.ptr"))
+  (declmethod eval-case-scrut [Node Node] (java "java.lang.Object"))
+  (declmethod eval-bin-lhs [Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-un-arg [Node Node] (java "java.lang.Object"))
+  (declmethod eval-del-arg [Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod eval-invoke-ft [Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-invoke-at [Node Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-bind-rhs-t [Node Node Node Node Node] (java "java.lang.Object")))
+
+;; Read static call `[sig-ps ret-t]` directly from `[:call_expr ...]`'s `:matches`.
+(deftrait d0-call-types [call-ts]
+  (declmethod eval-call-node [Node Node Node] (java "java.lang.Object")))
+
+(deftrait call-types-pair []
+  (declmethod resolve-call-types [Node Node Node] (java "java.lang.Object")))
+
+;; Read `:local` vs `:call0` directly from `[:ident sym]`'s `:matches`.
+(deftrait d0-ident-kind [kind]
+  (declmethod eval-ident-node [Node Node Node] (java "java.lang.Object")))
+
+(deftrait ident-kind-dispatch []
+  (declmethod dispatch-ident [Node Node Node] (java "java.lang.Object")))
+
+;; Read desugared pipe AST directly from `[:pipe lhs rhs]`'s `:matches`.
+(deftrait d0-pipe-desug [desug]
+  (declmethod eval-pipe-node [Node] (java "java.lang.Object")))
+
+;; Core expression evaluation dispatch on AST shape.
+(deftrait expr-eval []
+  (declmethod eval-ast [Node Node] (java "java.lang.Object")))
+
+;; Extract identifier symbol from `[:ident sym]`.
+(deftrait ident-sym-extract []
+  (declmethod call-with-ident [Node Node Node Node] (java "java.lang.Object")))
+
+;; Unwrap optional `[[:arg_list & args]]` / `[[:pat_list & pats]]`.
+(deftrait opt-arg-list []
+  (declmethod unwrap-opt-args [Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait arg-list-node []
+  (declmethod unwrap-arg-list [Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait opt-pat-list []
+  (declmethod unwrap-struct-pats [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unwrap-ref-struct-pats [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unwrap-case-pats [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unwrap-ref-case-pats [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait pat-list-node []
+  (declmethod unpack-struct-pats [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unpack-ref-struct-pats [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unpack-case-pats [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unpack-ref-case-pats [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Call target resolution (`d0-resolve-call` in `neutrino_d0.y0`).
+(deftrait d0-resolve-call [target]
+  (declmethod invoke-call-target [Node Node] (java "java.lang.Object")))
+
+(deftrait call-target-dispatch []
+  (declmethod exec-call-target [Node Node] (java "java.lang.Object")))
+
+;; Helper to evaluate 1-arg or 2-arg built-in call arguments.
+(deftrait builtin-args-eval []
+  (declmethod eval-arg-1 [Node] (java "java.lang.Object"))
+  (declmethod eval-2-op [Node Node] (java "java.lang.Object")))
+
+(deftrait builtin-2-kind []
+  (declmethod apply-builtin-2 [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Operator resolution (`d0-resolve-op` in `neutrino_d0.y0`).
+(deftrait d0-resolve-op [target]
+  (declmethod apply-resolved-op [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod apply-resolved-del [(java "java.lang.Object")] Int64)
+  (declmethod apply-resolved-eq [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod apply-resolved-ref-eq [(java "llvm.ptr") (java "llvm.ptr")] Bool))
+
+(deftrait op-target-dispatch []
+  (declmethod exec-op-target [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod exec-del-target [(java "java.lang.Object")] Int64)
+  (declmethod exec-eq-target [(java "java.lang.Object") (java "java.lang.Object")] Bool)
+  (declmethod exec-ref-eq-target [(java "llvm.ptr") (java "llvm.ptr")] Bool))
+
+(deftrait builtin-op-dispatch []
+  (declmethod exec-builtin-op [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait plus-shape-op []
+  (declmethod exec-plus-shape [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait d0-plus-dispatch [shape]
+  (declmethod exec-builtin-plus [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Cyclic boundary for user functions & type-class instance methods!
+;; Receiver is `(node fn-key callee-tenv ret-t)`, guaranteeing distinct
+;; monomorphized `defn`s per `(fn-key, callee-tenv)` and automatic `recur`!
+(deftrait fn-body-runner [ret-t]
+  (declmethod run-fn-body [Node Node] (RunType ret-t)))
+
+;; Evaluate all call arguments in caller's scope FIRST, then bind callee patterns, then run `cont`.
+(deftrait fn-arg-binder []
+  (declmethod eval-and-bind-args [Node Node Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait head-arg-bind []
+  (declmethod bind-head-arg [Node (java "java.lang.Object") Node Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait head-arg-type-bind []
+  (declmethod bind-head-arg-type [Node Node (java "java.lang.Object") Node Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Bind 1 or 2 already-evaluated values to a pattern list (for operators & invokes).
+(deftrait direct-val-binder []
+  (declmethod bind-one-val [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-two-vals [Node (java "java.lang.Object") (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait direct-type-unpack []
+  (declmethod bind-first-val-type [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-two-val-types [Node Node (java "java.lang.Object") (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Pattern destructuring and variable binding (owned and `&ref`, call-by-name `cont`!).
+(deftrait pat-binder []
+  (declmethod bind-one-pat [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-one-ref-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait unwrap-ref-type []
+  (declmethod bind-ref-pat-inner [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod box-ref-target [Node] (java "llvm.ptr")))
+
+;; Bind a list of patterns to fields `slot..n-1` of a heap record (owned frees `rec` after extracting!).
+(deftrait field-pat-list []
+  (declmethod bind-owned-fields [Node (java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-ref-fields [Node (java "llvm.ptr") Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait field-type-head []
+  (declmethod bind-owned-field-head [Node Node (java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-ref-field-head [Node Node (java "llvm.ptr") Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; Case expression dispatch (`d0-case-opts` in `neutrino_d0.y0`).
+(deftrait d0-case-opts [desc]
+  (declmethod dispatch-case [(java "java.lang.Object") Node Node] (java "java.lang.Object")))
+
+(deftrait case-desc-dispatch []
+  (declmethod exec-case-desc [(java "java.lang.Object") Node Node] (java "java.lang.Object")))
+
+(deftrait case-branch-list []
+  (declmethod exec-enum-branches [Int64 Node Node] (java "java.lang.Object"))
+  (declmethod exec-data-branches [Int64 (java "llvm.ptr") Node Node Node] (java "java.lang.Object")))
+
+(deftrait case-branch-one []
+  (declmethod exec-one-enum-branch [Int64 Node Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod exec-last-enum-branch [Node] (java "java.lang.Object"))
+  (declmethod exec-one-data-branch [Int64 (java "llvm.ptr") Node Node Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod exec-last-data-branch [(java "llvm.ptr") Node Node Node] (java "java.lang.Object")))
+
+(deftrait case-opt-list-head []
+  (declmethod dispatch-data-branch [Int64 (java "llvm.ptr") Node Node Node Node] (java "java.lang.Object"))
+  (declmethod dispatch-last-data-branch [(java "llvm.ptr") Node Node Node] (java "java.lang.Object")))
+
+(deftrait case-opt-unpack []
+  (declmethod unpack-case-opt [Int64 (java "llvm.ptr") Node Node Node Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod unpack-last-case-opt [(java "llvm.ptr") Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait case-data-bind []
+  (declmethod bind-case-owned [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-case-ref [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait case-pat-extract []
+  (declmethod extract-case-pat-owned [Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod extract-case-pat-ref [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+;; List & tuple helpers.
+(deftrait list-elem-extract []
+  (declmethod eval-list-cons-elem [Node Node Node] (java "llvm.ptr"))
+  (declmethod eval-list-lit-typed [Node Node] (java "llvm.ptr")))
+
+(deftrait list-lit-elems []
+  (declmethod eval-list-lit [Node Node] (java "llvm.ptr")))
+
+(deftrait tuple-ctor-helper []
+  (declmethod construct-tuple [Node Node] (RunType this)))
+
+;; Reference target unwrapper (`&x`, `&(x)`).
+(deftrait ref-target-node []
+  (declmethod read-ref-target [] (java "java.lang.Object")))
+
+;; Lambda & bind (`<<`) support traits.
+(deftrait d0-resolve-invoke [target]
+  (declmethod exec-resolved-invoke [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait invoke-target-dispatch []
+  (declmethod run-invoke-target [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait clos-wrapper []
+  (declmethod build-clos-record [Node Node] (java "java.lang.Object"))
+  (declmethod call-clos-once [Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod call-clos-many [Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait lam-desc-ops []
+  (declmethod build-lam-caps [Node] (java "java.lang.Object"))
+  (declmethod run-lam-once [Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod run-lam-many [Node Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait cap-syms-bind []
+  (declmethod bind-cap-syms-owned [(java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod bind-cap-syms-ref [(java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait bind-stmts-runner []
+  (declmethod eval-bind-chain [Node Node Node Node] (java "java.lang.Object")))
+
+(deftrait bind-rest-dispatch []
+  (declmethod eval-bind-rest [Node Node] (java "java.lang.Object")))
+
+;; ============================================================================
+;; 2. Slot Counter & Entry Point Implementations
+;; ============================================================================
+
+(impl [] (slot-counter) []
+  (defconst slot-num 0))
+
+(impl [prev] (slot-counter) [:s prev]
+  (defconst slot-num (+ 1 (slot-num prev))))
+
+(impl [empty-env u] (d0-empty-tenv empty-env) u
+  (defmethod start-asserts [unit]
+    (run-unit-asserts unit empty-env))
+  (defmethod start-main [unit world]
+    (run-unit-main unit empty-env world)))
+
+(impl [io-t u] (d0-io-type io-t) u
+  (defmethod bind-main-pat-typed [p world body]
+    (bind-one-pat p io-t world (eval-e body (node)))))
+
+(impl [ref-t t] (d0-wrap-ref ref-t) t
+  (defmethod bind-ref-field-pat [p fp cont]
+    (bind-one-pat p ref-t fp cont)))
+
+(impl [asserts u] (d0-unit-asserts asserts) u
+  (defmethod run-unit-asserts [tenv]
+    (exec-asserts asserts tenv (node :s (node)))))
+
+(impl [e es] (assert-list) [e & es]
+  (defmethod exec-asserts [tenv idx]
+    (let [ok (eval-e e tenv)
+          _ (call "llvm" "assert_true" ok (slot-num idx))]
+      (exec-asserts es tenv (node :s idx)))))
+
+(impl [] (assert-list) []
+  (defmethod exec-asserts [tenv idx] 0))
+
+(impl [main-info u] (d0-unit-main main-info) u
+  (defmethod run-unit-main [tenv world]
+    (exec-main-fn main-info tenv world)))
+
+(impl [pats body] (main-fn-dispatch) [:main-fn pats body]
+  (defmethod exec-main-fn [tenv world]
+    (bind-main-pat pats world tenv body)))
+
+(impl [p] (main-pat-one) [p]
+  (defmethod bind-main-pat [world tenv body]
+    (bind-main-pat-typed body p world body)))
+
+;; ============================================================================
+;; 3. Concrete Type Mapping & Shape Operations
+;; ============================================================================
+
+(impl [t shape] (d0-type-shape shape) t
+  (deftype RunType (ShapeRunType shape))
+  (defmethod box-local [val]
+    (shape-box shape val))
+  (defmethod deref-ptr [p]
+    (shape-deref shape p))
+  (defmethod extract-ref-field [rec slot]
+    (shape-ref-field shape rec slot))
+  (defmethod delete-val [val]
+    (apply-resolved-del (node :del t) val))
+  (defmethod eq-vals [a b]
+    (apply-resolved-eq (node :eq t) a b))
+  (defmethod ref-eq-vals [a b]
+    (apply-resolved-ref-eq (node :ref-eq t) a b))
+  (defmethod direct-delete [val]
+    (shape-delete shape t val))
+  (defmethod direct-eq [a b]
+    (shape-eq shape t a b))
+  (defmethod direct-ref-eq [a b]
+    (shape-ref-eq shape t a b))
+  (defmethod bind-struct-pat [pats val cont]
+    (shape-bind-struct shape pats val cont))
+  (defmethod bind-ref-struct-pat [pats ptr cont]
+    (shape-bind-ref-struct shape pats ptr cont))
+  (defmethod bind-tuple-pat [pats val cont]
+    (shape-bind-tuple shape pats val cont))
+  (defmethod bind-ref-tuple-pat [pats ptr cont]
+    (shape-bind-ref-tuple shape pats ptr cont))
+  (defmethod build-lambda-val [tenv]
+    (shape-build-lambda shape tenv)))
+
+;; Primitives
+(impl [] (shape-ops) [:prim-int64]
+  (deftype ShapeRunType Int64)
+  (defmethod shape-box [v] (call "llvm" "box_i64" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] (= a b))
+  (defmethod shape-ref-eq [t a b] (= (call "llvm" "deref_i64" a) (call "llvm" "deref_i64" b)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0))
+
+(impl [] (shape-ops) [:prim-float64]
+  (deftype ShapeRunType Float64)
+  (defmethod shape-box [v] (call "llvm" "box_f64" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_f64" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] (= a b))
+  (defmethod shape-ref-eq [t a b] (= (call "llvm" "deref_f64" a) (call "llvm" "deref_f64" b)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0.0))
+
+(impl [] (shape-ops) [:prim-bool]
+  (deftype ShapeRunType Bool)
+  (defmethod shape-box [v] (call "llvm" "box_bool" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_bool" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] (= a b))
+  (defmethod shape-ref-eq [t a b] (= (call "llvm" "deref_bool" a) (call "llvm" "deref_bool" b)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] false))
+
+(impl [] (shape-ops) [:prim-string]
+  (deftype ShapeRunType String)
+  (defmethod shape-box [v] (call "llvm" "as_ptr" v))
+  (defmethod shape-deref [p] (call "llvm" "as_ptr" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "as_ptr" (get rec (slot-num slot))))
+  (defmethod shape-delete [t v] (call "llvm" "str_free" v))
+  (defmethod shape-eq [t a b]
+    (let [res (call "llvm" "str_eq" a b)
+          _1 (call "llvm" "str_free" a)
+          _2 (call "llvm" "str_free" b)]
+      res))
+  (defmethod shape-ref-eq [t a b] (call "llvm" "str_eq" a b))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] ""))
+
+(impl [] (shape-ops) [:prim-void]
+  (deftype ShapeRunType Int64)
+  (defmethod shape-box [v] (call "llvm" "box_i64" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] true)
+  (defmethod shape-ref-eq [t a b] true)
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0))
+
+(impl [] (shape-ops) [:prim-io]
+  (deftype ShapeRunType Int64)
+  (defmethod shape-box [v] (call "llvm" "box_i64" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] true)
+  (defmethod shape-ref-eq [t a b] true)
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0))
+
+;; Reference `&T`
+(impl [inner] (shape-ops) [:ref inner]
+  (deftype ShapeRunType (java "llvm.ptr"))
+  (defmethod shape-box [v] (call "llvm" "box_ptr" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_ptr" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] (ref-eq-vals inner a b))
+  (defmethod shape-ref-eq [t a b] (ref-eq-vals inner (call "llvm" "deref_ptr" a) (call "llvm" "deref_ptr" b)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr")))
+
+;; Tuple `(T0, T1, ...)`
+(impl [elems] (shape-ops) [:tuple elems]
+  (deftype ShapeRunType (FieldsTuple elems))
+  (defmethod shape-box [v] (call "llvm" "as_ptr" v))
+  (defmethod shape-deref [p] (narrow-as-tuple elems p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "as_ptr" (get rec (slot-num slot))))
+  (defmethod shape-delete [t v]
+    (let [_1 (delete-tuple-fields elems v (node))
+          _2 (call "llvm" "free" v)]
+      0))
+  (defmethod shape-eq [t a b]
+    (let [eq (eq-tuple-fields elems a b (node))
+          _1 (call "llvm" "free" a)
+          _2 (call "llvm" "free" b)]
+      eq))
+  (defmethod shape-ref-eq [t a b]
+    (let [na (narrow-as-tuple elems a)
+          nb (narrow-as-tuple elems b)]
+      (ref-eq-tuple-fields elems na nb (node))))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont]
+    (bind-owned-fields pats elems v (node) cont))
+  (defmethod shape-bind-ref-tuple [pats p cont]
+    (let [narrowed (narrow-as-tuple elems p)]
+      (bind-ref-fields pats elems narrowed (node) cont)))
+  (defmethod shape-build-lambda [tenv] (narrow-as-tuple elems (call "llvm" "null_ptr"))))
+
+;; Struct `struct foo = foo(T0, ...)`
+(impl [fs] (shape-ops) [:struct fs]
+  (deftype ShapeRunType (OptFieldsTuple fs))
+  (defmethod shape-box [v] (box-opt fs v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (ref-field-opt fs rec slot))
+  (defmethod shape-delete [t v] (delete-opt fs v))
+  (defmethod shape-eq [t a b] (eq-opt fs a b))
+  (defmethod shape-ref-eq [t a b] (ref-eq-opt fs a b))
+  (defmethod shape-bind-struct [pats v cont]
+    (bind-opt-struct-pat fs pats v cont))
+  (defmethod shape-bind-ref-struct [pats p cont]
+    (bind-opt-ref-struct-pat fs pats p cont))
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0))
+
+;; Enum union (all 0-arity options, unboxed `Int64` tag!)
+(impl [canon] (shape-ops) [:enum-union canon]
+  (deftype ShapeRunType Int64)
+  (defmethod shape-box [v] (call "llvm" "box_i64" v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod shape-delete [t v] 0)
+  (defmethod shape-eq [t a b] (= a b))
+  (defmethod shape-ref-eq [t a b] (= (call "llvm" "deref_i64" a) (call "llvm" "deref_i64" b)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] 0))
+
+;; Data union (tagged `ptr` with global sentinels for 0-arity options)
+(impl [canon opts] (shape-ops) [:data-union canon opts]
+  (deftype ShapeRunType (java "llvm.ptr"))
+  (defmethod shape-box [v] v)
+  (defmethod shape-deref [p] p)
+  (defmethod shape-ref-field [rec slot] (call "llvm" "as_ptr" (get rec (slot-num slot))))
+  (defmethod shape-delete [t v]
+    (delete-union-opts opts (call "llvm" "load_tag" v) v))
+  (defmethod shape-eq [t a b]
+    (let [ta (call "llvm" "load_tag" a)
+          tb (call "llvm" "load_tag" b)]
+      (if (= ta tb)
+        (eq-union-opts opts ta a b)
+        (let [_1 (delete-val t a)
+              _2 (delete-val t b)]
+          false))))
+  (defmethod shape-ref-eq [t a b]
+    (let [ta (call "llvm" "load_tag" a)
+          tb (call "llvm" "load_tag" b)]
+      (if (= ta tb)
+        (ref-eq-union-opts opts ta a b)
+        false)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr")))
+
+;; Closures (`->` and `~>`)
+(impl [arg-t ret-t cap-ts clos] (shape-ops) [:lam-once arg-t ret-t cap-ts clos]
+  (deftype ShapeRunType (OptFieldsTuple cap-ts))
+  (defmethod shape-box [v] (box-opt cap-ts v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (ref-field-opt cap-ts rec slot))
+  (defmethod shape-delete [t v] (delete-opt cap-ts v))
+  (defmethod shape-eq [t a b] false)
+  (defmethod shape-ref-eq [t a b] false)
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv]
+    (build-clos-record clos cap-ts tenv)))
+
+(impl [arg-t ret-t cap-ts clos] (shape-ops) [:lam-many arg-t ret-t cap-ts clos]
+  (deftype ShapeRunType (OptFieldsTuple cap-ts))
+  (defmethod shape-box [v] (box-opt cap-ts v))
+  (defmethod shape-deref [p] (call "llvm" "deref_i64" p))
+  (defmethod shape-ref-field [rec slot] (ref-field-opt cap-ts rec slot))
+  (defmethod shape-delete [t v] (delete-opt cap-ts v))
+  (defmethod shape-eq [t a b] false)
+  (defmethod shape-ref-eq [t a b] false)
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv]
+    (build-clos-record clos cap-ts tenv)))
+
+;; ============================================================================
+;; 4. FieldsTuple, OptFieldsTuple, VariantTuple & Union Auto-Delete / Auto-Eq
+;; ============================================================================
+
+(impl [] (fields-tuple) []
+  (deftype FieldsTuple (tuple))
+  (defmethod narrow-as-tuple [p] (call "llvm" "as_ptr" p))
+  (defmethod delete-tuple-fields [rec slot] 0)
+  (defmethod eq-tuple-fields [a b slot] true)
+  (defmethod ref-eq-tuple-fields [a b slot] true)
+  (defmethod eval-typed-tuple [args tenv] (new (tuple)))
+  (defmethod eval-caps-tuple [cap-syms] (new (tuple))))
+
+(impl [ft fts] (fields-tuple) [ft & fts]
+  (deftype FieldsTuple (tuple (RunType ft) & (FieldsTuple fts)))
+  (defmethod narrow-as-tuple [p] (call "llvm" "as_ptr" p))
+  (defmethod delete-tuple-fields [rec slot]
+    (let [_1 (delete-val ft (get rec (slot-num slot)))]
+      (delete-tuple-fields fts rec (node :s slot))))
+  (defmethod eq-tuple-fields [a b slot]
+    (let [ok (eq-vals ft (get a (slot-num slot)) (get b (slot-num slot)))]
+      (if ok
+        (eq-tuple-fields fts a b (node :s slot))
+        (let [_1 (delete-tuple-fields fts a (node :s slot))
+              _2 (delete-tuple-fields fts b (node :s slot))]
+          false))))
+  (defmethod ref-eq-tuple-fields [a b slot]
+    (if (ref-eq-vals ft (extract-ref-field ft a slot) (extract-ref-field ft b slot))
+      (ref-eq-tuple-fields fts a b (node :s slot))
+      false))
+  (defmethod eval-typed-tuple [args tenv]
+    (eval-head-for-tuple args ft fts tenv))
+  (defmethod eval-caps-tuple [cap-syms]
+    (eval-head-cap cap-syms ft fts)))
+
+(impl [a as] (expr-list-head) [a & as]
+  (defmethod eval-head-for-tuple [t ts tenv]
+    (new (tuple (RunType t) & (FieldsTuple ts))
+         (eval-e a tenv)
+         & (eval-typed-tuple ts as tenv))))
+
+(impl [c cs] (cap-list-head) [c & cs]
+  (defmethod eval-head-cap [t ts]
+    (new (tuple (RunType t) & (FieldsTuple ts))
+         (get-var c)
+         & (eval-caps-tuple ts cs))))
+
+(impl [] (opt-fields-tuple) []
+  (deftype OptFieldsTuple Int64)
+  (defmethod box-opt [v] (call "llvm" "box_i64" v))
+  (defmethod ref-field-opt [rec slot] (call "llvm" "field_addr" rec (slot-num slot)))
+  (defmethod delete-opt [v] 0)
+  (defmethod eq-opt [a b] true)
+  (defmethod ref-eq-opt [a b] true)
+  (defmethod construct-struct [args tenv] 0)
+  (defmethod bind-opt-struct-pat [pats v cont] cont)
+  (defmethod bind-opt-ref-struct-pat [pats p cont] cont)
+  (defmethod pack-opt-caps [cap-syms] 0)
+  (defmethod unpack-owned-caps [cap-syms v cont] cont)
+  (defmethod unpack-ref-caps [cap-syms p cont] cont))
+
+(impl [ft fts] (opt-fields-tuple) [ft & fts]
+  (deftype OptFieldsTuple (tuple (RunType ft) & (FieldsTuple fts)))
+  (defmethod box-opt [v] (call "llvm" "as_ptr" v))
+  (defmethod ref-field-opt [rec slot] (call "llvm" "as_ptr" (get rec (slot-num slot))))
+  (defmethod delete-opt [v]
+    (let [_1 (delete-tuple-fields this v (node))
+          _2 (call "llvm" "free" v)]
+      0))
+  (defmethod eq-opt [a b]
+    (let [ok (eq-tuple-fields this a b (node))
+          _1 (call "llvm" "free" a)
+          _2 (call "llvm" "free" b)]
+      ok))
+  (defmethod ref-eq-opt [a b]
+    (ref-eq-tuple-fields this (narrow-as-tuple this a) (narrow-as-tuple this b) (node)))
+  (defmethod construct-struct [args tenv]
+    (new (FieldsTuple this) & (eval-typed-tuple this args tenv)))
+  (defmethod bind-opt-struct-pat [pats v cont]
+    (bind-owned-fields pats this v (node) cont))
+  (defmethod bind-opt-ref-struct-pat [pats p cont]
+    (bind-ref-fields pats this (narrow-as-tuple this p) (node) cont))
+  (defmethod pack-opt-caps [cap-syms]
+    (new (FieldsTuple this) & (eval-caps-tuple this cap-syms)))
+  (defmethod unpack-owned-caps [cap-syms v cont]
+    (bind-cap-syms-owned cap-syms v (node) cont))
+  (defmethod unpack-ref-caps [cap-syms p cont]
+    (let [nv (narrow-as-tuple this p)]
+      (bind-cap-syms-ref cap-syms nv (node) cont))))
+
+(impl [fs] (variant-tuple) fs
+  (deftype VariantTuple (tuple Int64 & (FieldsTuple fs)))
+  (defmethod narrow-variant [p] (call "llvm" "as_ptr" p))
+  (defmethod construct-variant [idx args tenv]
+    (call "llvm" "as_ptr" (new (VariantTuple fs) (literal idx) & (eval-typed-tuple fs args tenv)))))
+
+;; Union auto-delete / auto-eq / auto-ref-eq across numbered options `[idx arity fs]`
+(impl [] (union-opts-ops) []
+  (defmethod delete-union-opts [tag p] 0)
+  (defmethod eq-union-opts [tag a b] false)
+  (defmethod ref-eq-union-opts [tag a b] false))
+
+(impl [opt opts] (union-opts-ops) [opt & opts]
+  (defmethod delete-union-opts [tag p]
+    (delete-one-opt opt tag p (delete-union-opts opts tag p)))
+  (defmethod eq-union-opts [tag a b]
+    (eq-one-opt opt tag a b (eq-union-opts opts tag a b)))
+  (defmethod ref-eq-union-opts [tag a b]
+    (ref-eq-one-opt opt tag a b (ref-eq-union-opts opts tag a b))))
+
+(impl [idx arity fs] (union-one-opt) [idx arity fs]
+  (defmethod delete-one-opt [tag p else-val]
+    (if (= tag (literal idx))
+      (delete-variant-fields fs p)
+      else-val))
+  (defmethod eq-one-opt [tag a b else-val]
+    (if (= tag (literal idx))
+      (eq-variant-fields fs a b)
+      else-val))
+  (defmethod ref-eq-one-opt [tag a b else-val]
+    (if (= tag (literal idx))
+      (ref-eq-variant-fields fs a b)
+      else-val)))
+
+(impl [] (variant-field-ops) []
+  (defmethod delete-variant-fields [p] 0)
+  (defmethod eq-variant-fields [a b] true)
+  (defmethod ref-eq-variant-fields [a b] true))
+
+(impl [f fs] (variant-field-ops) [f & fs]
+  (defmethod delete-variant-fields [p]
+    (let [nv (narrow-variant this p)
+          _1 (delete-tuple-fields this nv (node :s (node)))
+          _2 (call "llvm" "free" nv)]
+      0))
+  (defmethod eq-variant-fields [a b]
+    (let [na (narrow-variant this a)
+          nb (narrow-variant this b)
+          ok (eq-tuple-fields this na nb (node :s (node)))
+          _1 (call "llvm" "free" na)
+          _2 (call "llvm" "free" nb)]
+      ok))
+  (defmethod ref-eq-variant-fields [a b]
+    (let [na (narrow-variant this a)
+          nb (narrow-variant this b)]
+      (ref-eq-tuple-fields this na nb (node :s (node))))))
+
+;; ============================================================================
+;; 5. Operator Dispatch (User Instance Override or Built-In)
+;; ============================================================================
+
+(impl [pair target] (d0-resolve-op target) pair
+  (defmethod apply-resolved-op [a b]
+    (exec-op-target target a b))
+  (defmethod apply-resolved-del [v]
+    (exec-del-target target v))
+  (defmethod apply-resolved-eq [a b]
+    (exec-eq-target target a b))
+  (defmethod apply-resolved-ref-eq [a b]
+    (exec-ref-eq-target target a b)))
+
+(impl [op-kw t] (op-target-dispatch) [:builtin-op op-kw t]
+  (defmethod exec-op-target [a b]
+    (exec-builtin-op op-kw t a b))
+  (defmethod exec-del-target [v]
+    (direct-delete t v))
+  (defmethod exec-eq-target [a b]
+    (direct-eq t a b))
+  (defmethod exec-ref-eq-target [a b]
+    (direct-ref-eq t a b)))
+
+(impl [dkey callee-tenv pats pat-ts body ret-t] (op-target-dispatch)
+      [:class-method dkey callee-tenv pats pat-ts body ret-t]
+  (defmethod exec-op-target [a b]
+    (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
+  (defmethod exec-del-target [v]
+    (bind-one-val pats pat-ts v (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
+  (defmethod exec-eq-target [a b]
+    (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv)))
+  (defmethod exec-ref-eq-target [a b]
+    (bind-two-vals pats pat-ts a b (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
+
+(impl [t shape] (d0-plus-dispatch shape) t
+  (defmethod exec-builtin-plus [a b]
+    (exec-plus-shape shape a b)))
+
+(impl [] (plus-shape-op) [:prim-int64]
+  (defmethod exec-plus-shape [a b] (+ a b)))
+(impl [] (plus-shape-op) [:prim-float64]
+  (defmethod exec-plus-shape [a b] (+ a b)))
+(impl [] (plus-shape-op) [:prim-string]
+  (defmethod exec-plus-shape [a b] (call "llvm" "str_concat" a b)))
+
+(impl [] (builtin-op-dispatch) :plus
+  (defmethod exec-builtin-op [t a b] (exec-builtin-plus t a b)))
+(impl [] (builtin-op-dispatch) :minus
+  (defmethod exec-builtin-op [t a b] (- a b)))
+(impl [] (builtin-op-dispatch) :times
+  (defmethod exec-builtin-op [t a b] (* a b)))
+(impl [] (builtin-op-dispatch) :div
+  (defmethod exec-builtin-op [t a b] (/ a b)))
+(impl [] (builtin-op-dispatch) :lt
+  (defmethod exec-builtin-op [t a b] (< a b)))
+(impl [] (builtin-op-dispatch) :le
+  (defmethod exec-builtin-op [t a b] (<= a b)))
+(impl [] (builtin-op-dispatch) :gt
+  (defmethod exec-builtin-op [t a b] (> a b)))
+(impl [] (builtin-op-dispatch) :ge
+  (defmethod exec-builtin-op [t a b] (>= a b)))
+(impl [] (builtin-op-dispatch) :eq
+  (defmethod exec-builtin-op [t a b] (direct-eq t a b)))
+
+;; ============================================================================
+;; 6. Function Calls, Cyclic Boundary & Pattern Binding
+;; ============================================================================
+
+;; Cyclic boundary for monomorphized user functions and type-class methods!
+(impl [ret-t x] (fn-body-runner ret-t) x
+  (defmethod run-fn-body [body tenv]
+    (eval-e body tenv)))
+
+;; Evaluate ALL call args in caller's scope FIRST, then bind callee patterns, then run `cont`.
+(impl [] (fn-arg-binder) []
+  (defmethod eval-and-bind-args [pats pat-ts caller-tenv cont]
+    cont))
+
+(impl [a as] (fn-arg-binder) [a & as]
+  (defmethod eval-and-bind-args [pats pat-ts caller-tenv cont]
+    (let [v (eval-e a caller-tenv)]
+      (bind-head-arg pats pat-ts v as caller-tenv cont))))
+
+(impl [p ps] (head-arg-bind) [p & ps]
+  (defmethod bind-head-arg [pat-ts v rest-args caller-tenv cont]
+    (bind-head-arg-type pat-ts p ps v rest-args caller-tenv cont)))
+
+(impl [pt pts] (head-arg-type-bind) [pt & pts]
+  (defmethod bind-head-arg-type [p ps v rest-args caller-tenv cont]
+    (eval-and-bind-args rest-args ps pts caller-tenv
+      (bind-one-pat p pt v cont))))
+
+;; Direct 1-arg / 2-arg value binding (for operator & invoke methods).
+(impl [p] (direct-val-binder) [p]
+  (defmethod bind-one-val [pts v cont]
+    (bind-first-val-type pts p v cont))
+  (defmethod bind-two-vals [pts a b cont] cont))
+
+(impl [p1 p2] (direct-val-binder) [p1 p2]
+  (defmethod bind-one-val [pts v cont] cont)
+  (defmethod bind-two-vals [pts a b cont]
+    (bind-two-val-types pts p1 p2 a b cont)))
+
+(impl [t1] (direct-type-unpack) [t1]
+  (defmethod bind-first-val-type [p v cont]
+    (bind-one-pat p t1 v cont))
+  (defmethod bind-two-val-types [p1 p2 a b cont] cont))
+
+(impl [t1 t2] (direct-type-unpack) [t1 t2]
+  (defmethod bind-first-val-type [p v cont] cont)
+  (defmethod bind-two-val-types [p1 p2 a b cont]
+    (bind-one-pat p1 t1 a (bind-one-pat p2 t2 b cont))))
+
+;; Pattern destructuring (owned and `&ref`).
+(impl [w] (pat-binder) [:wildcard w]
+  (defmethod bind-one-pat [pt val cont]
+    (let [_ (delete-val pt val)]
+      cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    cont))
+
+(impl [sym] (pat-binder) [:ident sym]
+  (defmethod bind-one-pat [pt val cont]
+    (bind-ident-kind sym sym val cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    (bind-ident-kind sym sym ptr cont)))
+
+(impl [sym kind] (is-ctor0 kind) sym
+  (defmethod bind-ident-kind [s val cont]
+    (apply-ident-pat kind s val cont)))
+
+(impl [] (ident-pat-kind) :no
+  (defmethod apply-ident-pat [s val cont]
+    (with (impl [] (neut-var) s
+            (defmethod get-var [] val))
+      cont)))
+
+(impl [csym] (ident-pat-kind) [:struct csym]
+  (defmethod apply-ident-pat [s val cont]
+    cont))
+
+(impl [ps] (pat-binder) [:tuple_pat & ps]
+  (defmethod bind-one-pat [pt val cont]
+    (bind-tuple-pat pt ps val cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    (bind-ref-tuple-pat pt ps ptr cont)))
+
+(impl [id rest] (pat-binder) [:ctor_pat id & rest]
+  (defmethod bind-one-pat [pt val cont]
+    (unwrap-struct-pats rest pt val cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    (unwrap-ref-struct-pats rest pt ptr cont)))
+
+(impl [inner] (pat-binder) [:ref_pat inner]
+  (defmethod bind-one-pat [pt val cont]
+    (bind-ref-pat-inner pt inner val cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    (bind-one-ref-pat inner pt ptr cont)))
+
+(impl [inner-t] (unwrap-ref-type) [neutrino.builtin/ref inner-t]
+  (defmethod bind-ref-pat-inner [inner-pat ptr cont]
+    (bind-one-ref-pat inner-pat inner-t ptr cont))
+  (defmethod box-ref-target [target]
+    (box-local inner-t (read-ref-target target))))
+
+;; Optional `[:pat_list & pats]` unwrapper
+(impl [] (opt-pat-list) []
+  (defmethod unwrap-struct-pats [pt val cont]
+    (bind-struct-pat pt (node) val cont))
+  (defmethod unwrap-ref-struct-pats [pt ptr cont]
+    (bind-ref-struct-pat pt (node) ptr cont))
+  (defmethod unwrap-case-pats [fs rec cont]
+    (bind-owned-fields (node) fs rec (node :s (node)) cont))
+  (defmethod unwrap-ref-case-pats [fs rec cont]
+    (bind-ref-fields (node) fs rec (node :s (node)) cont)))
+
+(impl [pl] (opt-pat-list) [pl]
+  (defmethod unwrap-struct-pats [pt val cont]
+    (unpack-struct-pats pl pt val cont))
+  (defmethod unwrap-ref-struct-pats [pt ptr cont]
+    (unpack-ref-struct-pats pl pt ptr cont))
+  (defmethod unwrap-case-pats [fs rec cont]
+    (unpack-case-pats pl fs rec cont))
+  (defmethod unwrap-ref-case-pats [fs rec cont]
+    (unpack-ref-case-pats pl fs rec cont)))
+
+(impl [ps] (pat-list-node) [:pat_list & ps]
+  (defmethod unpack-struct-pats [pt val cont]
+    (bind-struct-pat pt ps val cont))
+  (defmethod unpack-ref-struct-pats [pt ptr cont]
+    (bind-ref-struct-pat pt ps ptr cont))
+  (defmethod unpack-case-pats [fs rec cont]
+    (bind-owned-fields ps fs rec (node :s (node)) cont))
+  (defmethod unpack-ref-case-pats [fs rec cont]
+    (bind-ref-fields ps fs rec (node :s (node)) cont)))
+
+;; Extract all fields of an owned heap record, free the record, then bind sub-patterns!
+(impl [] (field-pat-list) []
+  (defmethod bind-owned-fields [ftypes rec slot cont]
+    (let [_ (call "llvm" "free" rec)]
+      cont))
+  (defmethod bind-ref-fields [ftypes rec slot cont]
+    cont))
+
+(impl [p ps] (field-pat-list) [p & ps]
+  (defmethod bind-owned-fields [ftypes rec slot cont]
+    (bind-owned-field-head ftypes p ps rec slot cont))
+  (defmethod bind-ref-fields [ftypes rec slot cont]
+    (bind-ref-field-head ftypes p ps rec slot cont)))
+
+(impl [ft fts] (field-type-head) [ft & fts]
+  (defmethod bind-owned-field-head [p ps rec slot cont]
+    (let [fv (get rec (slot-num slot))]
+      (bind-owned-fields ps fts rec (node :s slot)
+        (bind-one-pat p ft fv cont))))
+  (defmethod bind-ref-field-head [p ps rec slot cont]
+    (let [fp (extract-ref-field ft rec slot)]
+      (bind-ref-field-pat ft p fp
+        (bind-ref-fields ps fts rec (node :s slot) cont)))))
+
+;; ============================================================================
+;; 7. Call Resolution & Built-in Function Dispatch
+;; ============================================================================
+
+(impl [pair concrete-ts] (d0-subst-list-node concrete-ts) pair
+  (defmethod dispatch-call-with-types [fn-id rest raw-ret-pair tenv]
+    (eval-call-with-ret raw-ret-pair fn-id rest concrete-ts tenv)))
+
+(impl [sym] (ident-sym-extract) [:ident sym]
+  (defmethod call-with-ident [rest arg-ts ret-t tenv]
+    (unwrap-opt-args rest sym arg-ts ret-t tenv)))
+
+(impl [] (opt-arg-list) []
+  (defmethod unwrap-opt-args [sym arg-ts ret-t tenv]
+    (invoke-call-target (node sym arg-ts ret-t) (node) tenv)))
+
+(impl [al] (opt-arg-list) [al]
+  (defmethod unwrap-opt-args [sym arg-ts ret-t tenv]
+    (unwrap-arg-list al sym arg-ts ret-t tenv)))
+
+(impl [args] (arg-list-node) [:arg_list & args]
+  (defmethod unwrap-arg-list [sym arg-ts ret-t tenv]
+    (invoke-call-target (node sym arg-ts ret-t) args tenv)))
+
+(impl [input target] (d0-resolve-call target) input
+  (defmethod invoke-call-target [args tenv]
+    (exec-call-target target args tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-true]
+  (defmethod exec-call-target [args tenv] true))
+
+(impl [] (call-target-dispatch) [:builtin-false]
+  (defmethod exec-call-target [args tenv] false))
+
+(impl [] (call-target-dispatch) [:builtin-void]
+  (defmethod exec-call-target [args tenv] 0))
+
+(impl [] (call-target-dispatch) [:builtin-strlen]
+  (defmethod exec-call-target [args tenv]
+    (call "llvm" "str_len" (eval-arg-1 args tenv))))
+
+(impl [] (call-target-dispatch) [:builtin-strcat]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :strcat) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-i64-eq]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :eq) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-f64-eq]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :eq) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-str-eq]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :str-eq) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-i64-plus]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :add) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-f64-plus]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :add) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-i64-minus]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :sub) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-f64-minus]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :sub) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-io-print]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :io-print) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-io-input]
+  (defmethod exec-call-target [args tenv]
+    (let [w (eval-arg-1 args tenv)
+          s (call "llvm" "input_str")]
+      (if (call "llvm" "is_null" s)
+        (new (tuple Int64 (java "llvm.ptr"))
+             w
+             (call "llvm" "as_ptr" (new (tuple Int64 String) 1 "Premature end of input")))
+        (new (tuple Int64 (java "llvm.ptr"))
+             w
+             (call "llvm" "as_ptr" (new (tuple Int64 String) 0 (call "llvm" "as_ptr" s))))))))
+
+(impl [t] (call-target-dispatch) [:builtin-eq-ref t]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :eq-ref t) tenv)))
+
+(impl [t1 f ret-t] (call-target-dispatch) [:builtin-let t1 f ret-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :let t1 f ret-t) tenv)))
+
+(impl [field-ts] (call-target-dispatch) [:struct-ctor field-ts]
+  (defmethod exec-call-target [args tenv]
+    (construct-struct field-ts args tenv)))
+
+(impl [idx] (call-target-dispatch) [:union-enum-ctor idx]
+  (defmethod exec-call-target [args tenv]
+    (literal idx)))
+
+(impl [idx field-ts] (call-target-dispatch) [:union-data-ctor idx field-ts]
+  (defmethod exec-call-target [args tenv]
+    (build-union-variant field-ts idx args tenv)))
+
+(impl [] (union-variant-builder) []
+  (defmethod build-union-variant [idx args tenv]
+    (call "llvm" "sentinel" (literal idx))))
+
+(impl [f fs] (union-variant-builder) [f & fs]
+  (defmethod build-union-variant [idx args tenv]
+    (construct-variant this idx args tenv)))
+
+(impl [key callee-tenv pats pat-ts body ret-t] (call-target-dispatch)
+      [:user-fn key callee-tenv pats pat-ts body ret-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-and-bind-args args pats pat-ts tenv
+      (run-fn-body (node key callee-tenv ret-t) body callee-tenv))))
+
+(impl [dkey callee-tenv pats pat-ts body ret-t] (call-target-dispatch)
+      [:class-method dkey callee-tenv pats pat-ts body ret-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-and-bind-args args pats pat-ts tenv
+      (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
+
+;; 1-arg / 2-arg built-in argument evaluation helpers
+(impl [a] (builtin-args-eval) [a]
+  (defmethod eval-arg-1 [tenv] (eval-e a tenv))
+  (defmethod eval-2-op [kind tenv] 0))
+
+(impl [a b] (builtin-args-eval) [a b]
+  (defmethod eval-arg-1 [tenv] (eval-e a tenv))
+  (defmethod eval-2-op [kind tenv]
+    (let [va (eval-e a tenv)
+          vb (eval-e b tenv)]
+      (apply-builtin-2 kind va vb))))
+
+(impl [] (builtin-2-kind) [:strcat]
+  (defmethod apply-builtin-2 [a b] (call "llvm" "str_concat" a b)))
+(impl [] (builtin-2-kind) [:eq]
+  (defmethod apply-builtin-2 [a b] (= a b)))
+(impl [] (builtin-2-kind) [:str-eq]
+  (defmethod apply-builtin-2 [a b] (call "llvm" "str_eq" a b)))
+(impl [] (builtin-2-kind) [:add]
+  (defmethod apply-builtin-2 [a b] (+ a b)))
+(impl [] (builtin-2-kind) [:sub]
+  (defmethod apply-builtin-2 [a b] (- a b)))
+(impl [] (builtin-2-kind) [:io-print]
+  (defmethod apply-builtin-2 [w s]
+    (let [_ (call "llvm" "print_str" s)]
+      (new (tuple Int64 (java "llvm.ptr"))
+           w
+           (call "llvm" "as_ptr" (new (tuple Int64 Int64) 0 0))))))
+(impl [t] (builtin-2-kind) [:eq-ref t]
+  (defmethod apply-builtin-2 [a b] (ref-eq-vals t a b)))
+(impl [t1 f ret-t] (builtin-2-kind) [:let t1 f ret-t]
+  (defmethod apply-builtin-2 [v lam]
+    (exec-resolved-invoke (node :once f t1 ret-t) lam v)))
+
+;; ============================================================================
+;; 8. Case Expression Dispatch
+;; ============================================================================
+
+(impl [pair desc] (d0-case-opts desc) pair
+  (defmethod dispatch-case [sv branches tenv]
+    (exec-case-desc desc sv branches tenv)))
+
+(impl [canon] (case-desc-dispatch) [:case-enum-owned canon]
+  (defmethod exec-case-desc [sv branches tenv]
+    (exec-enum-branches branches sv (node) tenv)))
+
+(impl [canon] (case-desc-dispatch) [:case-enum-ref canon]
+  (defmethod exec-case-desc [sv branches tenv]
+    (exec-enum-branches branches (call "llvm" "deref_i64" sv) (node) tenv)))
+
+(impl [is-ref canon opts] (case-desc-dispatch) [:case-data is-ref canon opts]
+  (defmethod exec-case-desc [sv branches tenv]
+    (exec-data-branches branches (call "llvm" "load_tag" sv) sv is-ref opts tenv)))
+
+(impl [b] (case-branch-list) [b]
+  (defmethod exec-enum-branches [tag slot tenv]
+    (exec-last-enum-branch b tenv))
+  (defmethod exec-data-branches [tag sv is-ref opts tenv]
+    (dispatch-last-data-branch opts sv b is-ref tenv)))
+
+(impl [b bs] (case-branch-list) [b & bs]
+  (defmethod exec-enum-branches [tag slot tenv]
+    (exec-one-enum-branch b tag slot tenv (exec-enum-branches bs tag (node :s slot) tenv)))
+  (defmethod exec-data-branches [tag sv is-ref opts tenv]
+    (dispatch-data-branch opts tag sv b bs is-ref tenv)))
+
+(impl [pat body] (case-branch-one) [:case_branch pat body]
+  (defmethod exec-one-enum-branch [tag slot tenv else-val]
+    (if (= tag (slot-num slot))
+      (eval-e body tenv)
+      else-val))
+  (defmethod exec-last-enum-branch [tenv]
+    (eval-e body tenv))
+  (defmethod exec-one-data-branch [tag sv opt is-ref tenv else-val]
+    (unpack-case-opt opt tag sv pat body is-ref tenv else-val))
+  (defmethod exec-last-data-branch [sv opt is-ref tenv]
+    (unpack-last-case-opt opt sv pat body is-ref tenv)))
+
+(impl [opt opts] (case-opt-list-head) [opt & opts]
+  (defmethod dispatch-data-branch [tag sv b bs is-ref tenv]
+    (exec-one-data-branch b tag sv opt is-ref tenv
+      (exec-data-branches bs tag sv is-ref opts tenv)))
+  (defmethod dispatch-last-data-branch [sv b is-ref tenv]
+    (exec-last-data-branch b sv opt is-ref tenv)))
+
+(impl [idx arity fs] (case-opt-unpack) [idx arity fs]
+  (defmethod unpack-case-opt [tag sv pat body is-ref tenv else-val]
+    (if (= tag (literal idx))
+      (bind-case-branch is-ref fs sv pat (eval-e body tenv))
+      else-val))
+  (defmethod unpack-last-case-opt [sv pat body is-ref tenv]
+    (bind-case-branch is-ref fs sv pat (eval-e body tenv))))
+
+(impl [] (case-ref-flag) :no
+  (defmethod bind-case-branch [fs sv pat cont]
+    (bind-case-owned fs pat sv cont)))
+
+(impl [] (case-ref-flag) :yes
+  (defmethod bind-case-branch [fs sv pat cont]
+    (bind-case-ref fs pat sv cont)))
+
+(impl [] (case-data-bind) []
+  (defmethod bind-case-owned [pat sv cont] cont)
+  (defmethod bind-case-ref [pat sv cont] cont))
+
+(impl [f fs] (case-data-bind) [f & fs]
+  (defmethod bind-case-owned [pat sv cont]
+    (let [nv (narrow-variant this sv)]
+      (extract-case-pat-owned pat this nv cont)))
+  (defmethod bind-case-ref [pat sv cont]
+    (let [nv (narrow-variant this sv)]
+      (extract-case-pat-ref pat this nv cont))))
+
+(impl [id rest] (case-pat-extract) [:ctor_pat id & rest]
+  (defmethod extract-case-pat-owned [fs nv cont]
+    (unwrap-case-pats rest fs nv cont))
+  (defmethod extract-case-pat-ref [fs nv cont]
+    (unwrap-ref-case-pats rest fs nv cont)))
+
+(impl [h t] (case-pat-extract) [:list_cons_pat h t]
+  (defmethod extract-case-pat-owned [fs nv cont]
+    (bind-owned-fields (node h t) fs nv (node :s (node)) cont))
+  (defmethod extract-case-pat-ref [fs nv cont]
+    (bind-ref-fields (node h t) fs nv (node :s (node)) cont)))
+
+(impl [inner] (case-pat-extract) [:ref_pat inner]
+  (defmethod extract-case-pat-owned [fs nv cont]
+    (extract-case-pat-ref inner fs nv cont))
+  (defmethod extract-case-pat-ref [fs nv cont]
+    (extract-case-pat-ref inner fs nv cont)))
+
+;; ============================================================================
+;; 9. Lambdas (`->`, `~>`), Invocation (`![]`, `[]`), and Bind (`<<`)
+;; ============================================================================
+
+(impl [input target] (d0-resolve-invoke target) input
+  (defmethod exec-resolved-invoke [f-val arg-val]
+    (run-invoke-target target f-val arg-val)))
+
+(impl [a r cap-ts clos] (invoke-target-dispatch) [:invoke-lam-once a r cap-ts clos]
+  (defmethod run-invoke-target [f-val arg-val]
+    (call-clos-once clos a cap-ts f-val arg-val)))
+
+(impl [a r cap-ts clos] (invoke-target-dispatch) [:invoke-lam-many a r cap-ts clos]
+  (defmethod run-invoke-target [f-val arg-val]
+    (call-clos-many clos a cap-ts f-val arg-val)))
+
+(impl [dkey callee-tenv pats pat-ts body ret-t] (invoke-target-dispatch)
+      [:class-method dkey callee-tenv pats pat-ts body ret-t]
+  (defmethod run-invoke-target [f-val arg-val]
+    (bind-two-vals pats pat-ts f-val arg-val
+      (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
+
+(impl [lam saved-tenv] (clos-wrapper) [:clos lam saved-tenv]
+  (defmethod build-clos-record [cap-ts cur-tenv]
+    (build-lam-caps lam cap-ts))
+  (defmethod call-clos-once [arg-t cap-ts f-val arg-val]
+    (run-lam-once lam arg-t cap-ts saved-tenv f-val arg-val))
+  (defmethod call-clos-many [arg-t cap-ts f-ptr arg-val]
+    (run-lam-many lam arg-t cap-ts saved-tenv f-ptr arg-val)))
+
+(impl [pat body cap-syms] (lam-desc-ops) [:lam-once pat body cap-syms]
+  (defmethod build-lam-caps [cap-ts]
+    (pack-opt-caps cap-ts cap-syms))
+  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
+    (unpack-owned-caps cap-ts cap-syms f-val
+      (bind-one-pat pat arg-t arg-val
+        (eval-e body saved-tenv))))
+  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
+    (unpack-ref-caps cap-ts cap-syms f-ptr
+      (bind-one-pat pat arg-t arg-val
+        (eval-e body saved-tenv)))))
+
+(impl [pat body cap-syms] (lam-desc-ops) [:lam-many pat body cap-syms]
+  (defmethod build-lam-caps [cap-ts]
+    (pack-opt-caps cap-ts cap-syms))
+  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
+    (unpack-owned-caps cap-ts cap-syms f-val
+      (bind-one-pat pat arg-t arg-val
+        (eval-e body saved-tenv))))
+  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
+    (unpack-ref-caps cap-ts cap-syms f-ptr
+      (bind-one-pat pat arg-t arg-val
+        (eval-e body saved-tenv)))))
+
+;; Bind continuation lambda `[[:bind-lam pat rest cap-syms] binder-id]`
+(impl [blam binder-id] (lam-desc-ops) [blam binder-id]
+  (defmethod build-lam-caps [cap-ts]
+    (build-bind-lam-caps blam cap-ts))
+  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
+    (run-bind-lam-once blam binder-id arg-t cap-ts saved-tenv f-val arg-val))
+  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
+    (run-bind-lam-once blam binder-id arg-t cap-ts saved-tenv f-ptr arg-val)))
+
+(impl [pat rest cap-syms] (bind-lam-ops) [:bind-lam pat rest cap-syms]
+  (defmethod build-bind-lam-caps [cap-ts]
+    (pack-opt-caps cap-ts cap-syms))
+  (defmethod run-bind-lam-once [binder-id arg-t cap-ts saved-tenv f-val arg-val]
+    (unpack-owned-caps cap-ts cap-syms f-val
+      (bind-one-pat pat arg-t arg-val
+        (eval-bind-rest rest binder-id saved-tenv)))))
+
+;; Bind captured symbols (owned frees the closure record after extracting all captures!).
+(impl [] (cap-syms-bind) []
+  (defmethod bind-cap-syms-owned [rec slot cont]
+    (let [_ (call "llvm" "free" rec)]
+      cont))
+  (defmethod bind-cap-syms-ref [rec slot cont]
+    cont))
+
+(impl [c cs] (cap-syms-bind) [c & cs]
+  (defmethod bind-cap-syms-owned [rec slot cont]
+    (let [cv (get rec (slot-num slot))]
+      (bind-cap-syms-owned cs rec (node :s slot)
+        (with (impl [] (neut-var) c
+                (defmethod get-var [] cv))
+          cont))))
+  (defmethod bind-cap-syms-ref [rec slot cont]
+    (let [cv (get rec (slot-num slot))]
+      (with (impl [] (neut-var) c
+              (defmethod get-var [] cv))
+        (bind-cap-syms-ref cs rec (node :s slot) cont)))))
+
+;; Bind block `binder << { p1 = e1; p2 = e2; body }`
+(impl [next more] (bind-rest-dispatch) [next & more]
+  (defmethod eval-bind-rest [binder-id tenv]
+    (eval-bind-chain next more binder-id tenv (node :need-ct))))
+
+(impl [pat rhs] (bind-stmts-runner) [:bind_stmt pat rhs]
+  (defmethod eval-bind-chain [rest binder-id tenv ct]
+    (eval-bind-rhs-t rhs pat rest binder-id tenv ct)))
+
+;; Base case: final expression in `binder << { final }`!
+(impl [final] (bind-stmts-runner) final
+  (defmethod eval-bind-chain [rest binder-id tenv ct]
+    (eval-e final tenv)))
+
+;; ============================================================================
+;; 10. Expression Evaluation Wiring
+;; ============================================================================
+
+(impl [e raw-t] (d0-expr-t raw-t) e
+  (defmethod eval-e [tenv]
+    (eval-typed-expr (node tenv raw-t) tenv e))
+  (defmethod eval-ref-e [tenv]
+    (eval-ref-target (node tenv raw-t) tenv e))
+  (defmethod eval-case-scrut [tenv branches]
+    (eval-case-on (node tenv raw-t) tenv e branches))
+  (defmethod eval-bin-lhs [op-kw rhs tenv]
+    (eval-bin-op-l (node tenv raw-t) op-kw e rhs tenv))
+  (defmethod eval-un-arg [op-kw tenv]
+    (eval-un-op (node tenv raw-t) op-kw e tenv))
+  (defmethod eval-del-arg [tenv lhs-val]
+    (eval-del-rhs (node tenv raw-t) tenv e lhs-val))
+  (defmethod eval-invoke-ft [kind arg-expr ret-ct tenv]
+    (eval-invoke-with-ft (node tenv raw-t) kind e arg-expr ret-ct tenv))
+  (defmethod eval-invoke-at [kind f-expr f-ct ret-ct tenv]
+    (eval-invoke-with-at (node tenv raw-t) kind f-expr f-ct e ret-ct tenv))
+  (defmethod eval-bind-rhs-t [pat rest binder-id tenv ct]
+    (eval-bind-with-rt (node tenv raw-t) pat e rest binder-id tenv ct)))
+
+(impl [pair ct] (d0-subst ct) pair
+  (deftype SubstRunType (RunType ct))
+  (defmethod eval-typed-expr [tenv e]
+    (eval-ast e tenv ct))
+  (defmethod eval-ref-target [tenv target]
+    (box-local ct (eval-ast target tenv ct)))
+  (defmethod eval-case-on [tenv scrut branches]
+    (let [sv (eval-e scrut tenv)]
+      (dispatch-case (node ct) sv branches tenv)))
+  (defmethod eval-bin-op-l [op-kw lhs rhs tenv]
+    (let [va (eval-e lhs tenv)
+          vb (eval-e rhs tenv)]
+      (apply-resolved-op (node op-kw ct) va vb)))
+  (defmethod eval-un-op [op-kw e tenv]
+    (let [v (eval-e e tenv)]
+      (- v)))
+  (defmethod eval-del-rhs [tenv rhs lhs-val]
+    (let [vb (eval-e rhs tenv)
+          _ (delete-val ct vb)]
+      lhs-val))
+  (defmethod eval-call-with-ret [fn-id rest arg-ts tenv]
+    (call-with-ident fn-id rest arg-ts ct tenv))
+  (defmethod eval-invoke-with-ft [kind f-expr arg-expr ret-ct tenv]
+    (eval-invoke-at arg-expr kind f-expr ct ret-ct tenv))
+  (defmethod eval-invoke-with-at [kind f-expr f-ct arg-expr ret-ct tenv]
+    (let [fv (eval-e f-expr tenv)
+          av (eval-e arg-expr tenv)]
+      (dispatch-invoke-kind kind f-ct ct ret-ct fv av)))
+  (defmethod eval-bind-with-rt [pat rhs rest binder-id tenv step-ct]
+    (exec-bind-step (node binder-id ct pat rest tenv step-ct) rhs ct pat rest tenv step-ct)))
+
+(impl [] (invoke-kind-dispatch) :once
+  (defmethod dispatch-invoke-kind [f-ct arg-ct ret-ct fv av]
+    (exec-resolved-invoke (node :once f-ct arg-ct ret-ct) fv av)))
+
+(impl [] (invoke-kind-dispatch) :many
+  (defmethod dispatch-invoke-kind [f-ct arg-ct ret-ct fv av]
+    (dispatch-invoke-many-inner f-ct arg-ct ret-ct fv av)))
+
+(impl [inner-f] (invoke-many-unwrap) [neutrino.builtin/ref inner-f]
+  (defmethod dispatch-invoke-many-inner [arg-ct ret-ct fv av]
+    (exec-resolved-invoke (node :many inner-f arg-ct ret-ct) fv av)))
+
+;; Execute one `bind_stmt`: resolve `binder(rhs, cont-closure)` via `d0-bind-step-info`!
+(impl [inp bind-info] (d0-bind-step-info bind-info) inp
+  (defmethod exec-bind-step [rhs rhs-t pat rest tenv step-ct]
+    (run-bind-step-pair bind-info rhs rhs-t pat rest tenv step-ct)))
+
+(impl [target lam-t] (bind-step-pair) [target lam-t]
+  (defmethod run-bind-step-pair [rhs rhs-t pat rest tenv step-ct]
+    (let [rv (eval-e rhs tenv)
+          lv (build-lambda-val lam-t tenv)]
+      (invoke-bind-target target rv lv))))
+
+(impl [t1 f ret-t] (bind-target-invoke) [:builtin-let t1 f ret-t]
+  (defmethod invoke-bind-target [rv lv]
+    (exec-resolved-invoke (node :once f t1 ret-t) lv rv)))
+
+(impl [field-ts] (bind-target-invoke) [:struct-ctor field-ts]
+  (defmethod invoke-bind-target [rv lv]
+    (new (FieldsTuple field-ts) rv lv)))
+
+(impl [key callee-tenv pats pat-ts body ret-t] (bind-target-invoke)
+      [:user-fn key callee-tenv pats pat-ts body ret-t]
+  (defmethod invoke-bind-target [rv lv]
+    (bind-two-vals pats pat-ts rv lv (run-fn-body (node key callee-tenv ret-t) body callee-tenv))))
+
+(impl [dkey callee-tenv pats pat-ts body ret-t] (bind-target-invoke)
+      [:class-method dkey callee-tenv pats pat-ts body ret-t]
+  (defmethod invoke-bind-target [rv lv]
+    (bind-two-vals pats pat-ts rv lv (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
+
+;; AST Expression Implementations
+(impl [inner] (expr-eval) [:expr inner]
+  (defmethod eval-ast [tenv ct] (eval-e inner tenv)))
+
+(impl [inner] (expr-eval) [:paren_expr inner]
+  (defmethod eval-ast [tenv ct] (eval-e inner tenv)))
+
+(impl [n] (expr-eval) [:int n]
+  (defmethod eval-ast [tenv ct] (literal n)))
+
+(impl [f] (expr-eval) [:float f]
+  (defmethod eval-ast [tenv ct] (literal f)))
+
+(impl [s] (expr-eval) [:string s]
+  (defmethod eval-ast [tenv ct] (literal s)))
+
+(impl [sym] (expr-eval) [:ident sym]
+  (defmethod eval-ast [tenv ct]
+    (eval-ident-node this sym tenv ct)))
+
+(impl [node kind] (d0-ident-kind kind) node
+  (defmethod eval-ident-node [sym tenv ct]
+    (dispatch-ident kind sym tenv ct)))
+
+(impl [] (ident-kind-dispatch) :local
+  (defmethod dispatch-ident [sym tenv ct]
+    (get-var sym)))
+
+(impl [] (ident-kind-dispatch) :call0
+  (defmethod dispatch-ident [sym tenv ct]
+    (invoke-call-target (node sym (node) ct) (node) tenv)))
+
+;; Calls `f(e0, e1, ...)`
+(impl [fn-id rest] (expr-eval) [:call_expr fn-id & rest]
+  (defmethod eval-ast [tenv ct]
+    (eval-call-node this fn-id rest tenv)))
+
+(impl [node call-ts] (d0-call-types call-ts) node
+  (defmethod eval-call-node [fn-id rest tenv]
+    (resolve-call-types call-ts fn-id rest tenv)))
+
+(impl [raw-ps raw-ret] (call-types-pair) [raw-ps raw-ret]
+  (defmethod resolve-call-types [fn-id rest tenv]
+    (dispatch-call-with-types (node tenv raw-ps) fn-id rest (node tenv raw-ret) tenv)))
+
+;; Unary & Binary Operators
+(impl [target] (expr-eval) [:ref_expr target]
+  (defmethod eval-ast [tenv ct]
+    (box-ref-target ct target)))
+
+(impl [inner] (ref-target-node) [:expr inner]
+  (defmethod read-ref-target [] (read-ref-target inner)))
+(impl [inner] (ref-target-node) [:paren_expr inner]
+  (defmethod read-ref-target [] (read-ref-target inner)))
+(impl [sym] (ref-target-node) [:ident sym]
+  (defmethod read-ref-target [] (get-var sym)))
+
+(impl [e] (expr-eval) [:deref_expr e]
+  (defmethod eval-ast [tenv ct]
+    (deref-ptr ct (eval-e e tenv))))
+
+(impl [e] (expr-eval) [:neg_expr e]
+  (defmethod eval-ast [tenv ct]
+    (eval-un-arg e :neg tenv)))
+
+(impl [e] (expr-eval) [:not_expr e]
+  (defmethod eval-ast [tenv ct]
+    (not (eval-e e tenv))))
+
+(impl [a b] (expr-eval) [:log_and a b]
+  (defmethod eval-ast [tenv ct]
+    (and (eval-e a tenv) (eval-e b tenv))))
+
+(impl [a b] (expr-eval) [:log_or a b]
+  (defmethod eval-ast [tenv ct]
+    (or (eval-e a tenv) (eval-e b tenv))))
+
+(impl [a b] (expr-eval) [:add a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :plus b tenv)))
+
+(impl [a b] (expr-eval) [:sub a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :minus b tenv)))
+
+(impl [a b] (expr-eval) [:mul a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :times b tenv)))
+
+(impl [a b] (expr-eval) [:div a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :div b tenv)))
+
+(impl [a b] (expr-eval) [:lt a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :lt b tenv)))
+
+(impl [a b] (expr-eval) [:le a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :le b tenv)))
+
+(impl [a b] (expr-eval) [:gt a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :gt b tenv)))
+
+(impl [a b] (expr-eval) [:ge a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :ge b tenv)))
+
+(impl [a b] (expr-eval) [:eq a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :eq b tenv)))
+
+(impl [a b] (expr-eval) [:neq a b]
+  (defmethod eval-ast [tenv ct]
+    (not (eval-bin-lhs a :eq b tenv))))
+
+(impl [a b] (expr-eval) [:del_op a b]
+  (defmethod eval-ast [tenv ct]
+    (let [va (eval-e a tenv)]
+      (eval-del-arg b tenv va))))
+
+(impl [c t f] (expr-eval) [:if_expr c t f]
+  (defmethod eval-ast [tenv ct]
+    (if (eval-e c tenv)
+      (eval-e t tenv)
+      (eval-e f tenv))))
+
+;; Lists and Tuples
+(impl [] (expr-eval) [:list_empty]
+  (defmethod eval-ast [tenv ct]
+    (call "llvm" "sentinel" 0)))
+
+(impl [h t] (expr-eval) [:list_cons h t]
+  (defmethod eval-ast [tenv ct]
+    (eval-list-cons-elem ct h t tenv)))
+
+(impl [elem-t] (list-elem-extract) [neutrino.builtin/list elem-t]
+  (defmethod eval-list-cons-elem [h t tenv]
+    (let [hv (eval-e h tenv)
+          tv (eval-e t tenv)]
+      (call "llvm" "as_ptr" (new (tuple Int64 (RunType elem-t) (java "llvm.ptr")) 1 hv tv))))
+  (defmethod eval-list-lit-typed [elems tenv]
+    (eval-list-lit elems elem-t tenv)))
+
+(impl [elems] (expr-eval) [:list_lit & elems]
+  (defmethod eval-ast [tenv ct]
+    (eval-list-lit-typed ct elems tenv)))
+
+(impl [] (list-lit-elems) []
+  (defmethod eval-list-lit [elem-t tenv]
+    (call "llvm" "sentinel" 0)))
+
+(impl [e es] (list-lit-elems) [e & es]
+  (defmethod eval-list-lit [elem-t tenv]
+    (let [hv (eval-e e tenv)
+          tv (eval-list-lit es elem-t tenv)]
+      (call "llvm" "as_ptr" (new (tuple Int64 (RunType elem-t) (java "llvm.ptr")) 1 hv tv)))))
+
+(impl [elems] (expr-eval) [:tuple_expr & elems]
+  (defmethod eval-ast [tenv ct]
+    (construct-tuple ct elems tenv)))
+
+(impl [elem-ts] (tuple-ctor-helper) [neutrino.builtin/tuple & elem-ts]
+  (defmethod construct-tuple [elems tenv]
+    (new (FieldsTuple elem-ts) & (eval-typed-tuple elem-ts elems tenv))))
+
+;; Pipe `a >> f(b)`
+(impl [lhs rhs] (expr-eval) [:pipe lhs rhs]
+  (defmethod eval-ast [tenv ct]
+    (eval-pipe-node this tenv)))
+
+(impl [node desug] (d0-pipe-desug desug) node
+  (defmethod eval-pipe-node [tenv]
+    (eval-e desug tenv)))
+
+;; Case Expression
+(impl [scrut branches] (expr-eval) [:case_expr scrut & branches]
+  (defmethod eval-ast [tenv ct]
+    (eval-case-scrut scrut tenv branches)))
+
+;; Lambdas & Invocations
+(impl [pat body] (expr-eval) [:lambda_once pat body]
+  (defmethod eval-ast [tenv ct]
+    (build-lambda-val ct tenv)))
+
+(impl [pat body] (expr-eval) [:lambda_many pat body]
+  (defmethod eval-ast [tenv ct]
+    (build-lambda-val ct tenv)))
+
+(impl [f arg] (expr-eval) [:invoke_once f arg]
+  (defmethod eval-ast [tenv ct]
+    (eval-invoke-ft f :once arg ct tenv)))
+
+(impl [f arg] (expr-eval) [:invoke_many f arg]
+  (defmethod eval-ast [tenv ct]
+    (eval-invoke-ft f :many arg ct tenv)))
+
+(impl [binder-id first rest] (expr-eval) [:bind_expr binder-id first & rest]
+  (defmethod eval-ast [tenv ct]
+    (eval-bind-chain first rest binder-id tenv ct)))
+
+;; ============================================================================
+;; 11. Root Entry Points
+;; ============================================================================
+
+(root-expr run_asserts [unit]
+  (start-asserts unit unit))
+
+(root-expr run_main [unit world]
+  (start-main unit unit world))

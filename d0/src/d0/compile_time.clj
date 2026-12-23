@@ -247,6 +247,7 @@
                                                  trait-sym
                                                  ast-node)]
                  (let [callee-nodes (merge (:captured-nodes impl)
+                                           {'d0.core/this ast-node}
                                            (zipmap (:tr-args impl) (:args dast-match))
                                            pat-bindings
                                            def-bindings)
@@ -372,6 +373,7 @@
                                                  trait-sym
                                                  ast-node)]
                  (let [callee-nodes (merge (:captured-nodes impl)
+                                           {'d0.core/this ast-node}
                                            (zipmap (:tr-args impl) (:args dast-match))
                                            pat-bindings
                                            def-bindings)

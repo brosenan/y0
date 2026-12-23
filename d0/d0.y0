@@ -232,7 +232,8 @@
                                   (to-vec tr-args tr-args-vec)
                                   (given (def-tree-nodes tr-args-vec)
                                          (given (def-tree-nodes pattern-vars)
-                                                (defs-match-decls defs decls)))))))
+                                                (frame (given (fact (tree-node d0.core/this))
+                                                              (defs-match-decls defs decls)))))))))
      (fact (impl {:trait tr-name
                   :pattern pattern-map}))
      (fact (d0.pred/impl {:trait tr-name
@@ -500,7 +501,8 @@
 (all [k n] (tree-node-fallback k n
                                ! n "does not represent a parse-tree node in this context"))
 
-;; Composite tree-node construction `(node a b ...)` for multi-node trait dispatch.
+;; Composite tree-node construction `(node a b ...)` and keyword tags for trait dispatch.
+(all [n] (tree-node-fallback :keyword n))
 (all [args] (tree-node-fallback :list (d0.core/node & args)) <- (node-args args))
 (all [xs] (node-args xs ! "Invalid node args" xs))
 (all [x xs] (node-args (x & xs)) <-

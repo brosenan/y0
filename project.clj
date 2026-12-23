@@ -13,5 +13,6 @@
   :profiles {:dev {:dependencies [[midje "1.10.10"]]}
              :uberjar {:aot :all}}
   :main y0.main
+  :jvm-opts ["-Xss2m"]
   :plugins [[lein-midje "3.2.2"]]
   :repl-options {:init-ns y0.core})
