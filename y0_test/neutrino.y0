@@ -1,0 +1,4150 @@
+(ns neutrino
+  (:declare neutrino.builtin)
+  (:declare neutrino.op)
+  (:declare neutrino.cls)
+  (:declare neutrino.fn)
+  (:declare neutrino.rigid)
+  (:declare neutrino.mrigid)
+  (:declare neutrino.gen)
+  (:declare neutrino.pat)
+  (:declare neutrino.fmt))
+
+;; # Neutrino Static Semantics in $y_0$
+;;
+;; This module defines the complete static semantics of **Neutrino**—a purely
+;; functional, linearly-typed programming language with algebraic data types
+;; (structs and unions), immutable borrowing (`&T`) and dereferencing (`*e`),
+;; type classes with **fully-parametric** instances, single-use (`->`) and
+;; multi-use (`~>`) lambdas, and syntactic sugar (`if`, `>>`, `<<`, list
+;; literals).
+
+;; ## LSP Decoration Hooks
+;;
+;; These total predicates attach semantic token, hover, and go-to-definition
+;; metadata to AST symbol leaves for the `"neutrino"` stylesheet in `lang-conf.edn`.
+
+(all [s] (sym-def-site s))
+(on-conflict [s] (sym-def-site s)
+  ! "Internal error: duplicate sym-def-site for" s)
+(all [s] (has-sym-def-site s :no))
+(on-conflict [s _f] (has-sym-def-site s _f)
+  ! "Internal error: duplicate has-sym-def-site for" s)
+
+(all [s has]
+     (register-sym-def-site s) =>
+     (assert! (has-sym-def-site s has))
+     (register-sym-def-site-if has s))
+(all [has s] (register-sym-def-site-if has s) =>)
+(all [s]
+     (register-sym-def-site-if :no s) =>
+     (register-sym-def-site-emit s))
+(all [s]
+     (register-sym-def-site-emit s) =>
+     (fact (has-sym-def-site s :yes))
+     (fact (sym-def-site s))
+     (export #{:global} [s' s]
+             (register-sym-def-site s')))
+
+(all [is-id s] (maybe-register-sym-def-site is-id s) =>)
+(all [s]
+     (maybe-register-sym-def-site :yes s) =>
+     (register-sym-def-site s))
+
+(all [node t] (var-ref node t))
+(all [s t] (var-ref [:ident s] t) <- (var-ref s t))
+
+(all [node params ret] (fn-ref node params ret))
+(all [s params ret]
+     (fn-ref [:ident s] params ret) <-
+     (fn-ref s params ret)
+     (sym-def-site s))
+
+(all [node arity] (type-ref node arity))
+(all [s arity] (type-ref [:ident s] arity) <- (type-ref s arity))
+
+(all [node] (type-var-ref node))
+(all [s] (type-var-ref [:type_var s]) <- (type-var-ref s))
+
+(all [node arity] (class-ref-decor node arity))
+(all [s arity] (class-ref-decor [:ident s] arity) <- (class-ref-decor s arity))
+
+(all [node t] (ctor-ref node t))
+(all [s t]
+     (ctor-ref [:ident s] t) <-
+     (ctor-ref s t)
+     (sym-def-site s))
+
+(all [node t] (expr-type node t))
+
+;; ## Utilities & Symbol Helpers
+
+;; Collision-free total symbol equality returning `:yes` or `:no`.
+(all [x res] (same-sym x res ! "Invalid same-sym key" x))
+(all [x xs] (same-sym [x & xs] :no))
+(all [x] (same-sym [x] :no))
+(on-conflict [x _res] (same-sym x _res)
+  ! "Internal error: duplicate same-sym entry for" x)
+
+(all [s x res]
+     (eq-sym s x res) <-
+     (exist [k]
+            (inspect x k)
+            (eq-sym-kind k s x res)))
+
+(all [k s x res] (eq-sym-kind k s x :no))
+(all [s x res]
+     (eq-sym-kind :symbol s x res) <-
+     (frame
+      (given (fact (same-sym [s] :yes))
+             (same-sym [x] res))))
+
+;; Concatenate two vectors.
+(all [xs ys out] (vec-concat xs ys out ! "vec-concat expects a vector, got" xs))
+(all [x xs ys rest]
+     (vec-concat [x & xs] ys [x & rest]) <-
+     (vec-concat xs ys rest))
+(all [ys] (vec-concat [] ys ys))
+
+;; Reverse a vector.
+(all [xs out]
+     (vec-reverse xs out) <-
+     (vec-reverse-acc xs [] out))
+(all [xs acc out] (vec-reverse-acc xs acc out ! "Expected vector, got" xs))
+(all [x xs acc out]
+     (vec-reverse-acc [x & xs] acc out) <-
+     (vec-reverse-acc xs [x & acc] out))
+(all [acc] (vec-reverse-acc [] acc acc))
+
+;; Build a unique symbol key for `(name, arity)` so functions can be overloaded
+;; by arity (e.g., `solve_for/2` and `solve_for/3`).
+(all [sym arity key]
+     (make-fn-key sym arity key) <-
+     (symbolize sym [arity] key))
+
+;; Map operator strings to clean, EDN-safe canonical operator symbols.
+(all [op sym] (op-str-to-sym op sym ! "Unknown operator" op))
+(fact (op-str-to-sym "==" neutrino.op/eq))
+(fact (op-str-to-sym "!=" neutrino.op/neq))
+(fact (op-str-to-sym "<=" neutrino.op/le))
+(fact (op-str-to-sym ">=" neutrino.op/ge))
+(fact (op-str-to-sym "<" neutrino.op/lt))
+(fact (op-str-to-sym ">" neutrino.op/gt))
+(fact (op-str-to-sym "+" neutrino.op/plus))
+(fact (op-str-to-sym "-" neutrino.op/minus))
+(fact (op-str-to-sym "*" neutrino.op/times))
+(fact (op-str-to-sym "/" neutrino.op/div))
+(fact (op-str-to-sym "del" neutrino.op/del))
+(fact (op-str-to-sym "![]" neutrino.op/invoke-once))
+(fact (op-str-to-sym "[]" neutrino.op/invoke-many))
+
+;; Normalize a `fn_name` AST node (`[:ident sym]` or `[:op_name [:op_sym op]]`)
+;; to a canonical symbol.
+(all [node sym] (fn-name-sym node sym ! "Expected function or operator name, got" node))
+(all [s] (fn-name-sym [:ident s] s))
+(all [op sym]
+     (fn-name-sym [:op_name [:op_sym op]] sym) <-
+     (op-str-to-sym op sym))
+
+;; Check whether a `fn_name` is a regular identifier (exportable) vs operator.
+(all [node res] (is-ident-fn-name node res ! "Expected function name, got" node))
+(all [s] (is-ident-fn-name [:ident s] :yes))
+(all [op] (is-ident-fn-name [:op_name op] :no))
+
+;; Count a unary list counter to produce fresh generator symbols.
+(all [n sym]
+     (fresh-gen-sym n sym) <-
+     (exist [len]
+            (length n len)
+            (symbolize "neutrino.gen" [len] sym)))
+
+;; Convert a `[:type_var sym]` symbol to its rigid type symbol (`neutrino.rigid/<Name>`).
+(all [sym rigid]
+     (rigid-sym sym rigid) <-
+     (exist [n]
+            (symbol-name sym n)
+            (symbolize "neutrino.rigid" [n] rigid)))
+
+;; Convert a method-local polymorphic type var symbol to a distinct rigid namespace
+;; (`neutrino.mrigid/<Name>`) so it never collides with an instance's type parameters.
+(all [sym mrigid]
+     (method-rigid-sym sym mrigid) <-
+     (exist [n]
+            (symbol-name sym n)
+            (symbolize "neutrino.mrigid" [n] mrigid)))
+
+;; ## Canonical Types and Type Resolution
+;;
+;; Canonical types put the type constructor symbol in position 0 so that `$y_0$`
+;; dispatches type-class instances on each type constructor without key collisions:
+;;
+;; - Built-in primitives: `[neutrino.builtin/int64]`, `[neutrino.builtin/float64]`,
+;;   `[neutrino.builtin/string]`, `[neutrino.builtin/bool]`,
+;;   `[neutrino.builtin/void]`, `[neutrino.builtin/io]`
+;; - Built-in parametric types: `[neutrino.builtin/list T]`,
+;;   `[neutrino.builtin/maybe T]`, `[neutrino.builtin/result T]`
+;; - User types: `[M/foo]`, `[M/pair A B]`
+;; - References: `[neutrino.builtin/ref T]`
+;; - Tuples (arity >= 2): `[neutrino.builtin/tuple T1 T2 ...]`
+;; - Closures: `[neutrino.builtin/fn-once A R caps]`, `[neutrino.builtin/fn-many A R caps]`
+;; - Rigid type variables (inside polymorphic bodies): `neutrino.rigid/T`
+
+;; Built-in type constructors keyed by string name (module-independent fallback).
+(all [s canon arity]
+     (builtin-type-ctor s canon arity ! "Unknown type" s))
+(fact (builtin-type-ctor "int64" neutrino.builtin/int64 0))
+(fact (builtin-type-ctor "float64" neutrino.builtin/float64 0))
+(fact (builtin-type-ctor "string" neutrino.builtin/string 0))
+(fact (builtin-type-ctor "bool" neutrino.builtin/bool 0))
+(fact (builtin-type-ctor "void" neutrino.builtin/void 0))
+(fact (builtin-type-ctor "io" neutrino.builtin/io 0))
+(fact (builtin-type-ctor "list" neutrino.builtin/list 1))
+(fact (builtin-type-ctor "maybe" neutrino.builtin/maybe 1))
+(fact (builtin-type-ctor "result" neutrino.builtin/result 1))
+
+;; User-defined (and imported) type constructors.
+(all [sym canon arity]
+     (type-ctor sym canon arity) <-
+     (exist [s]
+            (symbol-name sym s)
+            (builtin-type-ctor s canon arity ! "Unknown type" sym)))
+(on-conflict [sym _canon _arity] (type-ctor sym _canon _arity)
+  ! "Conflicting type definition for" sym ". Previous definition:" ?prev)
+
+;; Type-variable mapping during type resolution (bound inside `frame`).
+(all [sym target] (tvar-map sym target ! "Type variable" sym "is not in scope"))
+(on-conflict [sym _target] (tvar-map sym _target)
+  ! "Duplicate type variable" sym)
+
+;; Duplicate type-parameter detector (bound inside `frame`).
+(all [sym] (seen-tparam sym !))
+(on-conflict [sym] (seen-tparam sym)
+  ! "Duplicate type parameter" sym ". Previous occurrence:" ?prev)
+
+;; Resolve a type AST node into a canonical type using `tvar-map`.
+(all [node t] (resolve-type node t ! "Invalid type" node))
+
+(all [inner t]
+     (resolve-type [:paren_type inner] t) <-
+     (resolve-type inner t))
+
+(all [inner t]
+     (resolve-type [:ref_type inner] [neutrino.builtin/ref t]) <-
+     (resolve-type inner t))
+
+(all [sym t]
+     (resolve-type [:type_var sym] t) <-
+     (type-var-ref ?)
+     (tvar-map sym t))
+
+;; Built-in 0-arg canonical type vectors (preserving exact type names in diagnostics).
+(all [canon t] (zero-type-vec canon [canon]))
+(fact (zero-type-vec neutrino.builtin/int64 [neutrino.builtin/int64]))
+(fact (zero-type-vec neutrino.builtin/float64 [neutrino.builtin/float64]))
+(fact (zero-type-vec neutrino.builtin/string [neutrino.builtin/string]))
+(fact (zero-type-vec neutrino.builtin/bool [neutrino.builtin/bool]))
+(fact (zero-type-vec neutrino.builtin/void [neutrino.builtin/void]))
+(fact (zero-type-vec neutrino.builtin/io [neutrino.builtin/io]))
+
+;; Format a canonical type `t` as a clean metadata-free symbol (for error messages).
+(all [t sym]
+     (fmt-type t sym) <-
+     (exist [k]
+            (inspect t k)
+            (fmt-type-kind k t sym)))
+
+(all [k t sym]
+     (fmt-type-kind k t sym) <-
+     (symbolize "neutrino.fmt" ["_"] sym))
+(all [s sym]
+     (fmt-type-kind :symbol s sym) <-
+     (exist [n]
+            (symbol-name s n)
+            (symbolize "neutrino.fmt" [n] sym)))
+(all [head args sym]
+     (fmt-type-kind :vector [head & args] sym) <-
+     (fmt-type-vec head args sym))
+
+(all [head args sym]
+     (fmt-type-vec head args sym) <-
+     (exist [hn arg-strs]
+            (symbol-name head hn)
+            (fmt-type-strs args arg-strs)
+            (symbolize "neutrino.fmt" [hn & arg-strs] sym)))
+(all [a r caps sym]
+     (fmt-type-vec neutrino.builtin/fn-once [a r caps] sym) <-
+     (exist [as rs]
+            (fmt-type-str a as)
+            (fmt-type-str r rs)
+            (symbolize "neutrino.fmt" ["fn-once" as rs] sym)))
+(all [a r caps sym]
+     (fmt-type-vec neutrino.builtin/fn-many [a r caps] sym) <-
+     (exist [as rs]
+            (fmt-type-str a as)
+            (fmt-type-str r rs)
+            (symbolize "neutrino.fmt" ["fn-many" as rs] sym)))
+
+(all [t s]
+     (fmt-type-str t s) <-
+     (exist [sym]
+            (fmt-type t sym)
+            (symbol-name sym s)))
+
+(all [ts ss] (fmt-type-strs ts ss ! "Invalid type list" ts))
+(all [t ts s ss]
+     (fmt-type-strs [t & ts] [s & ss]) <-
+     (fmt-type-str t s)
+     (fmt-type-strs ts ss))
+(fact (fmt-type-strs [] []))
+
+;; Format a vector of canonical types into a metadata-free vector of `neutrino.fmt/*`
+;; symbols (so `extract-expr-text` renders `"int64, string"` instead of `[t & ts]`).
+(all [ts fts]
+     (fmt-type-list ts fts) <-
+     (exist [raw]
+            (fmt-type-list-acc ts raw)
+            (to-vec raw fts)))
+
+(all [ts out] (fmt-type-list-acc ts out ! "Invalid type list" ts))
+(all [t ts ft fts]
+     (fmt-type-list-acc [t & ts] [ft & fts]) <-
+     (fmt-type t ft)
+     (fmt-type-list-acc ts fts))
+(fact (fmt-type-list-acc [] []))
+
+;; Unify `actual` and `expected` types, formatting both cleanly on mismatch.
+(all [actual expected expr]
+     (expect-type actual expected expr) <-
+     (exist [fa fe]
+            (fmt-type actual fa)
+            (fmt-type expected fe)
+            (= actual expected
+               ! "Type mismatch: expression" expr
+               "expected to have type" fe ", inferred" fa)))
+
+;; Require `actual` to be `bool`, formatting it cleanly on mismatch.
+(all [actual expr]
+     (expect-bool actual expr) <-
+     (exist [fa]
+            (fmt-type actual fa)
+            (= actual [neutrino.builtin/bool]
+               ! "Type mismatch: expression" expr "expected to be bool, inferred" fa)))
+
+;; Attach `fn-ref` with formatted parameter and return types to a function ident node.
+(all [node ps ret]
+     (decorate-fn-ref node ps ret) <-
+     (exist [fps fret]
+            (fmt-type-list ps fps)
+            (fmt-type ret fret)
+            (fn-ref node fps fret)))
+
+(all [ident-node sym canon arity t]
+     (resolve-type [:type_name ident-node] t) <-
+     (= ident-node [:ident sym])
+     (type-ctor sym canon arity)
+     (= arity 0 ! "Type" ident-node "expects" arity "type arguments, got 0")
+     (zero-type-vec canon t)
+     (type-ref ident-node 0))
+
+(all [ident-node sym raw-args canon arity resolved-args actual]
+     (resolve-type [:type_app ident-node [:type_list & raw-args]] [canon & resolved-args]) <-
+     (= ident-node [:ident sym])
+     (type-ctor sym canon arity)
+     (length raw-args actual)
+     (= actual arity ! "Type" ident-node "expects" arity "type arguments, got" actual)
+     (type-ref ident-node arity)
+     (resolve-types raw-args resolved-args))
+
+(all [elems resolved]
+     (resolve-type [:tuple_type & elems] [neutrino.builtin/tuple & resolved]) <-
+     (resolve-types elems resolved))
+
+(all [nodes ts] (resolve-types nodes ts ! "Expected a list of types, got" nodes))
+(all [n ns t ts]
+     (resolve-types [n & ns] [t & ts]) <-
+     (resolve-type n t)
+     (resolve-types ns ts))
+(fact (resolve-types [] []))
+
+;; Collect unique `[:type_var sym]` symbols appearing in AST type expressions,
+;; using `sym-in-vec acc sym` so deduplication persists cleanly across multiple
+;; calls without relying on scoped `given` facts.
+(all [node acc out]
+     (collect-tvars-in-type node acc out) <-
+     (collect-tvars-list [node] acc out))
+
+(all [nodes acc out] (collect-tvars-list nodes acc out ! "Invalid type list" nodes))
+(all [n ns acc out]
+     (collect-tvars-list [n & ns] acc out) <-
+     (collect-tvars-one n ns acc out))
+(all [acc] (collect-tvars-list [] acc acc))
+
+(all [n ns acc out] (collect-tvars-one n ns acc out ! "Invalid type node" n))
+(all [inner ns acc out]
+     (collect-tvars-one [:paren_type inner] ns acc out) <-
+     (collect-tvars-list [inner & ns] acc out))
+(all [inner ns acc out]
+     (collect-tvars-one [:ref_type inner] ns acc out) <-
+     (collect-tvars-list [inner & ns] acc out))
+(all [id ns acc out]
+     (collect-tvars-one [:type_name id] ns acc out) <-
+     (collect-tvars-list ns acc out))
+(all [id args ns acc out]
+     (collect-tvars-one [:type_app id [:type_list & args]] ns acc out) <-
+     (exist [combined]
+            (vec-concat args ns combined)
+            (collect-tvars-list combined acc out)))
+(all [elems ns acc out]
+     (collect-tvars-one [:tuple_type & elems] ns acc out) <-
+     (exist [combined]
+            (vec-concat elems ns combined)
+            (collect-tvars-list combined acc out)))
+(all [sym ns acc out]
+     (collect-tvars-one [:type_var sym] ns acc out) <-
+     (exist [seen]
+            (sym-in-vec acc sym seen)
+            (collect-tvar-add seen sym ns acc out)))
+
+(all [seen sym ns acc out] (collect-tvar-add seen sym ns acc out ! "Invalid flag" seen))
+(all [sym ns acc out]
+     (collect-tvar-add :yes sym ns acc out) <-
+     (collect-tvars-list ns acc out))
+(all [sym ns acc out]
+     (collect-tvar-add :no sym ns acc out) <-
+     (collect-tvars-list ns [sym & acc] out))
+
+;; Collect type variables from a list of AST `[:constraint t cref]` nodes.
+(all [cs acc out] (collect-tvars-in-constraints cs acc out ! "Invalid constraints" cs))
+(all [t cref cs acc out]
+     (collect-tvars-in-constraints [[:constraint t cref] & cs] acc out) <-
+     (exist [ts mid]
+            (class-ref-arg-types cref ts)
+            (collect-tvars-list [t & ts] acc mid)
+            (collect-tvars-in-constraints cs mid out)))
+(all [acc] (collect-tvars-in-constraints [] acc acc))
+
+(all [cref ts] (class-ref-arg-types cref ts ! "Invalid class ref" cref))
+(all [id] (class-ref-arg-types [:named_class id] []))
+(all [id args] (class-ref-arg-types [:named_class id [:type_list & args]] args))
+(all [a r] (class-ref-arg-types [:fn_once_class a r] [a r]))
+(all [a r] (class-ref-arg-types [:fn_many_class a r] [a r]))
+
+;; Helper to map each `sym` in `vars` to a `neutrino.gen/<name>` ground symbol
+;; for building `with-meta` rule templates.
+(all [sym gsym]
+     (tvar-template-sym sym gsym) <-
+     (exist [s]
+            (symbol-name sym s)
+            (symbolize "neutrino.gen" [s] gsym)))
+
+(all [vars gvars] (tvar-template-syms vars gvars ! "Expected vector of symbols, got" vars))
+(all [v vs gv gvs]
+     (tvar-template-syms [v & vs] [gv & gvs]) <-
+     (tvar-template-sym v gv)
+     (tvar-template-syms vs gvs))
+(fact (tvar-template-syms [] []))
+
+;; Check that a canonical type contains NO unbound logic variables (ground check
+;; for undeclared monomorphic function parameters).
+(all [t param-node]
+     (check-ground-type t param-node) <-
+     (exist [k]
+            (inspect t k)
+            (check-ground-type-kind k t param-node)))
+
+(all [k t param-node] (check-ground-type-kind k t param-node))
+(all [t param-node]
+     (check-ground-type-kind :unknown t param-node
+                             ! "Cannot infer the type of argument" param-node
+                             ". Please provide an explicit declaration."))
+(all [elems param-node]
+     (check-ground-type-kind :vector elems param-node) <-
+     (check-ground-types elems param-node))
+
+(all [ts param-node] (check-ground-types ts param-node ! "Invalid type vector" ts))
+(all [t ts param-node]
+     (check-ground-types [t & ts] param-node) <-
+     (check-ground-type t param-node)
+     (check-ground-types ts param-node))
+(all [param-node] (check-ground-types [] param-node))
+
+;; Generalize any remaining unbound logic variables in a canonical type into
+;; fresh `neutrino.gen/<N>` symbols (used for undeclared functions whose return
+;; type has polymorphic/phantom type variables like `empty = []` or `prompt`).
+(all [t n-in n-out vars-in vars-out]
+     (generalize-type t n-in n-out vars-in vars-out) <-
+     (exist [k]
+            (inspect t k)
+            (generalize-type-kind k t n-in n-out vars-in vars-out)))
+
+(all [k t n-in n-out vars-in vars-out]
+     (generalize-type-kind k t n-in n-in vars-in vars-in))
+(all [t n-in vars-in sym]
+     (generalize-type-kind :unknown t n-in [:s & n-in] vars-in [sym & vars-in]) <-
+     (fresh-gen-sym n-in sym)
+     (= t sym))
+(all [elems n-in n-out vars-in vars-out]
+     (generalize-type-kind :vector elems n-in n-out vars-in vars-out) <-
+     (generalize-type-vec elems n-in n-out vars-in vars-out))
+
+(all [ts n-in n-out vars-in vars-out]
+     (generalize-type-vec ts n-in n-out vars-in vars-out ! "Invalid type vec" ts))
+(all [t ts n-in n-out vars-in vars-out]
+     (generalize-type-vec [t & ts] n-in n-out vars-in vars-out) <-
+     (exist [n-mid vars-mid]
+            (generalize-type t n-in n-mid vars-in vars-mid)
+            (generalize-type-vec ts n-mid n-out vars-mid vars-out)))
+(all [n vars] (generalize-type-vec [] n n vars vars))
+
+;; ## Built-in Type Classes and Instances
+
+;; ### `basic_type`
+;;
+;; Total classification predicate returning `:yes` or `:no` (so the linearity
+;; checker can query it without failing).
+(all [t] (basic-type-kind t :no))
+(on-conflict [t _res] (basic-type-kind t _res)
+  ! "Duplicate basic_type registration for" t)
+
+(fact (basic-type-kind [neutrino.builtin/int64] :yes))
+(fact (basic-type-kind [neutrino.builtin/float64] :yes))
+(fact (basic-type-kind [neutrino.builtin/bool] :yes))
+(all [t] (basic-type-kind [neutrino.builtin/ref t] :yes))
+
+;; Class predicate for `basic_type` (cannot be instantiated by user `instance`).
+(all [t aux]
+     (neutrino.cls/basic_type t aux) <-
+     (exist [res]
+            (basic-type-kind t res)
+            (require-basic-type res t)))
+(on-conflict [t _aux] (neutrino.cls/basic_type t _aux)
+  ! "Cannot define custom instance for built-in class basic_type")
+
+(all [res t] (require-basic-type res t ! "Invalid basic-type flag" res))
+(all [t] (require-basic-type :yes t))
+(all [t]
+     (require-basic-type :no t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class basic_type")))
+
+;; ### `delete`
+(all [t aux]
+     (neutrino.cls/delete t aux) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class delete")))
+(on-conflict [t _aux] (neutrino.cls/delete t _aux)
+  ! "Conflicting instance for type" t "of class delete . Previous instance:" ?prev)
+
+(fact (neutrino.cls/delete [neutrino.builtin/int64] []))
+(fact (neutrino.cls/delete [neutrino.builtin/float64] []))
+(fact (neutrino.cls/delete [neutrino.builtin/string] []))
+(fact (neutrino.cls/delete [neutrino.builtin/bool] []))
+(fact (neutrino.cls/delete [neutrino.builtin/void] []))
+(all [t] (neutrino.cls/delete [neutrino.builtin/ref t] []))
+(all [ts]
+     (neutrino.cls/delete [neutrino.builtin/tuple & ts] []) <-
+     (all-cls-delete ts))
+(all [t]
+     (neutrino.cls/delete [neutrino.builtin/list t] []) <-
+     (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/delete [neutrino.builtin/maybe t] []) <-
+     (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/delete [neutrino.builtin/result t] []) <-
+     (check-opt neutrino.cls/delete t))
+(all [a r caps]
+     (neutrino.cls/delete [neutrino.builtin/fn-once a r caps] []) <-
+     (all-cls-delete caps))
+(all [a r caps]
+     (neutrino.cls/delete [neutrino.builtin/fn-many a r caps] []) <-
+     (all-cls-delete caps))
+
+(all [ts] (all-cls-delete ts ! "Invalid type list for delete:" ts))
+(all [t ts]
+     (all-cls-delete [t & ts]) <-
+     (check-opt neutrino.cls/delete t)
+     (all-cls-delete ts))
+(fact (all-cls-delete []))
+
+;; ### `ref_eq`
+(all [t aux]
+     (neutrino.cls/ref_eq t aux ! "Type" t "is not an instance of class ref_eq"))
+(on-conflict [t _aux] (neutrino.cls/ref_eq t _aux)
+  ! "Conflicting instance for type" t "of class ref_eq . Previous instance:" ?prev)
+
+(fact (neutrino.cls/ref_eq [neutrino.builtin/int64] []))
+(fact (neutrino.cls/ref_eq [neutrino.builtin/float64] []))
+(fact (neutrino.cls/ref_eq [neutrino.builtin/string] []))
+(fact (neutrino.cls/ref_eq [neutrino.builtin/bool] []))
+(fact (neutrino.cls/ref_eq [neutrino.builtin/void] []))
+
+;; ### `eq`
+;;
+;; Note that reference equality uses the fully-parametric rule `&T : eq where T : ref_eq`,
+;; so `&string == &string` works out of the box without non-parametric `&string` specialization.
+(all [t aux]
+     (neutrino.cls/eq t aux ! "Type" t "is not an instance of class eq"))
+(on-conflict [t _aux] (neutrino.cls/eq t _aux)
+  ! "Conflicting instance for type" t "of class eq . Previous instance:" ?prev)
+
+(fact (neutrino.cls/eq [neutrino.builtin/int64] []))
+(fact (neutrino.cls/eq [neutrino.builtin/float64] []))
+(fact (neutrino.cls/eq [neutrino.builtin/string] []))
+(fact (neutrino.cls/eq [neutrino.builtin/bool] []))
+(fact (neutrino.cls/eq [neutrino.builtin/void] []))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/ref t] []) <-
+     (check-opt neutrino.cls/ref_eq t))
+(all [ts]
+     (neutrino.cls/eq [neutrino.builtin/tuple & ts] []) <-
+     (all-cls-eq ts))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/list t] []) <-
+     (check-opt neutrino.cls/eq t))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/maybe t] []) <-
+     (check-opt neutrino.cls/eq t)
+     (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/result t] []) <-
+     (check-opt neutrino.cls/eq t)
+     (check-opt neutrino.cls/delete t))
+
+(all [ts] (all-cls-eq ts ! "Invalid type list for eq:" ts))
+(all [t ts]
+     (all-cls-eq [t & ts]) <-
+     (check-opt neutrino.cls/eq t)
+     (all-cls-eq ts))
+(fact (all-cls-eq []))
+
+;; ### `ord`
+(all [t aux]
+     (neutrino.cls/ord t aux ! "Type" t "is not an instance of class ord"))
+(on-conflict [t _aux] (neutrino.cls/ord t _aux)
+  ! "Conflicting instance for type" t "of class ord . Previous instance:" ?prev)
+
+(fact (neutrino.cls/ord [neutrino.builtin/int64] []))
+(fact (neutrino.cls/ord [neutrino.builtin/float64] []))
+(fact (neutrino.cls/ord [neutrino.builtin/string] []))
+
+;; ### `plus`, `minus`, `times`, `div`
+(all [t aux]
+     (neutrino.cls/plus t aux ! "Type" t "is not an instance of class plus"))
+(on-conflict [t _aux] (neutrino.cls/plus t _aux)
+  ! "Conflicting instance for type" t "of class plus . Previous instance:" ?prev)
+(fact (neutrino.cls/plus [neutrino.builtin/int64] []))
+(fact (neutrino.cls/plus [neutrino.builtin/float64] []))
+(fact (neutrino.cls/plus [neutrino.builtin/string] []))
+
+(all [t aux]
+     (neutrino.cls/minus t aux ! "Type" t "is not an instance of class minus"))
+(on-conflict [t _aux] (neutrino.cls/minus t _aux)
+  ! "Conflicting instance for type" t "of class minus . Previous instance:" ?prev)
+(fact (neutrino.cls/minus [neutrino.builtin/int64] []))
+(fact (neutrino.cls/minus [neutrino.builtin/float64] []))
+
+(all [t aux]
+     (neutrino.cls/times t aux ! "Type" t "is not an instance of class times"))
+(on-conflict [t _aux] (neutrino.cls/times t _aux)
+  ! "Conflicting instance for type" t "of class times . Previous instance:" ?prev)
+(fact (neutrino.cls/times [neutrino.builtin/int64] []))
+(fact (neutrino.cls/times [neutrino.builtin/float64] []))
+
+(all [t aux]
+     (neutrino.cls/div t aux ! "Type" t "is not an instance of class div"))
+(on-conflict [t _aux] (neutrino.cls/div t _aux)
+  ! "Conflicting instance for type" t "of class div . Previous instance:" ?prev)
+(fact (neutrino.cls/div [neutrino.builtin/int64] []))
+(fact (neutrino.cls/div [neutrino.builtin/float64] []))
+
+;; ### `(A -> R)` (`fn_once_class`) and `(A ~> R)` (`fn_many_class`)
+(all [t aux]
+     (neutrino.cls/fn-once t aux) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class (A -> R)")))
+(on-conflict [t _aux] (neutrino.cls/fn-once t _aux)
+  ! "Conflicting instance for type" t "of class (A -> R) . Previous instance:" ?prev)
+(all [a r caps]
+     (neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps] [a r]))
+
+(all [t aux]
+     (neutrino.cls/fn-many t aux) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class (A ~> R)")))
+(on-conflict [t _aux] (neutrino.cls/fn-many t _aux)
+  ! "Conflicting instance for type" t "of class (A ~> R) . Previous instance:" ?prev)
+(all [a r caps]
+     (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps] [a r]))
+
+;; ### Class Registry (`class-info`)
+;;
+;; Each class records:
+;; - `cpred`: predicate symbol (`neutrino.cls/<name>` for built-ins, or unique
+;;   per-class predicate symbol for user classes)
+;; - `param-modes`: vector of `:in` / `:out` for each class parameter (determining
+;;   which parameters are inputs from method args vs outputs inferred by instances)
+;; - `self-var`: template symbol for self type
+;; - `cparams`: vector of template symbols for class parameters
+;; - `methods`: vector of `[mname arity param-types ret-type m-constraints m-extra-vars]`
+;; - `instantiable`: `:yes` or `:no` (`basic_type` is `:no`)
+
+(all [s cpred modes self-v cparams methods inst]
+     (builtin-class-info s cpred modes self-v cparams methods inst
+                         ! "Type class" s "does not exist"))
+
+(fact (builtin-class-info "basic_type" neutrino.cls/basic_type []
+                          neutrino.gen/T [] [] :no))
+
+(fact (builtin-class-info "delete" neutrino.cls/delete []
+                          neutrino.gen/T []
+                          [[neutrino.op/del 2 [neutrino.gen/X neutrino.gen/T] neutrino.gen/X [] [neutrino.gen/X]]]
+                          :yes))
+
+(fact (builtin-class-info "ref_eq" neutrino.cls/ref_eq []
+                          neutrino.gen/T []
+                          [[neutrino.op/eq_ref 2 [[neutrino.builtin/ref neutrino.gen/T] [neutrino.builtin/ref neutrino.gen/T]] [neutrino.builtin/bool] [] []]]
+                          :yes))
+
+(fact (builtin-class-info "eq" neutrino.cls/eq []
+                          neutrino.gen/E []
+                          [[neutrino.op/eq 2 [neutrino.gen/E neutrino.gen/E] [neutrino.builtin/bool] [] []]]
+                          :yes))
+
+(fact (builtin-class-info "ord" neutrino.cls/ord []
+                          neutrino.gen/T []
+                          [[neutrino.op/lt 2 [neutrino.gen/T neutrino.gen/T] [neutrino.builtin/bool] [] []]
+                           [neutrino.op/le 2 [neutrino.gen/T neutrino.gen/T] [neutrino.builtin/bool] [] []]
+                           [neutrino.op/gt 2 [neutrino.gen/T neutrino.gen/T] [neutrino.builtin/bool] [] []]
+                           [neutrino.op/ge 2 [neutrino.gen/T neutrino.gen/T] [neutrino.builtin/bool] [] []]]
+                          :yes))
+
+(fact (builtin-class-info "plus" neutrino.cls/plus []
+                          neutrino.gen/T []
+                          [[neutrino.op/plus 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
+                          :yes))
+
+(fact (builtin-class-info "minus" neutrino.cls/minus []
+                          neutrino.gen/T []
+                          [[neutrino.op/minus 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
+                          :yes))
+
+(fact (builtin-class-info "times" neutrino.cls/times []
+                          neutrino.gen/T []
+                          [[neutrino.op/times 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
+                          :yes))
+
+(fact (builtin-class-info "div" neutrino.cls/div []
+                          neutrino.gen/T []
+                          [[neutrino.op/div 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
+                          :yes))
+
+;; User-defined (and imported) classes, falling back to `builtin-class-info`.
+(all [sym cpred modes self-v cparams methods inst]
+     (class-info sym cpred modes self-v cparams methods inst) <-
+     (exist [s]
+            (symbol-name sym s)
+            (builtin-class-info s cpred modes self-v cparams methods inst)))
+(on-conflict [sym _cp _m _sv _cps _ms _inst] (class-info sym _cp _m _sv _cps _ms _inst)
+  ! "Conflicting type class definition for" sym ". Previous definition:" ?prev)
+
+;; Resolve a `class_ref` AST node to `[cpred aux-types modes self-v cparams methods inst]`.
+(all [cref cpred aux modes self-v cparams methods inst]
+     (resolve-class-ref cref cpred aux modes self-v cparams methods inst
+                        ! "Invalid type class reference" cref))
+
+(all [ident-node sym cpred modes self-v cparams methods inst arity]
+     (resolve-class-ref [:named_class ident-node] cpred [] modes self-v cparams methods inst) <-
+     (= ident-node [:ident sym])
+     (class-info sym cpred modes self-v cparams methods inst)
+     (length cparams arity)
+     (= arity 0 ! "Type class" ident-node "expects" arity "type arguments, got 0")
+     (class-ref-decor ident-node 0))
+
+(all [ident-node sym raw-args cpred aux modes self-v cparams methods inst expected actual]
+     (resolve-class-ref [:named_class ident-node [:type_list & raw-args]]
+                        cpred aux modes self-v cparams methods inst) <-
+     (= ident-node [:ident sym])
+     (class-info sym cpred modes self-v cparams methods inst)
+     (length cparams expected)
+     (length raw-args actual)
+     (= actual expected ! "Type class" ident-node "expects" expected "type arguments, got" actual)
+     (class-ref-decor ident-node expected)
+     (resolve-types raw-args aux))
+
+(all [a-node r-node a r]
+     (resolve-class-ref [:fn_once_class a-node r-node]
+                        neutrino.cls/fn-once [a r] [:in :out]
+                        neutrino.gen/F [neutrino.gen/A neutrino.gen/R]
+                        [[neutrino.op/invoke-once 2 [neutrino.gen/F neutrino.gen/A] neutrino.gen/R [] []]]
+                        :yes) <-
+     (resolve-type a-node a)
+     (resolve-type r-node r))
+
+(all [a-node r-node a r]
+     (resolve-class-ref [:fn_many_class a-node r-node]
+                        neutrino.cls/fn-many [a r] [:in :out]
+                        neutrino.gen/F [neutrino.gen/A neutrino.gen/R]
+                        [[neutrino.op/invoke-many 2 [[neutrino.builtin/ref neutrino.gen/F] neutrino.gen/A] neutrino.gen/R [] []]]
+                        :yes) <-
+     (resolve-type a-node a)
+     (resolve-type r-node r))
+
+;; Resolve a list of `[:constraint t cref]` AST nodes into canonical constraints
+;; `[cpred self-t aux-ts]`.
+(all [cs out] (resolve-constraints cs out ! "Invalid constraints" cs))
+(all [t-node cref cs cpred t aux rest]
+     (resolve-constraints [[:constraint t-node cref] & cs] [[cpred t aux] & rest]) <-
+     (exist [_modes _sv _cps _ms _inst]
+            (resolve-type t-node t)
+            (resolve-class-ref cref cpred aux _modes _sv _cps _ms _inst)
+            (resolve-constraints cs rest)))
+(fact (resolve-constraints [] []))
+
+;; ### Constraint Checking & Assumption
+
+;; Check a non-parametric constraint `[cpred t []]`, tolerating unbound `:unknown`
+;; type variables (e.g., empty list `[]` or `none`).
+(all [cpred t]
+     (check-opt cpred t) <-
+     (exist [k]
+            (inspect t k)
+            (check-opt-k k cpred t)))
+
+(all [k cpred t]
+     (check-opt-k k cpred t) <-
+     (cpred t []))
+(all [cpred t] (check-opt-k :unknown cpred t))
+
+;; Check a single canonical constraint `[cpred t aux]`.
+(all [c] (check-one-constraint c ! "Invalid constraint" c))
+(all [cpred t aux]
+     (check-one-constraint [cpred t aux]) <-
+     (check-one-constraint-aux aux cpred t))
+
+(all [aux cpred t] (check-one-constraint-aux aux cpred t ! "Invalid aux" aux))
+(all [a as cpred t]
+     (check-one-constraint-aux [a & as] cpred t) <-
+     (cpred t [a & as]))
+(all [cpred t]
+     (check-one-constraint-aux [] cpred t) <-
+     (check-opt cpred t))
+
+;; Sequential constraint checking (used as fallback for instances with >6 constraints).
+(all [cs] (check-constraints-seq cs ! "Invalid constraints" cs))
+(all [c cs]
+     (check-constraints-seq [c & cs]) <-
+     (check-one-constraint c)
+     (check-constraints-seq cs))
+(fact (check-constraints-seq []))
+
+;; Two-pass constraint checking (used at expression boundaries):
+;; Pass 1 solves parametric constraints (`aux` non-empty) to a fixpoint so that
+;; both outer-to-inner (`let(1, x -> x + x)`) and inner-to-outer (`convert(convert(x))`,
+;; `by_currying![1]![2]![3]`, `do(w1, f![val])`) chains resolve in any order.
+;; Pass 2 checks all non-parametric constraints (`aux` empty) once types are resolved.
+(all [cs]
+     (check-constraints cs) <-
+     (exist [param-cs nonparam-cs]
+            (partition-constraints cs param-cs nonparam-cs)
+            (solve-param-fixpoint param-cs)
+            (check-nonparam-seq nonparam-cs)))
+
+(all [cs] (check-nonparam-seq cs ! "Invalid constraints" cs))
+(all [cpred t cs]
+     (check-nonparam-seq [[cpred t []] & cs]) <-
+     (check-opt cpred t)
+     (check-nonparam-seq cs))
+(fact (check-nonparam-seq []))
+
+(all [cs ps nps] (partition-constraints cs ps nps ! "Invalid constraints" cs))
+(all [cpred t aux cs ps nps]
+     (partition-constraints [[cpred t aux] & cs] ps nps) <-
+     (partition-one-constraint aux cpred t cs ps nps))
+(fact (partition-constraints [] [] []))
+
+(all [aux cpred t cs ps nps]
+     (partition-one-constraint aux cpred t cs ps nps ! "Invalid aux" aux))
+(all [a as cpred t cs rest-ps nps]
+     (partition-one-constraint [a & as] cpred t cs [[cpred t [a & as]] & rest-ps] nps) <-
+     (partition-constraints cs rest-ps nps))
+(all [cpred t cs ps rest-nps]
+     (partition-one-constraint [] cpred t cs ps [[cpred t []] & rest-nps]) <-
+     (partition-constraints cs ps rest-nps))
+
+(all [cs]
+     (solve-param-fixpoint cs) <-
+     (exist [deferred progress]
+            (solve-param-sweep cs [] deferred :no progress)
+            (solve-param-continue deferred progress)))
+(fact (solve-param-fixpoint []))
+
+(all [cs def-in def-out prog-in prog-out]
+     (solve-param-sweep cs def-in def-out prog-in prog-out ! "Invalid constraints" cs))
+(all [cpred t aux cs def-in def-out prog-in prog-out]
+     (solve-param-sweep [[cpred t aux] & cs] def-in def-out prog-in prog-out) <-
+     (exist [k]
+            (inspect t k)
+            (solve-param-one k cpred t aux cs def-in def-out prog-in prog-out)))
+(all [def prog] (solve-param-sweep [] def def prog prog))
+
+(all [k cpred t aux cs def-in def-out prog-in prog-out]
+     (solve-param-one k cpred t aux cs def-in def-out prog-in prog-out) <-
+     (cpred t aux)
+     (solve-param-sweep cs def-in def-out :yes prog-out))
+(all [cpred t aux cs def-in def-out prog-in prog-out]
+     (solve-param-one :unknown cpred t aux cs def-in def-out prog-in prog-out) <-
+     (solve-param-sweep cs [[cpred t aux] & def-in] def-out prog-in prog-out))
+
+(all [deferred progress]
+     (solve-param-continue deferred progress ! "Invalid deferred constraints" deferred))
+(all [c cs progress]
+     (solve-param-continue [c & cs] progress) <-
+     (solve-param-next progress [c & cs]))
+(all [progress] (solve-param-continue [] progress))
+
+(all [progress cs] (solve-param-next progress cs ! "Invalid progress flag" progress))
+(all [cs]
+     (solve-param-next :yes cs) <-
+     (solve-param-fixpoint cs))
+(all [cpred t aux cs]
+     (solve-param-next :no [[cpred t aux] & cs]) <-
+     (cpred t aux))
+
+;; Superclass constraints registered per class predicate `cpred`, enabling
+;; both instance superclass verification and transitive assumption inside
+;; polymorphic function/method bodies.
+(all [cpred self-v cparams super-cs]
+     (class-super-cs cpred neutrino.gen/T [] []))
+(on-conflict [cpred _sv _cps _scs] (class-super-cs cpred _sv _cps _scs)
+  ! "Duplicate superclass registration for" cpred)
+
+;; Built-in classes that already cover all tuple arities via a variadic rule
+;; (`eq` and `delete`), so user `instance (A, B, ...) : eq/delete` conflicts.
+(all [cpred] (builtin-tuple-cls cpred :no))
+(fact (builtin-tuple-cls neutrino.cls/eq :yes))
+(fact (builtin-tuple-cls neutrino.cls/delete :yes))
+
+;; Instantiate superclass constraints of `cpred` for subject `t` and args `aux`.
+(all [cpred t aux out]
+     (inst-super-constraints cpred t aux out) <-
+     (exist [sv cps scs]
+            (class-super-cs cpred sv cps scs)
+            (inst-super-if-nonempty scs sv cps t aux out)))
+
+(all [scs sv cps t aux out]
+     (inst-super-if-nonempty scs sv cps t aux out ! "Invalid super constraints" scs))
+(all [c cs sv cps t aux out]
+     (inst-super-if-nonempty [c & cs] sv cps t aux out) <-
+     (replace-meta [sv & cps]
+                   [[sv & cps] [c & cs]]
+                   [[t & aux] out]))
+(all [sv cps t aux] (inst-super-if-nonempty [] sv cps t aux []))
+
+;; Guard against assuming the same `(cpred, t)` constraint twice in one frame
+;; (e.g., when both `T : a` and `T : b` appear where `b` has superclass `a`).
+;; Keyed on a symbolized `cpred-<fmt-t>` symbol so different types `t` for the
+;; same `cpred` never collide in predstore indexing.
+(all [key] (assumed-cls key :no))
+(on-conflict [key _v] (assumed-cls key _v)
+  ! "Duplicate assumed-cls for" key)
+
+(all [cpred t akey]
+     (make-assumed-key cpred t akey) <-
+     (exist [ft]
+            (fmt-type t ft)
+            (symbolize cpred [ft] akey)))
+
+;; Assume a list of canonical constraints (and transitively their superclass
+;; constraints) as local facts inside a `frame`.
+(all [cs] (assume-constraints-stmt cs) =>)
+(all [cpred t aux cs
+      akey already]
+     (assume-constraints-stmt [[cpred t aux] & cs]) =>
+     (assert!
+      (exist []
+             (make-assumed-key cpred t akey)
+             (assumed-cls akey already)))
+     (assume-if-new already akey cpred t aux)
+     (assume-constraints-stmt cs))
+
+(all [already akey cpred t aux] (assume-if-new already akey cpred t aux) =>)
+(all [akey cpred t aux
+      is-basic inst-super]
+     (assume-if-new :no akey cpred t aux) =>
+     (fact (assumed-cls akey :yes))
+     (assert!
+      (exist []
+             (eq-sym cpred neutrino.cls/basic_type is-basic)
+             (inst-super-constraints cpred t aux inst-super)))
+     (assume-one-constraint is-basic cpred t aux)
+     (assume-constraints-stmt inst-super))
+
+(all [is-basic cpred t aux] (assume-one-constraint is-basic cpred t aux) =>)
+(all [cpred t aux
+      already-b]
+     (assume-one-constraint :yes cpred t aux) =>
+     (assert! (basic-type-kind t already-b))
+     (assume-basic-if-new already-b t))
+(all [cpred t aux]
+     (assume-one-constraint :no cpred t aux) =>
+     (with-meta [$cpred cpred $t t $aux aux]
+       (fact ($cpred $t $aux))))
+
+(all [already-b t] (assume-basic-if-new already-b t) =>)
+(all [t]
+     (assume-basic-if-new :no t) =>
+     (fact (basic-type-kind t :yes)))
+
+;; ### Left-to-Right Type-Variable Flow Validation
+;;
+;; Verifies that all type variables in `where` constraints and return types are
+;; inferable from the parameter types (for functions/methods) or instance head +
+;; input class parameters (for instances), flowing strictly left to right.
+
+(all [sym] (known-tvar sym :no))
+(on-conflict [sym _v] (known-tvar sym _v)
+  ! "Duplicate known-tvar for" sym)
+
+(all [vars] (mark-known-tvars vars) =>)
+(all [v vs]
+     (mark-known-tvars [v & vs]) =>
+     (mark-known-tvar-if-new v)
+     (mark-known-tvars vs))
+
+(all [v flag]
+     (mark-known-tvar-if-new v) =>
+     (assert! (known-tvar v flag))
+     (mark-known-tvar-add flag v))
+
+(all [flag v] (mark-known-tvar-add flag v) =>)
+(all [v]
+     (mark-known-tvar-add :no v) =>
+     (fact (known-tvar v :yes)))
+
+;; Check that every type variable in `vars` is already known.
+(all [vars] (check-all-known-tvars vars ! "Expected vector of type vars, got" vars))
+(all [v vs]
+     (check-all-known-tvars [v & vs]) <-
+     (exist [flag]
+            (known-tvar v flag)
+            (= flag :yes ! "Type variable" v "cannot be inferred in this context"))
+     (check-all-known-tvars vs))
+(fact (check-all-known-tvars []))
+
+;; Walk `constraints` left-to-right, checking that each constraint's subject
+;; (and `:in` class args) only use known type variables, then adding type vars
+;; from its `:out` class args to `known-tvar`, and finally checking `target-types`.
+(all [cs target-types]
+     (check-type-flow-constraints cs target-types ! "Invalid constraints" cs))
+(all [t-node cref cs target-types]
+     (check-type-flow-constraints [[:constraint t-node cref] & cs] target-types) <-
+     (exist [out-vars]
+            (check-one-flow-constraint t-node cref out-vars)
+            (given (mark-known-tvars out-vars)
+                   (check-type-flow-constraints cs target-types))))
+
+(all [t-node cref out-vars]
+     (check-one-flow-constraint t-node cref out-vars) <-
+     (exist [subj-vars modes arg-nodes in-nodes out-nodes in-vars]
+            (frame (collect-tvars-list [t-node] [] subj-vars))
+            (check-all-known-tvars subj-vars)
+            (class-ref-modes-and-args cref modes arg-nodes)
+            (split-by-modes modes arg-nodes in-nodes out-nodes)
+            (frame (collect-tvars-list in-nodes [] in-vars))
+            (check-all-known-tvars in-vars)
+            (frame (collect-tvars-list out-nodes [] out-vars))))
+(all [target-types]
+     (check-type-flow-constraints [] target-types) <-
+     (exist [ret-vars]
+            (frame (collect-tvars-list target-types [] ret-vars))
+            (check-all-known-tvars ret-vars)))
+
+(all [cref modes args] (class-ref-modes-and-args cref modes args ! "Invalid class ref" cref))
+(all [id sym _cp modes _sv _cps _ms _inst]
+     (class-ref-modes-and-args [:named_class id] modes []) <-
+     (= id [:ident sym])
+     (class-info sym _cp modes _sv _cps _ms _inst))
+(all [id sym args _cp modes _sv _cps _ms _inst]
+     (class-ref-modes-and-args [:named_class id [:type_list & args]] modes args) <-
+     (= id [:ident sym])
+     (class-info sym _cp modes _sv _cps _ms _inst))
+(all [a r] (class-ref-modes-and-args [:fn_once_class a r] [:in :out] [a r]))
+(all [a r] (class-ref-modes-and-args [:fn_many_class a r] [:in :out] [a r]))
+
+;; Wait: for `F : (A -> R)` in `where` clauses (like `where F : (T -> NXT)`),
+;; BOTH `A` and `R` can be inferred from `F`! Let's check `map(S, F) : seq(T2)`:
+;; `S : seq(T1)` introduces `T1`; `F : (T1 ~> T2)` has `T1` already known and
+;; introduces `T2`. What about `declare apply_once(F, int64) -> int64 where F : (int64 -> int64)`?
+;; `int64` has 0 type vars. What about `declare f(F) -> A where F : (A -> R)`?
+;; Since `F` determines `(A, R)` in `cls-fn-once`, BOTH `A` and `R` are `:out`
+;; relative to `F`! Wait: let's verify `class P : proc(W, T)` too:
+;; `do(W, P) -> (W, result(T))` has `W` in args (`:in`), `T` only in ret (`:out`).
+;; For `F : (A -> R)`, `A` is in `(![] )(F, A)` args, so `A` is `:in` for `instance`
+;; heads, and in `where F : (A -> R)` if `A` wasn't known yet (rare) wait: in
+;; `map` and `filter` and `let_io` and `bind_maybe` and `map_list`, `T1` is ALWAYS
+;; known before `F : (T1 -> T2)`! Let's check:
+;; - `map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2)`: `T1` in params!
+;; - `map(S, F) : seq(T2) where S : seq(T1), F : (T1 ~> T2)`: `T1` from `S : seq(T1)`!
+;; - `filter(S, F) : seq(T) where S : seq(T), T : delete, F : (&T ~> bool)`: `T` from `S : seq(T)`!
+;; - `let_io(P, F, T1) : proc(W, T1) where P : proc(W, T), T : delete, F : (T -> NXT), F : delete, NXT : proc(W, T1)`: `W` is `:in` of `proc`, `T` from `P : proc(W, T)`, `NXT` from `F : (T -> NXT)`!
+;; - `let(T1, F) -> T2 where F : (T1 -> T2)`: `T1` in params!
+;; - `update_first((T1, T2), F) -> (T1, T2) where F : (T1 -> T1)`: `T1` in params!
+;; Every single one has `:in` known BEFORE the constraint!
+(all [modes args ins outs] (split-by-modes modes args ins outs ! "Mode/arg mismatch:" modes args))
+(all [m ms a as ins outs]
+     (split-by-modes [m & ms] [a & as] ins outs) <-
+     (split-by-mode-one m a ms as ins outs))
+(fact (split-by-modes [] [] [] []))
+
+(all [m a ms as ins outs] (split-by-mode-one m a ms as ins outs ! "Invalid mode" m))
+(all [a ms as ins outs]
+     (split-by-mode-one :in a ms as [a & ins] outs) <-
+     (split-by-modes ms as ins outs))
+(all [a ms as ins outs]
+     (split-by-mode-one :out a ms as ins [a & outs]) <-
+     (split-by-modes ms as ins outs))
+
+;; ## Structs, Unions, and Built-in Algebraic Data Types
+
+;; `union-def` maps a canonical union type constructor symbol to
+;; `[tparams-template options]`, where each option is `[opt-key opt-name arity field-types]`.
+(all [canon tparams opts]
+     (union-def canon tparams opts !))
+(on-conflict [canon _tp _opts] (union-def canon _tp _opts)
+  ! "Conflicting union definition for" canon ". Previous definition:" ?prev)
+
+;; `union-opt` maps a union option key (e.g. `example/leaf-1` or `neutrino.builtin/just-1`)
+;; to `[canon tparams fields idx]`.
+(all [opt-key canon tparams fields idx]
+     (union-opt opt-key canon tparams fields idx ! "Unknown union option" opt-key))
+(on-conflict [opt-key _c _tp _fs _i] (union-opt opt-key _c _tp _fs _i)
+  ! "Conflicting union option" opt-key ". Previous definition:" ?prev)
+
+;; `struct-ctor` maps a struct constructor key to `[canon tparams fields]`.
+(all [ctor-key canon tparams fields]
+     (struct-ctor ctor-key canon tparams fields ! ctor-key "is not a struct constructor"))
+(on-conflict [ctor-key _c _tp _fs] (struct-ctor ctor-key _c _tp _fs)
+  ! "Conflicting struct constructor" ctor-key ". Previous definition:" ?prev)
+
+;; `is-ctor0` classifies zero-arity constructors (struct or union option) so
+;; patterns like `void`, `input`, `none`, `true`, `false` are distinguished from
+;; variable bindings.
+(all [sym res]
+     (is-ctor0 sym res) <-
+     (exist [s]
+            (symbol-name sym s)
+            (builtin-ctor0 s res)))
+(on-conflict [sym _res] (is-ctor0 sym _res)
+  ! "Conflicting zero-arity constructor" sym ". Previous definition:" ?prev)
+
+(all [s] (builtin-ctor0 s :no))
+(fact (builtin-ctor0 "true" [:union neutrino.builtin/true]))
+(fact (builtin-ctor0 "false" [:union neutrino.builtin/false]))
+(fact (builtin-ctor0 "void" [:struct neutrino.builtin/void]))
+(fact (builtin-ctor0 "none" [:union neutrino.builtin/none]))
+
+;; Built-in union & struct definitions.
+(fact (union-def neutrino.builtin/bool []
+                 [[neutrino.builtin/true-0 neutrino.builtin/true 0 []]
+                  [neutrino.builtin/false-0 neutrino.builtin/false 0 []]]))
+(fact (union-opt neutrino.builtin/true-0 neutrino.builtin/bool [] [] 0))
+(fact (union-opt neutrino.builtin/false-0 neutrino.builtin/bool [] [] 1))
+
+(fact (union-def neutrino.builtin/list [neutrino.gen/T]
+                 [[neutrino.builtin/nil-0 neutrino.builtin/nil 0 []]
+                  [neutrino.builtin/cons-2 neutrino.builtin/cons 2 [neutrino.gen/T [neutrino.builtin/list neutrino.gen/T]]]]))
+(fact (union-opt neutrino.builtin/nil-0 neutrino.builtin/list [neutrino.gen/T] [] 0))
+(fact (union-opt neutrino.builtin/cons-2 neutrino.builtin/list [neutrino.gen/T]
+                 [neutrino.gen/T [neutrino.builtin/list neutrino.gen/T]] 1))
+
+(fact (union-def neutrino.builtin/maybe [neutrino.gen/T]
+                 [[neutrino.builtin/just-1 neutrino.builtin/just 1 [neutrino.gen/T]]
+                  [neutrino.builtin/none-0 neutrino.builtin/none 0 []]]))
+(fact (union-opt neutrino.builtin/just-1 neutrino.builtin/maybe [neutrino.gen/T] [neutrino.gen/T] 0))
+(fact (union-opt neutrino.builtin/none-0 neutrino.builtin/maybe [neutrino.gen/T] [] 1))
+
+(fact (union-def neutrino.builtin/result [neutrino.gen/T]
+                 [[neutrino.builtin/ok-1 neutrino.builtin/ok 1 [neutrino.gen/T]]
+                  [neutrino.builtin/error-1 neutrino.builtin/error 1 [[neutrino.builtin/string]]]]))
+(fact (union-opt neutrino.builtin/ok-1 neutrino.builtin/result [neutrino.gen/T] [neutrino.gen/T] 0))
+(fact (union-opt neutrino.builtin/error-1 neutrino.builtin/result [neutrino.gen/T] [[neutrino.builtin/string]] 1))
+
+(fact (struct-ctor neutrino.builtin/void-0 neutrino.builtin/void [] []))
+
+;; Lookup helper for union options (checks user-defined first, then built-in name).
+(all [sym arity canon tparams fields idx]
+     (lookup-union-opt sym arity canon tparams fields idx) <-
+     (exist [key found]
+            (make-fn-key sym arity key)
+            (has-user-union-opt key found)
+            (lookup-union-opt-dispatch found key sym arity canon tparams fields idx)))
+
+(all [key] (has-user-union-opt key :no))
+(on-conflict [key _f] (has-user-union-opt key _f)
+  ! "Conflicting union option" key ". Previous definition:" ?prev)
+
+(all [found key sym arity canon tparams fields idx]
+     (lookup-union-opt-dispatch found key sym arity canon tparams fields idx
+                                ! "Invalid flag" found))
+(all [key sym arity canon tparams fields idx]
+     (lookup-union-opt-dispatch :yes key sym arity canon tparams fields idx) <-
+     (union-opt key canon tparams fields idx))
+(all [key sym arity canon tparams fields idx]
+     (lookup-union-opt-dispatch :no key sym arity canon tparams fields idx) <-
+     (exist [s bkey]
+            (symbol-name sym s)
+            (symbolize "neutrino.builtin" [s arity] bkey)
+            (union-opt bkey canon tparams fields idx ! "Unknown union option" sym)))
+
+;; Lookup helper for struct constructors (checks user-defined first, then built-in).
+(all [key] (has-user-struct-ctor key :no))
+(on-conflict [key _f] (has-user-struct-ctor key _f)
+  ! "Conflicting struct constructor" key ". Previous definition:" ?prev)
+
+(all [sym arity canon tparams fields]
+     (lookup-struct-ctor sym arity canon tparams fields) <-
+     (exist [key found]
+            (make-fn-key sym arity key)
+            (has-user-struct-ctor key found)
+            (lookup-struct-ctor-dispatch found key sym arity canon tparams fields)))
+
+(all [found key sym arity canon tparams fields]
+     (lookup-struct-ctor-dispatch found key sym arity canon tparams fields ! "Invalid flag" found))
+(all [key sym arity canon tparams fields]
+     (lookup-struct-ctor-dispatch :yes key sym arity canon tparams fields) <-
+     (struct-ctor key canon tparams fields))
+(all [key sym arity canon tparams fields]
+     (lookup-struct-ctor-dispatch :no key sym arity canon tparams fields) <-
+     (exist [s bkey]
+            (symbol-name sym s)
+            (symbolize "neutrino.builtin" [s arity] bkey)
+            (struct-ctor bkey canon tparams fields ! sym "is not a struct constructor")))
+
+;; ### Coinductive `delete` Auto-Derivation
+;;
+;; When defining a `struct` or `union`, we check whether all its fields are
+;; deletable assuming the type itself is deletable (for recursive types like
+;; `tree(T)` or `expr(T)`), and collect only the type parameters that actually
+;; require `delete` (excluding phantom parameters and parameters under `&T`).
+
+(all [canon] (type-deletable-info canon :no))
+(on-conflict [canon _res] (type-deletable-info canon _res)
+  ! "Duplicate deletable-info for" canon)
+(fact (type-deletable-info neutrino.builtin/int64 [:yes []]))
+(fact (type-deletable-info neutrino.builtin/float64 [:yes []]))
+(fact (type-deletable-info neutrino.builtin/string [:yes []]))
+(fact (type-deletable-info neutrino.builtin/bool [:yes []]))
+(fact (type-deletable-info neutrino.builtin/void [:yes []]))
+(fact (type-deletable-info neutrino.builtin/io :no))
+(fact (type-deletable-info neutrino.builtin/list [:yes [0]]))
+(fact (type-deletable-info neutrino.builtin/maybe [:yes [0]]))
+(fact (type-deletable-info neutrino.builtin/result [:yes [0]]))
+
+;; Given a list of field types (using `neutrino.gen/<name>` template symbols for
+;; the type's own parameters), compute `res = [:yes req-vars]` or `:no`.
+(all [fields res]
+     (analyze-fields-deletable fields res) <-
+     (analyze-fields-del-loop fields [] res))
+
+(all [fields acc res] (analyze-fields-del-loop fields acc res ! "Invalid fields" fields))
+(all [f fs acc res]
+     (analyze-fields-del-loop [f & fs] acc res) <-
+     (exist [r1]
+            (analyze-type-del f acc r1)
+            (analyze-fields-del-cont r1 fs res)))
+(all [acc] (analyze-fields-del-loop [] acc [:yes acc]))
+
+(all [r1 fs res] (analyze-fields-del-cont r1 fs res ! "Invalid flag" r1))
+(all [fs] (analyze-fields-del-cont :no fs :no))
+(all [acc fs res]
+     (analyze-fields-del-cont [:yes acc] fs res) <-
+     (analyze-fields-del-loop fs acc res))
+
+(all [t acc res]
+     (analyze-type-del t acc res) <-
+     (exist [k]
+            (inspect t k)
+            (analyze-type-del-kind k t acc res)))
+
+(all [k t acc res] (analyze-type-del-kind k t acc :no))
+;; A template type variable symbol (`neutrino.gen/<P>`) requires `P : delete`
+;; (deduplicated via `sym-in-vec` so repeated fields don't duplicate constraints).
+(all [sym acc res]
+     (analyze-type-del-kind :symbol sym acc res) <-
+     (exist [seen]
+            (sym-in-vec acc sym seen)
+            (analyze-tvar-del seen sym acc res)))
+(all [seen sym acc res] (analyze-tvar-del seen sym acc res ! "Invalid flag" seen))
+(all [sym acc] (analyze-tvar-del :yes sym acc [:yes acc]))
+(all [sym acc]
+     (analyze-tvar-del :no sym acc [:yes [sym & acc]]))
+
+;; Compound canonical type `[head & args]`.
+(all [head args acc res]
+     (analyze-type-del-kind :vector [head & args] acc res) <-
+     (analyze-ctor-del head args acc res))
+
+(all [head args acc res]
+     (analyze-ctor-del head args acc res) <-
+     (exist [info]
+            (type-deletable-info head info)
+            (analyze-ctor-del-info info args acc res)))
+;; References `&T` are always deletable regardless of `T`.
+(all [args acc] (analyze-ctor-del neutrino.builtin/ref args acc [:yes acc]))
+;; Tuples are deletable iff all elements are deletable.
+(all [args acc res]
+     (analyze-ctor-del neutrino.builtin/tuple args acc res) <-
+     (analyze-fields-del-loop args acc res))
+
+(all [info args acc res] (analyze-ctor-del-info info args acc res ! "Invalid info" info))
+(all [args acc] (analyze-ctor-del-info :no args acc :no))
+(all [needed-idxs args acc res]
+     (analyze-ctor-del-info [:yes needed-idxs] args acc res) <-
+     (exist [selected]
+            (select-by-indices needed-idxs args selected)
+            (analyze-fields-del-loop selected acc res)))
+
+;; Select elements at 0-based integer indices (using `nth-elem`).
+(all [idxs xs out] (select-by-indices idxs xs out ! "Invalid indices" idxs))
+(all [i is xs e rest]
+     (select-by-indices [i & is] xs [e & rest]) <-
+     (nth-elem xs i e)
+     (select-by-indices is xs rest))
+(all [xs] (select-by-indices [] xs []))
+
+;; `nth-elem` using unary or integer indexing via `index-of` / `take-by-idx`.
+(all [xs idx out]
+     (nth-elem xs idx out) <-
+     (nth-elem-walk xs [] idx out))
+(all [xs count idx out] (nth-elem-walk xs count idx out ! "Index out of bounds:" idx))
+(all [x xs count idx out]
+     (nth-elem-walk [x & xs] count idx out) <-
+     (exist [len eq]
+            (length count len)
+            (eq-int len idx eq)
+            (nth-elem-cont eq x xs [:s & count] idx out)))
+
+(all [a res] (same-int a res ! "Invalid int" a))
+(all [a xs] (same-int [a & xs] :no))
+(all [a] (same-int [a] :no))
+(on-conflict [a _r] (same-int a _r) ! "Duplicate same-int")
+(all [a b res]
+     (eq-int a b res) <-
+     (frame (given (fact (same-int [a] :yes))
+                   (same-int [b] res))))
+
+(all [eq x xs next-c idx out] (nth-elem-cont eq x xs next-c idx out ! "Invalid eq" eq))
+(all [x xs next-c idx] (nth-elem-cont :yes x xs next-c idx x))
+(all [x xs next-c idx out]
+     (nth-elem-cont :no x xs next-c idx out) <-
+     (nth-elem-walk xs next-c idx out))
+
+;; Find indices of `req-vars` inside `tparams` so `type-deletable-info` knows
+;; which arguments of a user type constructor require `delete`.
+(all [tparams req-vars idxs]
+     (find-needed-indices tparams req-vars idxs) <-
+     (find-needed-idxs-loop tparams [] req-vars idxs))
+
+(all [tps count req out] (find-needed-idxs-loop tps count req out ! "Invalid tparams" tps))
+(all [tp tps count req out]
+     (find-needed-idxs-loop [tp & tps] count req out) <-
+     (exist [in-req len]
+            (sym-in-vec req tp in-req)
+            (length count len)
+            (find-needed-idxs-cont in-req len tps [:s & count] req out)))
+(all [count req] (find-needed-idxs-loop [] count req []))
+
+(all [in-req len tps next-c req out]
+     (find-needed-idxs-cont in-req len tps next-c req out ! "Invalid flag" in-req))
+(all [len tps next-c req rest]
+     (find-needed-idxs-cont :yes len tps next-c req [len & rest]) <-
+     (find-needed-idxs-loop tps next-c req rest))
+(all [len tps next-c req out]
+     (find-needed-idxs-cont :no len tps next-c req out) <-
+     (find-needed-idxs-loop tps next-c req out))
+
+(all [xs s res] (sym-in-vec xs s res ! "Invalid vec" xs))
+(all [x xs s res]
+     (sym-in-vec [x & xs] s res) <-
+     (exist [eq]
+            (eq-sym x s eq)
+            (sym-in-vec-cont eq xs s res)))
+(all [s] (sym-in-vec [] s :no))
+
+(all [eq xs s res] (sym-in-vec-cont eq xs s res ! "Invalid eq" eq))
+(all [xs s] (sym-in-vec-cont :yes xs s :yes))
+(all [xs s res]
+     (sym-in-vec-cont :no xs s res) <-
+     (sym-in-vec xs s res))
+
+;; Build delete constraints `[[neutrino.cls/delete v []] ...]` for required type vars.
+(all [vs cs] (make-delete-constraints vs cs ! "Invalid vars" vs))
+(all [v vs rest]
+     (make-delete-constraints [v & vs] [[neutrino.cls/delete v []] & rest]) <-
+     (make-delete-constraints vs rest))
+(fact (make-delete-constraints [] []))
+
+;; Monotone fixpoint over required type-parameter indices for recursive
+;; `struct`/`union` `delete` derivation (handles swapped/nested recursive args
+;; such as `union weird(A, B) = base(A) | rec(weird(B, A))`).
+(all [name gtparams fields del-res]
+     (analyze-recursive-deletable name gtparams fields del-res) <-
+     (analyze-rec-del-iter name gtparams fields [] del-res))
+
+(all [name gtparams fields prev-idxs del-res]
+     (analyze-rec-del-iter name gtparams fields prev-idxs del-res) <-
+     (exist [r1]
+            (frame
+             (given (fact (type-deletable-info name [:yes prev-idxs]))
+                    (analyze-fields-deletable fields r1)))
+            (analyze-rec-del-step r1 name gtparams fields prev-idxs del-res)))
+
+(all [r1 name gtparams fields prev-idxs del-res]
+     (analyze-rec-del-step r1 name gtparams fields prev-idxs del-res ! "Invalid del result" r1))
+(all [name gtparams fields prev-idxs]
+     (analyze-rec-del-step :no name gtparams fields prev-idxs :no))
+(all [req-vars name gtparams fields prev-idxs del-res]
+     (analyze-rec-del-step [:yes req-vars] name gtparams fields prev-idxs del-res) <-
+     (exist [new-idxs len1 len2 same]
+            (find-needed-indices gtparams req-vars new-idxs)
+            (length prev-idxs len1)
+            (length new-idxs len2)
+            (eq-int len1 len2 same)
+            (analyze-rec-del-cont same req-vars new-idxs name gtparams fields del-res)))
+
+(all [same req-vars new-idxs name gtparams fields del-res]
+     (analyze-rec-del-cont same req-vars new-idxs name gtparams fields del-res ! "Invalid flag" same))
+(all [req-vars new-idxs name gtparams fields]
+     (analyze-rec-del-cont :yes req-vars new-idxs name gtparams fields [:yes req-vars]))
+(all [req-vars new-idxs name gtparams fields del-res]
+     (analyze-rec-del-cont :no req-vars new-idxs name gtparams fields del-res) <-
+     (analyze-rec-del-iter name gtparams fields new-idxs del-res))
+
+;; Emit `neutrino.cls/delete` instance and `type-deletable-info` if deletable.
+(all [del-res canon tparams] (emit-auto-delete del-res canon tparams) =>)
+(all [req-vars canon tparams
+      needed-idxs del-cs head]
+     (emit-auto-delete [:yes req-vars] canon tparams) =>
+     (assert!
+      (exist []
+             (find-needed-indices tparams req-vars needed-idxs)
+             (make-delete-constraints req-vars del-cs)
+             (= head [canon & tparams])))
+     (fact (type-deletable-info canon [:yes needed-idxs]))
+     (emit-instance-rule neutrino.cls/delete tparams head [] del-cs))
+
+;; ## Function Signatures and Built-in Functions
+;;
+;; `(fn-sig fn-key param-types ret-type constraints)` stores a function,
+;; constructor, or method signature. Each call instantiates its `all`-quantified
+;; type variables with fresh logic variables.
+
+(all [fn-key params ret cs]
+     (fn-sig fn-key params ret cs ! "Undefined function" fn-key))
+(on-conflict [fn-key _ps _r _cs] (fn-sig fn-key _ps _r _cs)
+  ! "Conflicting declaration for function" fn-key ". Previous declaration:" ?prev)
+
+(all [fn-key] (fn-defined fn-key !))
+(on-conflict [fn-key] (fn-defined fn-key)
+  ! "Conflicting definition for function" fn-key ". Previous definition:" ?prev)
+
+(all [fn-key] (has-fn-sig fn-key :no))
+(on-conflict [fn-key _f] (has-fn-sig fn-key _f)
+  ! "Duplicate signature registration for" fn-key)
+
+;; Built-in function lookup by `(string-name, arity)`.
+(all [s arity params ret cs]
+     (builtin-fn-sig s arity params ret cs ! "Undefined function" s "with arity" arity))
+
+;; Built-in constructors
+(fact (builtin-fn-sig "true" 0 [] [neutrino.builtin/bool] []))
+(fact (builtin-fn-sig "false" 0 [] [neutrino.builtin/bool] []))
+(fact (builtin-fn-sig "void" 0 [] [neutrino.builtin/void] []))
+(all [t] (builtin-fn-sig "just" 1 [t] [neutrino.builtin/maybe t] []))
+(all [t] (builtin-fn-sig "none" 0 [] [neutrino.builtin/maybe t] []))
+(all [t] (builtin-fn-sig "ok" 1 [t] [neutrino.builtin/result t] []))
+(all [t] (builtin-fn-sig "error" 1 [[neutrino.builtin/string]] [neutrino.builtin/result t] []))
+
+;; Built-in primitives & library functions
+(fact (builtin-fn-sig "strlen" 1 [[neutrino.builtin/ref [neutrino.builtin/string]]] [neutrino.builtin/int64] []))
+(fact (builtin-fn-sig "strcat" 2 [[neutrino.builtin/string] [neutrino.builtin/string]] [neutrino.builtin/string] []))
+(fact (builtin-fn-sig "int64_eq" 2 [[neutrino.builtin/int64] [neutrino.builtin/int64]] [neutrino.builtin/bool] []))
+(fact (builtin-fn-sig "float64_eq" 2 [[neutrino.builtin/float64] [neutrino.builtin/float64]] [neutrino.builtin/bool] []))
+(fact (builtin-fn-sig "string_eq" 2 [[neutrino.builtin/ref [neutrino.builtin/string]] [neutrino.builtin/ref [neutrino.builtin/string]]] [neutrino.builtin/bool] []))
+(fact (builtin-fn-sig "int64_plus" 2 [[neutrino.builtin/int64] [neutrino.builtin/int64]] [neutrino.builtin/int64] []))
+(fact (builtin-fn-sig "float64_plus" 2 [[neutrino.builtin/float64] [neutrino.builtin/float64]] [neutrino.builtin/float64] []))
+(fact (builtin-fn-sig "int64_minus" 2 [[neutrino.builtin/int64] [neutrino.builtin/int64]] [neutrino.builtin/int64] []))
+(fact (builtin-fn-sig "float64_minus" 2 [[neutrino.builtin/float64] [neutrino.builtin/float64]] [neutrino.builtin/float64] []))
+(fact (builtin-fn-sig "io_print" 2 [[neutrino.builtin/io] [neutrino.builtin/string]]
+                      [neutrino.builtin/tuple [neutrino.builtin/io] [neutrino.builtin/result [neutrino.builtin/void]]] []))
+(fact (builtin-fn-sig "io_input" 1 [[neutrino.builtin/io]]
+                      [neutrino.builtin/tuple [neutrino.builtin/io] [neutrino.builtin/result [neutrino.builtin/string]]] []))
+(all [t]
+     (builtin-fn-sig "eq_ref" 2 [[neutrino.builtin/ref t] [neutrino.builtin/ref t]]
+                     [neutrino.builtin/bool] [[neutrino.cls/ref_eq t []]]))
+(all [t1 t2 f]
+     (builtin-fn-sig "let" 2 [t1 f] t2 [[neutrino.cls/fn-once f [t1 t2]]]))
+
+;; Lookup function signature: user-defined (or imported) first, then built-in.
+(all [sym arity params ret cs]
+     (lookup-fn-sig sym arity params ret cs) <-
+     (exist [key found]
+            (make-fn-key sym arity key)
+            (has-fn-sig key found)
+            (lookup-fn-sig-dispatch found key sym arity params ret cs)))
+
+(all [found key sym arity params ret cs]
+     (lookup-fn-sig-dispatch found key sym arity params ret cs ! "Invalid flag" found))
+(all [key sym arity params ret cs]
+     (lookup-fn-sig-dispatch :yes key sym arity params ret cs) <-
+     (fn-sig key params ret cs))
+(all [key sym arity params ret cs]
+     (lookup-fn-sig-dispatch :no key sym arity params ret cs) <-
+     (exist [s]
+            (symbol-name sym s)
+            (builtin-fn-sig s arity params ret cs)))
+
+;; Export helper for `fn-sig` (works cleanly across arity-overloaded functions).
+(all [fname' fname arity
+      key' key]
+     (export-fn-sig fname' fname arity) =>
+     (assert!
+      (exist []
+             (make-fn-key fname' arity key')
+             (make-fn-key fname arity key)))
+     (fact (has-fn-sig key' :yes))
+     (fact (fn-defined key'))
+     (all [ps ret cs]
+          (fn-sig key' ps ret cs) <-
+          (fn-sig key ps ret cs)))
+
+;; ## Top-Level `struct` and `union` Definitions
+
+;; Validate `type_params` list: every element must be a distinct `[:type_var sym]`.
+(all [raw-params name tparams]
+     (validate-type-params raw-params name tparams) <-
+     (frame (validate-tparams-loop raw-params name tparams)))
+
+(all [ps name out] (validate-tparams-loop ps name out ! "Invalid type params" ps))
+(all [p ps name out]
+     (validate-tparams-loop [p & ps] name out) <-
+     (validate-one-tparam p ps name out))
+(all [name] (validate-tparams-loop [] name []))
+
+(all [p ps name out]
+     (validate-one-tparam p ps name out
+                          ! "Expected type variable in parameters of" name ", found" p))
+(all [sym ps name rest]
+     (validate-one-tparam [:type_var sym] ps name [sym & rest]) <-
+     (type-var-ref ?)
+     (given (fact (seen-tparam sym))
+            (validate-tparams-loop ps name rest)))
+
+;; Bind `tparams` into `tvar-map` (mapping each to its `neutrino.gen/<name>` template).
+;; Uses a per-symbol helper rule so `y0`'s `find-definition` records `tp` as `:def`.
+(all [tp gtp]
+     (bind-one-tvar-template tp gtp) =>
+     (fact (tvar-map tp gtp)))
+(all [tps] (bind-tvar-templates tps) =>)
+(all [tp tps
+      gtp]
+     (bind-tvar-templates [tp & tps]) =>
+     (assert! (tvar-template-sym tp gtp))
+     (bind-one-tvar-template tp gtp)
+     (bind-tvar-templates tps))
+
+;; Resolve struct/union field types under `tparams` (rejecting any unintroduced type var).
+(all [raw-fields tparams type-name fields]
+     (resolve-def-fields raw-fields tparams type-name fields) <-
+     (frame
+      (given (bind-tvar-templates tparams)
+             (resolve-types raw-fields fields ! "in definition of" type-name))))
+
+;; Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ...]`.
+(all [rest name raw-tparams ctor-ident raw-fields]
+     (parse-struct-rest rest name raw-tparams ctor-ident raw-fields
+                        ! "Invalid struct definition for" name))
+(all [first more name raw-tparams ctor-ident raw-fields]
+     (parse-struct-rest [first & more] name raw-tparams ctor-ident raw-fields) <-
+     (parse-struct-first first more name raw-tparams ctor-ident raw-fields))
+
+(all [first more name raw-tparams ctor-ident raw-fields]
+     (parse-struct-first first more name [] first raw-fields) <-
+     (parse-struct-opt-fields more raw-fields))
+(all [ps more name raw-tparams ctor-ident raw-fields]
+     (parse-struct-first [:type_params & ps] more name ps ctor-ident raw-fields) <-
+     (parse-struct-after-tparams more ctor-ident raw-fields))
+
+(all [more ctor fs] (parse-struct-after-tparams more ctor fs ! "Invalid struct constructor" more))
+(all [ctor rest-fs fs]
+     (parse-struct-after-tparams [ctor & rest-fs] ctor fs) <-
+     (parse-struct-opt-fields rest-fs fs))
+
+(all [more fs] (parse-struct-opt-fields more fs ! "Invalid struct fields" more))
+(all [fs] (parse-struct-opt-fields [[:type_list & fs]] fs))
+(fact (parse-struct-opt-fields [] []))
+
+(all [name-ident rest name arity sinfo]
+     (analyze-struct-def name-ident rest name arity sinfo) <-
+     (exist [raw-tparams ctor-ident ctor-sym raw-fields tparams gtparams]
+            (= name-ident [:ident name])
+            (parse-struct-rest rest name raw-tparams ctor-ident raw-fields)
+            (= ctor-ident [:ident ctor-sym])
+            (validate-type-params raw-tparams name tparams)
+            (tvar-template-syms tparams gtparams)
+            (length tparams arity)
+            (type-ref name-ident arity)
+            (finish-struct-def name arity ctor-sym tparams gtparams raw-fields sinfo)))
+
+(all [name arity ctor-sym tparams gtparams raw-fields sinfo]
+     (finish-struct-def name arity ctor-sym tparams gtparams raw-fields sinfo) <-
+     (exist [field-arity fields ctor-key result-t del-res]
+            (length raw-fields field-arity)
+            (make-fn-key ctor-sym field-arity ctor-key)
+            (frame
+             (given (fact (type-ctor name name arity))
+                    (resolve-def-fields raw-fields tparams name fields)))
+            (= result-t [name & gtparams])
+            (analyze-recursive-deletable name gtparams fields del-res)
+            (= sinfo [name ctor-sym gtparams field-arity fields ctor-key result-t del-res])))
+
+(all [name arity]
+     (register-type-ctor name arity) =>
+     (fact (type-ctor name name arity))
+     (export #{:global} [name' name]
+             (fact (type-ctor name' name arity))))
+
+(all [sinfo] (register-struct-ctor sinfo) =>)
+(all [name ctor-sym gtparams field-arity fields ctor-key result-t del-res]
+     (register-struct-ctor [name ctor-sym gtparams field-arity fields ctor-key result-t del-res]) =>
+     (fact (has-user-struct-ctor ctor-key :yes))
+     (fact (struct-ctor ctor-key name gtparams fields))
+     (fact (has-fn-sig ctor-key :yes))
+     (fact (fn-defined ctor-key))
+     (register-sym-def-site ctor-sym)
+     (with-meta [$vars gtparams $key ctor-key $fields fields $ret result-t]
+       (all $vars (fn-sig $key $fields $ret [])))
+     (maybe-register-struct-ctor0 field-arity ctor-sym)
+     (emit-auto-delete del-res name gtparams)
+     (export #{:global} [ctor' ctor-sym]
+             (export-struct-ctor ctor' ctor-sym field-arity name gtparams fields)))
+
+(all [name-ident rest name arity sinfo]
+     [:struct_def name-ident & rest] =>
+     (assert (analyze-struct-def name-ident rest name arity sinfo))
+     (register-type-ctor name arity)
+     (register-struct-ctor sinfo))
+
+(all [arity sym] (maybe-register-struct-ctor0 arity sym) =>)
+(all [sym]
+     (maybe-register-struct-ctor0 0 sym) =>
+     (fact (is-ctor0 sym [:struct sym])))
+
+(all [ctor' ctor-sym arity canon gtparams fields
+      key']
+     (export-struct-ctor ctor' ctor-sym arity canon gtparams fields) =>
+     (assert! (make-fn-key ctor' arity key'))
+     (fact (has-user-struct-ctor key' :yes))
+     (fact (struct-ctor key' canon gtparams fields))
+     (export-fn-sig ctor' ctor-sym arity)
+     (maybe-register-struct-ctor0 arity ctor'))
+
+;; ### Union Definitions
+(all [rest name raw-tparams raw-opts]
+     (parse-union-rest rest name raw-tparams raw-opts ! "Invalid union definition for" name))
+(all [first more name raw-tparams raw-opts]
+     (parse-union-rest [first & more] name raw-tparams raw-opts) <-
+     (parse-union-first first more name raw-tparams raw-opts))
+
+(all [first more name]
+     (parse-union-first first more name [] [first & more]))
+(all [ps more name]
+     (parse-union-first [:type_params & ps] more name ps more))
+
+;; Resolve all union options, returning `opts = [[opt-key opt-sym arity fields] ...]`
+;; and `all-fields` (flat vector of all field types for deletability) and `all-zero` (`:yes`/`:no`).
+(all [raw-opts tparams name opts all-fields all-zero]
+     (resolve-union-opts raw-opts tparams name opts all-fields all-zero
+                         ! "Invalid union options" raw-opts))
+(all [opt raw-opts tparams name entry rest-opts all-fields all-zero]
+     (resolve-union-opts [opt & raw-opts] tparams name [entry & rest-opts] all-fields all-zero) <-
+     (exist [fs this-zero rest-fields rest-zero]
+            (resolve-one-union-opt opt tparams name entry fs this-zero)
+            (resolve-union-opts raw-opts tparams name rest-opts rest-fields rest-zero)
+            (vec-concat fs rest-fields all-fields)
+            (and-flag this-zero rest-zero all-zero)))
+(all [tparams name] (resolve-union-opts [] tparams name [] [] :yes))
+
+(all [opt tparams name entry fs this-zero]
+     (resolve-one-union-opt opt tparams name entry fs this-zero) <-
+     (exist [opt-sym raw-fs arity key]
+            (parse-union-opt opt opt-sym raw-fs)
+            (length raw-fs arity)
+            (make-fn-key opt-sym arity key)
+            (resolve-def-fields raw-fs tparams name fs)
+            (= entry [key opt-sym arity fs])
+            (is-zero-arity arity this-zero)))
+
+(all [opt sym fs] (parse-union-opt opt sym fs ! "Invalid union option" opt))
+(all [sym] (parse-union-opt [:union_option [:ident sym]] sym []))
+(all [sym fs] (parse-union-opt [:union_option [:ident sym] [:type_list & fs]] sym fs))
+
+(all [n] (is-zero-arity n :no))
+(fact (is-zero-arity 0 :yes))
+
+(all [a b res] (and-flag a b res ! "Invalid flags" a b))
+(all [b] (and-flag :no b :no))
+(all [b] (and-flag :yes b b))
+
+;; Register each union option as a constructor, `union-opt`, `fn-sig`, and export.
+(all [opts canon gtparams idx] (register-union-opts opts canon gtparams idx) =>)
+(all [opt opts canon gtparams idx]
+     (register-union-opts [opt & opts] canon gtparams idx) =>
+     (register-one-union-opt opt canon gtparams idx)
+     (register-union-opts opts canon gtparams [:s & idx]))
+
+(all [opt canon gtparams idx] (register-one-union-opt opt canon gtparams idx) =>)
+(all [key opt-sym arity fields canon gtparams idx result-t idx-num]
+     (register-one-union-opt [key opt-sym arity fields] canon gtparams idx) =>
+     (assert! (compute-union-opt-meta canon gtparams idx result-t idx-num))
+     (fact (has-user-union-opt key :yes))
+     (fact (union-opt key canon gtparams fields idx-num))
+     (fact (has-fn-sig key :yes))
+     (fact (fn-defined key))
+     (register-sym-def-site opt-sym)
+     (register-union-opt-sig key gtparams fields result-t)
+     (register-union-opt-export opt-sym arity canon gtparams fields idx-num))
+
+(all [canon gtparams idx result-t idx-num]
+     (compute-union-opt-meta canon gtparams idx [canon & gtparams] idx-num) <-
+     (length idx idx-num))
+
+(all [key gtparams fields result-t]
+     (register-union-opt-sig key gtparams fields result-t) =>
+     (with-meta [$vars gtparams $key key $fields fields $ret result-t]
+       (all $vars (fn-sig $key $fields $ret []))))
+
+(all [opt-sym arity canon gtparams fields idx-num]
+     (register-union-opt-export opt-sym arity canon gtparams fields idx-num) =>
+     (maybe-register-union-ctor0 arity opt-sym)
+     (export #{:global} [opt' opt-sym]
+             (export-union-opt opt' opt-sym arity canon gtparams fields idx-num)))
+
+(all [arity sym] (maybe-register-union-ctor0 arity sym) =>)
+(all [sym]
+     (maybe-register-union-ctor0 0 sym) =>
+     (fact (is-ctor0 sym [:union sym])))
+
+(all [opt' opt-sym arity canon gtparams fields idx-num
+      key']
+     (export-union-opt opt' opt-sym arity canon gtparams fields idx-num) =>
+     (assert! (make-fn-key opt' arity key'))
+     (fact (has-user-union-opt key' :yes))
+     (fact (union-opt key' canon gtparams fields idx-num))
+     (export-fn-sig opt' opt-sym arity)
+     (maybe-register-union-ctor0 arity opt'))
+
+;; Auto-derive `basic_type` for enum-like unions (all options have 0 fields).
+(all [all-zero canon gtparams] (emit-auto-basic all-zero canon gtparams) =>)
+(all [canon gtparams
+      head]
+     (emit-auto-basic :yes canon gtparams) =>
+     (assert! (= head [canon & gtparams]))
+     (with-meta [$vars gtparams $head head]
+       (all $vars
+            (basic-type-kind $head :yes))))
+
+(all [name-ident rest name gtparams arity opts all-zero del-res]
+     (analyze-union-def name-ident rest name gtparams arity opts all-zero del-res) <-
+     (exist [raw-tparams raw-opts tparams all-fields]
+            (= name-ident [:ident name])
+            (parse-union-rest rest name raw-tparams raw-opts)
+            (validate-type-params raw-tparams name tparams)
+            (tvar-template-syms tparams gtparams)
+            (length tparams arity)
+            (type-ref name-ident arity)
+            (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res)))
+
+(all [name arity raw-opts tparams gtparams opts all-fields all-zero del-res]
+     (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res) <-
+     (frame
+      (given (fact (type-ctor name name arity))
+             (resolve-union-opts raw-opts tparams name opts all-fields all-zero)))
+     (analyze-recursive-deletable name gtparams all-fields del-res))
+
+(all [name-ident rest
+      name gtparams arity opts all-zero del-res]
+     [:union_def name-ident & rest] =>
+     (assert
+      (analyze-union-def name-ident rest name gtparams arity opts all-zero del-res))
+     (register-type-ctor name arity)
+     (fact (union-def name gtparams opts))
+     (register-union-opts opts name gtparams [])
+     (emit-auto-basic all-zero name gtparams)
+     (emit-auto-delete del-res name gtparams))
+
+;; ## Type Class Definitions (`class_def`)
+
+;; Parse optional `where_clause` and trailing items (`method_decl*` or `method_def*`).
+(all [rest where-cs items] (split-where-and-items rest where-cs items ! "Invalid body" rest))
+(all [first more where-cs items]
+     (split-where-and-items [first & more] where-cs items) <-
+     (split-where-first first more where-cs items))
+(fact (split-where-and-items [] [] []))
+
+(all [first more] (split-where-first first more [] [first & more]))
+(all [cs more] (split-where-first [:where_clause & cs] more cs more))
+
+;; Parse `method_decl` / `fn_decl` rest: optional `type_list`, required `ret-type`, optional `where_clause`.
+(all [rest param-nodes ret-node where-cs]
+     (parse-decl-rest rest param-nodes ret-node where-cs ! "Invalid function declaration" rest))
+(all [first more param-nodes ret-node where-cs]
+     (parse-decl-rest [first & more] param-nodes ret-node where-cs) <-
+     (parse-decl-first first more param-nodes ret-node where-cs))
+
+(all [ret more where-cs]
+     (parse-decl-first ret more [] ret where-cs) <-
+     (parse-opt-where more where-cs))
+(all [ps more ret-node where-cs]
+     (parse-decl-first [:type_list & ps] more ps ret-node where-cs) <-
+     (parse-decl-after-params more ret-node where-cs))
+
+(all [more ret where-cs] (parse-decl-after-params more ret where-cs ! "Invalid function declaration" more))
+(all [ret rest-w where-cs]
+     (parse-decl-after-params [ret & rest-w] ret where-cs) <-
+     (parse-opt-where rest-w where-cs))
+
+(all [more where-cs] (parse-opt-where more where-cs ! "Invalid where clause" more))
+(all [cs] (parse-opt-where [[:where_clause & cs]] cs))
+(fact (parse-opt-where [] []))
+
+;; Parse `method_def` / `fn_def` rest: optional `pat_list` and required `body`.
+(all [rest pat-nodes body]
+     (parse-def-rest rest pat-nodes body ! "Invalid function definition" rest))
+(all [first more pat-nodes body]
+     (parse-def-rest [first & more] pat-nodes body) <-
+     (parse-def-first first more pat-nodes body))
+
+(all [body] (parse-def-first body [] [] body))
+(all [ps body] (parse-def-first [:pat_list & ps] [body] ps body))
+
+;; Validate class head: must be `[:named_class [:ident cname] ...]` with distinct type-var params.
+(all [head cname-node cname raw-cparams]
+     (parse-class-head head cname-node cname raw-cparams
+                       ! "Cannot redefine built-in callable type class" head))
+(all [sym] (parse-class-head [:named_class [:ident sym]] [:ident sym] sym []))
+(all [sym args] (parse-class-head [:named_class [:ident sym] [:type_list & args]] [:ident sym] sym args))
+
+;; Compute `:in` / `:out` mode for each class param `cp`:
+;; `:in` if `cp` appears in ANY method's parameter types; `:out` otherwise.
+(all [cparams mdecls modes] (compute-class-param-modes cparams mdecls modes ! "Invalid cparams" cparams))
+(all [cp cps mdecls m rest]
+     (compute-class-param-modes [cp & cps] mdecls [m & rest]) <-
+     (param-in-any-method-args mdecls cp m)
+     (compute-class-param-modes cps mdecls rest))
+(all [mdecls] (compute-class-param-modes [] mdecls []))
+
+(all [mdecls cp mode] (param-in-any-method-args mdecls cp mode ! "Invalid method decls" mdecls))
+(all [mname mrest mdecls cp mode]
+     (param-in-any-method-args [[:method_decl mname & mrest] & mdecls] cp mode) <-
+     (exist [pnodes _ret _wcs pvars found]
+            (parse-decl-rest mrest pnodes _ret _wcs)
+            (frame (collect-tvars-list pnodes [] pvars))
+            (sym-in-vec pvars cp found)
+            (param-mode-or found cp mdecls mode)))
+(all [cp] (param-in-any-method-args [] cp :out))
+
+(all [found cp mdecls mode] (param-mode-or found cp mdecls mode ! "Invalid flag" found))
+(all [cp mdecls] (param-mode-or :yes cp mdecls :in))
+(all [cp mdecls mode]
+     (param-mode-or :no cp mdecls mode) <-
+     (param-in-any-method-args mdecls cp mode))
+
+;; Validate all method declarations in a class, producing canonical method
+;; templates `[[mname mnode arity ptypes ret mcs all-mvars extra-mvars] ...]`.
+(all [mdecls cls-ctx out]
+     (validate-class-methods mdecls cls-ctx out ! "Invalid class methods" mdecls))
+(all [mdecl mdecls cls-ctx entry rest]
+     (validate-class-methods [mdecl & mdecls] cls-ctx [entry & rest]) <-
+     (validate-one-class-method mdecl cls-ctx entry)
+     (validate-class-methods mdecls cls-ctx rest))
+(all [cls-ctx] (validate-class-methods [] cls-ctx []))
+
+(all [mdecl cls-ctx entry] (validate-one-class-method mdecl cls-ctx entry ! "Invalid class method" mdecl))
+(all [mname-node mrest self-var cparams class-where entry]
+     (validate-one-class-method [:method_decl mname-node & mrest] [self-var cparams class-where] entry) <-
+     (exist [mname pnodes ret-node mwhere arity]
+            (fn-name-sym mname-node mname)
+            (parse-decl-rest mrest pnodes ret-node mwhere)
+            (length pnodes arity)
+            (check-class-method-flow pnodes ret-node mwhere self-var cparams class-where)
+            (resolve-class-method-sig [mname mname-node arity] [:mdecl pnodes ret-node mwhere]
+                                      [self-var cparams class-where] entry)))
+
+(all [pnodes ret-node mwhere self-var cparams class-where]
+     (check-class-method-flow pnodes ret-node mwhere self-var cparams class-where) <-
+     (frame
+      (exist [pvars-raw]
+             (frame (collect-tvars-list pnodes [] pvars-raw))
+             (given (mark-known-tvars pvars-raw)
+                    (check-all-known-tvars [self-var])
+                    (given (mark-known-tvars cparams)
+                           (check-type-flow-constraints class-where [])
+                           (check-type-flow-constraints mwhere [ret-node]))))))
+
+(all [mhdr mdecl cctx entry]
+     (resolve-class-method-sig mhdr mdecl cctx entry ! "Invalid method decl" mhdr))
+(all [mname mname-node arity mdecl cctx entry]
+     (resolve-class-method-sig [mname mname-node arity] mdecl cctx entry) <-
+     (exist [ptypes ret mcs all-vars extra-vars]
+            (resolve-class-method-body mdecl cctx ptypes ret mcs all-vars extra-vars)
+            (= entry [mname mname-node arity ptypes ret mcs all-vars extra-vars])))
+
+(all [mdecl cctx ptypes ret mcs all-vars extra-vars]
+     (resolve-class-method-body mdecl cctx ptypes ret mcs all-vars extra-vars ! "Invalid method body" mdecl))
+(all [pnodes ret-node mwhere self-var cparams class-where ptypes ret mcs all-vars extra-vars]
+     (resolve-class-method-body [:mdecl pnodes ret-node mwhere] [self-var cparams class-where]
+                                ptypes ret mcs all-vars extra-vars) <-
+     (exist [all-ast-vars]
+            (collect-class-method-tvars self-var cparams pnodes ret-node class-where mwhere all-ast-vars)
+            (tvar-template-syms all-ast-vars all-vars)
+            (compute-extra-mvars all-ast-vars self-var cparams extra-vars)
+            (resolve-method-types-in-scope all-ast-vars pnodes ret-node mwhere ptypes ret mcs)))
+
+(all [all-ast-vars pnodes ret-node mwhere ptypes ret mcs]
+     (resolve-method-types-in-scope all-ast-vars pnodes ret-node mwhere ptypes ret mcs) <-
+     (frame
+      (given (bind-tvar-templates all-ast-vars)
+             (resolve-types pnodes ptypes)
+             (resolve-type ret-node ret)
+             (resolve-constraints mwhere mcs))))
+
+(all [self-var cparams pnodes ret-node class-where mwhere out]
+     (collect-class-method-tvars self-var cparams pnodes ret-node class-where mwhere out) <-
+     (exist [v1 v2 v3 v4]
+            (collect-tvars-list [[:type_var self-var]] [] v1)
+            (collect-tvars-in-tparams cparams v1 v2)
+            (collect-tvars-list [ret-node & pnodes] v2 v3)
+            (collect-tvars-in-constraints class-where v3 v4)
+            (collect-tvars-in-constraints mwhere v4 out)))
+
+(all [all-ast-vars self-var cparams extra-vars]
+     (compute-extra-mvars all-ast-vars self-var cparams extra-vars) <-
+     (exist [raw]
+            (diff-sym-vecs all-ast-vars [self-var & cparams] raw)
+            (tvar-template-syms raw extra-vars)))
+
+(all [cps acc out] (collect-tvars-in-tparams cps acc out ! "Invalid tparams" cps))
+(all [cp cps acc out]
+     (collect-tvars-in-tparams [cp & cps] acc out) <-
+     (exist [mid]
+            (collect-tvars-list [[:type_var cp]] acc mid)
+            (collect-tvars-in-tparams cps mid out)))
+(all [acc] (collect-tvars-in-tparams [] acc acc))
+
+(all [xs excl out] (diff-sym-vecs xs excl out ! "Invalid vec" xs))
+(all [x xs excl out]
+     (diff-sym-vecs [x & xs] excl out) <-
+     (exist [in]
+            (sym-in-vec excl x in)
+            (diff-sym-cont in x xs excl out)))
+(all [excl] (diff-sym-vecs [] excl []))
+
+(all [in x xs excl out] (diff-sym-cont in x xs excl out ! "Invalid flag" in))
+(all [x xs excl out]
+     (diff-sym-cont :yes x xs excl out) <-
+     (diff-sym-vecs xs excl out))
+(all [x xs excl rest]
+     (diff-sym-cont :no x xs excl [x & rest]) <-
+     (diff-sym-vecs xs excl rest))
+
+;; Extract stored method signatures `[mname arity ptypes ret mcs extra-vars]` for `class-info`.
+(all [ms out] (strip-method-nodes ms out ! "Invalid methods" ms))
+(all [mname _mnode arity ptypes ret mcs _all extra ms rest]
+     (strip-method-nodes [[mname _mnode arity ptypes ret mcs _all extra] & ms]
+                         [[mname arity ptypes ret mcs extra] & rest]) <-
+     (strip-method-nodes ms rest))
+(fact (strip-method-nodes [] []))
+
+;; Register each method of a class as a polymorphic `fn-sig` (and export if ident).
+(all [methods head-cs] (register-class-methods methods head-cs) =>)
+(all [m ms head-cs]
+     (register-class-methods [m & ms] head-cs) =>
+     (register-one-class-method m head-cs)
+     (register-class-methods ms head-cs))
+
+(all [m head-cs] (register-one-class-method m head-cs) =>)
+(all [mname mnode arity ptypes ret mcs all-vars _extra head-cs mkey full-cs is-id]
+     (register-one-class-method [mname mnode arity ptypes ret mcs all-vars _extra] head-cs) =>
+     (assert!
+      (exist []
+             (make-fn-key mname arity mkey)
+             (vec-concat head-cs mcs full-cs)
+             (is-ident-fn-name mnode is-id)))
+     (fact (has-fn-sig mkey :yes))
+     (fact (fn-defined mkey))
+     (maybe-register-sym-def-site is-id mname)
+     (with-meta [$vars all-vars $key mkey $ptypes ptypes $ret ret $cs full-cs]
+       (all $vars (fn-sig $key $ptypes $ret $cs)))
+     (maybe-export-method is-id mname arity))
+
+(all [is-id mname arity] (maybe-export-method is-id mname arity) =>)
+(all [mname arity]
+     (maybe-export-method :yes mname arity) =>
+     (export #{:global} [m' mname]
+             (export-fn-sig m' mname arity)))
+
+(all [self-node class-head rest cname-node cname cinfo]
+     (analyze-class-def self-node class-head rest cname-node cname cinfo) <-
+     (exist [self-var cparams class-where raw-mdecls]
+            (parse-class-header self-node class-head rest self-var cname-node cname cparams class-where raw-mdecls)
+            (finish-class-def self-var cname cparams class-where raw-mdecls cinfo)))
+
+(all [self-node class-head rest self-var cname-node cname cparams class-where raw-mdecls]
+     (parse-class-header self-node class-head rest self-var cname-node cname cparams class-where raw-mdecls) <-
+     (exist [raw-cparams arity]
+            (parse-class-head class-head cname-node cname raw-cparams)
+            (= self-node [:type_var self-var]
+               ! "Expected instance type to be a free type variable in declaration of class"
+               cname ", found" self-node)
+            (type-var-ref self-node)
+            (validate-type-params raw-cparams cname cparams)
+            (length cparams arity)
+            (class-ref-decor cname-node arity)
+            (frame
+             (given (fact (seen-tparam self-var))
+                    (check-disjoint-tparams cparams cname)))
+            (split-where-and-items rest class-where raw-mdecls)))
+
+(all [self-var cname cparams class-where raw-mdecls cinfo]
+     (finish-class-def self-var cname cparams class-where raw-mdecls cinfo) <-
+     (exist [cpred gself gcparams modes super-cs]
+            (build-class-meta self-var cname cparams class-where raw-mdecls
+                              cpred gself gcparams modes super-cs)
+            (finish-class-methods self-var cparams class-where raw-mdecls
+                                  [cpred modes gself gcparams super-cs] cinfo)))
+
+(all [self-var cname cparams class-where raw-mdecls cpred gself gcparams modes super-cs]
+     (build-class-meta self-var cname cparams class-where raw-mdecls
+                       cpred gself gcparams modes super-cs) <-
+     (symbolize "neutrino.cls" [cname] cpred)
+     (tvar-template-sym self-var gself)
+     (tvar-template-syms cparams gcparams)
+     (compute-class-param-modes cparams raw-mdecls modes)
+     (frame
+      (given (bind-tvar-templates [self-var & cparams])
+             (resolve-constraints class-where super-cs))))
+
+(all [self-var cparams class-where raw-mdecls hdr cinfo]
+     (finish-class-methods self-var cparams class-where raw-mdecls hdr cinfo) <-
+     (exist [full-methods stored-methods]
+            (validate-class-methods raw-mdecls [self-var cparams class-where] full-methods)
+            (strip-method-nodes full-methods stored-methods)
+            (pack-class-info hdr full-methods stored-methods cinfo)))
+
+(all [hdr fm sm cinfo] (pack-class-info hdr fm sm cinfo ! "Invalid class hdr" hdr))
+(all [cpred modes gself gcparams super-cs fm sm]
+     (pack-class-info [cpred modes gself gcparams super-cs] fm sm
+                      [cpred modes gself gcparams super-cs fm sm]))
+
+(all [cname cname-node cinfo] (register-class-def cname cname-node cinfo) =>)
+(all [cname cname-node cpred modes gself gcparams super-cs full-methods stored-methods]
+     (register-class-def cname cname-node [cpred modes gself gcparams super-cs full-methods stored-methods]) =>
+     (fact (class-info cname cpred modes gself gcparams stored-methods :yes))
+     (fact (class-super-cs cpred gself gcparams super-cs))
+     (with-meta [$cpred cpred $cname cname]
+       (all [t aux]
+            ($cpred t aux) <-
+            (exist [ts]
+                   (fmt-type t ts)
+                   (= :no :yes ! "Type" ts "is not an instance of class" $cname))))
+     (with-meta [$cpred cpred $cname cname]
+       (on-conflict [t _aux] ($cpred t _aux)
+         ! "Conflicting instance for type" t "of class" $cname ". Previous instance:" ?prev))
+     (register-class-methods full-methods [[cpred gself gcparams] & super-cs])
+     (export #{:global} [cname' cname]
+             (fact (class-info cname' cpred modes gself gcparams stored-methods :yes))))
+
+;; Top-level `class_def` translation rule.
+(all [self-node class-head rest cname-node cname cinfo]
+     [:class_def self-node class-head & rest] =>
+     (assert (analyze-class-def self-node class-head rest cname-node cname cinfo))
+     (register-class-def cname cname-node cinfo))
+
+(all [cps cname] (check-disjoint-tparams cps cname ! "Invalid cparams" cps))
+(all [cp cps cname]
+     (check-disjoint-tparams [cp & cps] cname) <-
+     (given (fact (seen-tparam cp))
+            (check-disjoint-tparams cps cname)))
+(all [cname] (check-disjoint-tparams [] cname))
+
+;; ## Fully-Parametric Instance Definitions (`instance_def`)
+;;
+;; Every `instance H : C(aux...) where ...` MUST have a **fully-parametric**
+;; head `H`:
+;; - A concrete 0-arity type constructor (`int64`, `print`, `mock_world`, ...)
+;; - A type constructor applied to **distinct type variables** (`list(T)`, `map(S, F)`)
+;; - A reference to a type variable (`&T`)
+;; - A tuple of **distinct type variables** (`(A, B)`)
+;; Non-parametric heads (`list(int64)`, `pair(T, T)`, `&string`, bare `T`) are
+;; rejected with clear diagnostics.
+
+(all [head-node head-vars canon-head]
+     (validate-parametric-head head-node head-vars canon-head
+                               ! "Invalid instance head" head-node))
+
+(all [inner head-vars canon-head]
+     (validate-parametric-head [:paren_type inner] head-vars canon-head) <-
+     (validate-parametric-head inner head-vars canon-head))
+
+(all [sym head-vars canon-head]
+     (validate-parametric-head [:type_var sym] head-vars canon-head
+                               ! "Instance head cannot be a bare type variable" sym))
+
+(all [ident-node sym canon arity head-t]
+     (validate-parametric-head [:type_name ident-node] [] head-t) <-
+     (= ident-node [:ident sym])
+     (type-ctor sym canon arity)
+     (= arity 0 ! "Type" ident-node "expects" arity "type arguments, got 0")
+     (zero-type-vec canon head-t)
+     (type-ref ident-node 0))
+
+(all [ident-node sym raw-args head-vars canon arity actual gvars]
+     (validate-parametric-head [:type_app ident-node [:type_list & raw-args]]
+                               head-vars [canon & gvars]) <-
+     (= ident-node [:ident sym])
+     (type-ctor sym canon arity)
+     (length raw-args actual)
+     (= actual arity ! "Type" ident-node "expects" arity "type arguments, got" actual)
+     (type-ref ident-node arity)
+     (frame (validate-distinct-head-tvars raw-args ? head-vars))
+     (tvar-template-syms head-vars gvars))
+
+(all [inner head-vars canon-head]
+     (validate-parametric-head [:ref_type inner] head-vars canon-head) <-
+     (validate-ref-head-inner inner ? head-vars canon-head))
+
+(all [inner head-node head-vars canon-head]
+     (validate-ref-head-inner inner head-node head-vars canon-head
+                              ! "Instance head" head-node
+                              "must be fully parametric: reference target" inner
+                              "must be a type variable"))
+(all [sym head-node gsym]
+     (validate-ref-head-inner [:type_var sym] head-node [sym] [neutrino.builtin/ref gsym]) <-
+     (type-var-ref ?)
+     (tvar-template-sym sym gsym))
+
+(all [elems head-vars gvars]
+     (validate-parametric-head [:tuple_type & elems] head-vars [neutrino.builtin/tuple & gvars]) <-
+     (frame (validate-distinct-head-tvars elems ? head-vars))
+     (tvar-template-syms head-vars gvars))
+
+(all [args head-node vars]
+     (validate-distinct-head-tvars args head-node vars ! "Invalid type args" args))
+(all [a as head-node vars]
+     (validate-distinct-head-tvars [a & as] head-node vars) <-
+     (validate-one-head-tvar a as head-node vars))
+(all [head-node] (validate-distinct-head-tvars [] head-node []))
+
+(all [a as head-node vars]
+     (validate-one-head-tvar a as head-node vars
+                             ! "Instance head" head-node
+                             "must be fully parametric: type argument" a
+                             "must be a type variable"))
+(all [sym as head-node rest]
+     (validate-one-head-tvar [:type_var sym] as head-node [sym & rest]) <-
+     (type-var-ref ?)
+     (given (fact (seen-tparam sym))
+            (validate-distinct-head-tvars as head-node rest)))
+
+;; Direct 1-hop checker for trailing parametric constraints in instance rules.
+(all [cs] (check-param-seq cs ! "Invalid parametric constraints" cs))
+(all [cpred t aux cs]
+     (check-param-seq [[cpred t aux] & cs]) <-
+     (cpred t aux)
+     (check-param-seq cs))
+(fact (check-param-seq []))
+
+;; Emit the instance rule on `$cpred`, dispatching 0 or 1 parametric premise
+;; directly and using 1-hop `check-param-seq` for 2+ parametric premises,
+;; followed by `check-nonparam-seq` for non-parametric constraints.
+(all [cpred inst-vars head aux cs
+      param-cs nonparam-cs]
+     (emit-instance-rule cpred inst-vars head aux cs) =>
+     (assert! (partition-constraints cs param-cs nonparam-cs))
+     (emit-instance-param param-cs nonparam-cs [cpred inst-vars head aux]))
+
+(all [pcs nps ih] (emit-instance-param pcs nps ih) =>)
+(all [nps ih]
+     (emit-instance-param [] nps ih) =>
+     (emit-instance-nonparam nps ih))
+(all [p1 x1 y1 nps cpred inst-vars head aux]
+     (emit-instance-param [[p1 x1 y1]] nps [cpred inst-vars head aux]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux $nps nps
+                 $p1 p1 $x1 x1 $y1 y1]
+       (all $vars ($cpred $head $aux) <- ($p1 $x1 $y1) (check-nonparam-seq $nps))))
+(all [g1 g2 rest nps cpred inst-vars head aux]
+     (emit-instance-param [g1 g2 & rest] nps [cpred inst-vars head aux]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux
+                 $pcs [g1 g2 & rest] $nps nps]
+       (all $vars ($cpred $head $aux) <-
+            (check-param-seq $pcs) (check-nonparam-seq $nps))))
+
+(all [nps ih] (emit-instance-nonparam nps ih) =>)
+(all [cpred inst-vars head aux]
+     (emit-instance-nonparam [] [cpred inst-vars head aux]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux]
+       (all $vars ($cpred $head $aux))))
+(all [c cs cpred inst-vars head aux]
+     (emit-instance-nonparam [c & cs] [cpred inst-vars head aux]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux $nps [c & cs]]
+       (all $vars ($cpred $head $aux) <- (check-nonparam-seq $nps))))
+
+;; Convert template symbols `neutrino.gen/<X>` into rigid symbols `neutrino.rigid/<X>`
+;; for type-checking polymorphic function bodies and instance method bodies.
+(all [gvars rigids] (gen-to-rigid-syms gvars rigids ! "Expected vector of symbols, got" gvars))
+(all [g gs r rs]
+     (gen-to-rigid-syms [g & gs] [r & rs]) <-
+     (rigid-sym g r)
+     (gen-to-rigid-syms gs rs))
+(fact (gen-to-rigid-syms [] []))
+
+;; Convert method-local extra polymorphic type variables to `neutrino.mrigid/<X>`
+;; so they never collide with the enclosing instance's `neutrino.rigid/<X>`.
+(all [gvars rigids] (gen-to-mrigid-syms gvars rigids ! "Expected vector of symbols, got" gvars))
+(all [g gs r rs]
+     (gen-to-mrigid-syms [g & gs] [r & rs]) <-
+     (method-rigid-sym g r)
+     (gen-to-mrigid-syms gs rs))
+(fact (gen-to-mrigid-syms [] []))
+
+;; Check that an instance's `method_def*` list matches the class's `method_decl*`
+;; list in exact count, order, name, arity, types, constraints, and linearity.
+(all [mdefs decls head-node cref ictx]
+     (check-instance-methods mdefs decls head-node cref ictx
+                             ! "Invalid method definitions" mdefs))
+(all [mdef mdefs decls head-node cref ictx]
+     (check-instance-methods [mdef & mdefs] decls head-node cref ictx) <-
+     (exist [decl rest-decls]
+            (= decls [decl & rest-decls]
+               ! "Instance" head-node "of class" cref "defines more methods than required by the class")
+            (check-one-instance-method mdef decl head-node cref ictx)
+            (check-instance-methods mdefs rest-decls head-node cref ictx)))
+(all [decls head-node cref ictx]
+     (check-instance-methods [] decls head-node cref ictx) <-
+     (= decls []
+        ! "Instance" head-node "of class" cref "defines fewer methods than required by the class"))
+
+(all [mdef decl head-node cref ictx]
+     (check-one-instance-method mdef decl head-node cref ictx
+                                ! "Invalid method definition" mdef))
+(all [def-name-node mrest decl head-node cref ictx]
+     (check-one-instance-method [:method_def def-name-node & mrest] decl head-node cref ictx) <-
+     (exist [def-name pat-nodes body def-arity]
+            (fn-name-sym def-name-node def-name)
+            (parse-def-rest mrest pat-nodes body)
+            (length pat-nodes def-arity)
+            (verify-instance-method-hdr decl def-name def-arity head-node cref)
+            (check-instance-method-body decl pat-nodes body ictx)))
+
+(all [decl def-name def-arity head-node cref]
+     (verify-instance-method-hdr decl def-name def-arity head-node cref ! "Invalid method decl" decl))
+(all [decl-name decl-arity _p _r _m _e def-name def-arity head-node cref]
+     (verify-instance-method-hdr [decl-name decl-arity _p _r _m _e]
+                                 def-name def-arity head-node cref) <-
+     (exist [s1 s2]
+            (symbol-name decl-name s1)
+            (symbol-name def-name s2)
+            (= s1 s2
+               ! "Expected method" decl-name "in instance" head-node "of class" cref
+               ", found" def-name)
+            (= def-arity decl-arity
+               ! "Expected method" decl-name "with arity" decl-arity
+               "in instance" head-node "of class" cref ", found arity" def-arity)))
+
+(all [decl pat-nodes body ictx]
+     (check-instance-method-body decl pat-nodes body ictx ! "Invalid method context" decl))
+(all [_dn _da decl-ptypes decl-ret decl-mcs extra-vars pat-nodes body ictx]
+     (check-instance-method-body [_dn _da decl-ptypes decl-ret decl-mcs extra-vars]
+                                 pat-nodes body ictx) <-
+     (exist [m-ptypes m-ret full-cs]
+            (inst-method-sig [:msig decl-ptypes decl-ret decl-mcs extra-vars] ictx m-ptypes m-ret full-cs)
+            (check-fn-body-with-sig pat-nodes body m-ptypes m-ret full-cs)))
+
+(all [msig ictx m-ptypes m-ret full-cs]
+     (inst-method-sig msig ictx m-ptypes m-ret full-cs ! "Invalid method sig" msig))
+(all [decl-ptypes decl-ret decl-mcs extra-vars ictx m-ptypes m-ret full-cs]
+     (inst-method-sig [:msig decl-ptypes decl-ret decl-mcs extra-vars] ictx m-ptypes m-ret full-cs) <-
+     (exist [all-templ-vars all-repls r-cs m-mcs]
+            (build-method-subst ictx extra-vars all-templ-vars all-repls r-cs)
+            (replace-meta all-templ-vars
+                          [all-templ-vars decl-ptypes decl-ret decl-mcs]
+                          [all-repls m-ptypes m-ret m-mcs])
+            (vec-concat r-cs m-mcs full-cs)))
+
+(all [ictx extra-vars all-templ-vars all-repls r-cs]
+     (build-method-subst ictx extra-vars all-templ-vars all-repls r-cs ! "Invalid ictx" ictx))
+(all [self-v cparams r-head r-aux r-cs extra-vars all-templ-vars all-repls]
+     (build-method-subst [self-v cparams r-head r-aux r-cs] extra-vars all-templ-vars all-repls r-cs) <-
+     (exist [extra-rigids]
+            (gen-to-mrigid-syms extra-vars extra-rigids)
+            (vec-concat [self-v & cparams] extra-vars all-templ-vars)
+            (vec-concat [r-head & r-aux] extra-rigids all-repls)))
+
+(all [head-node class-ref rest inst-info method-info]
+     (analyze-instance-def head-node class-ref rest inst-info method-info) <-
+     (exist [head-vars canon-head where-cs mdefs arg-nodes all-ast-vars]
+            (validate-parametric-head head-node head-vars canon-head)
+            (split-where-and-items rest where-cs mdefs)
+            (collect-instance-tvars head-node class-ref where-cs arg-nodes all-ast-vars)
+            (resolve-instance-parts [:ctx head-vars canon-head class-ref where-cs mdefs arg-nodes all-ast-vars]
+                                    inst-info method-info)))
+
+(all [head-node class-ref where-cs arg-nodes all-ast-vars]
+     (collect-instance-tvars head-node class-ref where-cs arg-nodes all-ast-vars) <-
+     (exist [v1 v2]
+            (collect-tvars-list [head-node] [] v1)
+            (class-ref-arg-types class-ref arg-nodes)
+            (collect-tvars-list arg-nodes v1 v2)
+            (collect-tvars-in-constraints where-cs v2 all-ast-vars)))
+
+(all [in-ctx inst-info method-info]
+     (resolve-instance-parts in-ctx inst-info method-info ! "Invalid instance context" in-ctx))
+(all [head-vars canon-head class-ref where-cs mdefs arg-nodes all-ast-vars inst-info method-info]
+     (resolve-instance-parts [:ctx head-vars canon-head class-ref where-cs mdefs arg-nodes all-ast-vars]
+                             inst-info method-info) <-
+     (exist [cls-res canon-aux canon-cs]
+            (resolve-instance-class all-ast-vars canon-head class-ref where-cs cls-res canon-aux canon-cs)
+            (finish-instance-parts cls-res [:flow head-vars arg-nodes where-cs]
+                                   [:body all-ast-vars canon-head canon-aux canon-cs mdefs]
+                                   inst-info method-info)))
+
+(all [head cpred class-ref] (check-no-builtin-tuple-conflict head cpred class-ref))
+(all [elems cpred class-ref]
+     (check-no-builtin-tuple-conflict [neutrino.builtin/tuple & elems] cpred class-ref) <-
+     (exist [is-bt]
+            (builtin-tuple-cls cpred is-bt)
+            (= is-bt :no ! "Conflicting instance for tuple type of built-in class" class-ref)))
+
+(all [all-ast-vars canon-head class-ref where-cs cls-res canon-aux canon-cs]
+     (resolve-instance-class all-ast-vars canon-head class-ref where-cs cls-res canon-aux canon-cs) <-
+     (exist [cpred modes self-v cparams methods inst-ok]
+            (frame
+             (given (bind-tvar-templates all-ast-vars)
+                    (resolve-class-ref class-ref cpred canon-aux modes self-v cparams methods inst-ok)
+                    (= inst-ok :yes ! "Cannot define custom instance for built-in class" class-ref)
+                    (check-no-builtin-tuple-conflict canon-head cpred class-ref)
+                    (resolve-constraints where-cs canon-cs)))
+            (= cls-res [cpred modes self-v cparams methods])))
+
+(all [cls-res flow-ctx body-ctx inst-info method-info]
+     (finish-instance-parts cls-res flow-ctx body-ctx inst-info method-info ! "Invalid instance cls" cls-res))
+(all [cpred modes self-v cparams methods flow-ctx body-ctx inst-info method-info]
+     (finish-instance-parts [cpred modes self-v cparams methods] flow-ctx body-ctx inst-info method-info) <-
+     (check-instance-flow-packed flow-ctx modes)
+     (rigidify-instance-parts body-ctx [cpred self-v cparams methods] inst-info method-info))
+
+(all [flow-ctx modes] (check-instance-flow-packed flow-ctx modes ! "Invalid flow ctx" flow-ctx))
+(all [head-vars arg-nodes where-cs modes]
+     (check-instance-flow-packed [:flow head-vars arg-nodes where-cs] modes) <-
+     (check-instance-flow head-vars modes arg-nodes where-cs))
+
+(all [body-ctx cls-pack inst-info method-info]
+     (rigidify-instance-parts body-ctx cls-pack inst-info method-info ! "Invalid body ctx" body-ctx))
+(all [all-ast-vars canon-head canon-aux canon-cs mdefs cls-pack inst-info method-info]
+     (rigidify-instance-parts [:body all-ast-vars canon-head canon-aux canon-cs mdefs]
+                              cls-pack inst-info method-info) <-
+     (exist [inst-gvars r-head r-aux r-cs]
+            (rigidify-inst-terms all-ast-vars canon-head canon-aux canon-cs inst-gvars r-head r-aux r-cs)
+            (pack-inst-infos cls-pack [inst-gvars canon-head canon-aux canon-cs]
+                             [:rpack mdefs r-head r-aux r-cs] inst-info method-info)))
+
+(all [all-ast-vars canon-head canon-aux canon-cs inst-gvars r-head r-aux r-cs]
+     (rigidify-inst-terms all-ast-vars canon-head canon-aux canon-cs inst-gvars r-head r-aux r-cs) <-
+     (exist [inst-rigids]
+            (tvar-template-syms all-ast-vars inst-gvars)
+            (gen-to-rigid-syms inst-gvars inst-rigids)
+            (replace-meta inst-gvars
+                          [inst-gvars canon-head canon-aux canon-cs]
+                          [inst-rigids r-head r-aux r-cs])))
+
+(all [cls-pack gpack rpack inst-info method-info]
+     (pack-inst-infos cls-pack gpack rpack inst-info method-info ! "Invalid cls pack" cls-pack))
+(all [cpred self-v cparams methods gpack rpack inst-info method-info]
+     (pack-inst-infos [cpred self-v cparams methods] gpack rpack inst-info method-info) <-
+     (= inst-info [cpred & gpack])
+     (pack-method-info rpack cpred methods self-v cparams method-info))
+
+(all [rpack cpred methods self-v cparams method-info]
+     (pack-method-info rpack cpred methods self-v cparams method-info ! "Invalid rpack" rpack))
+(all [mdefs r-head r-aux r-cs cpred methods self-v cparams]
+     (pack-method-info [:rpack mdefs r-head r-aux r-cs] cpred methods self-v cparams
+                       [:minfo cpred mdefs methods [self-v cparams r-head r-aux r-cs]]))
+
+(all [head-vars modes arg-nodes where-cs]
+     (check-instance-flow head-vars modes arg-nodes where-cs) <-
+     (exist [in-nodes out-nodes in-vars]
+            (split-by-modes modes arg-nodes in-nodes out-nodes)
+            (frame (collect-tvars-list in-nodes [] in-vars))
+            (frame
+             (given (mark-known-tvars head-vars)
+                    (given (mark-known-tvars in-vars)
+                           (check-type-flow-constraints where-cs out-nodes))))))
+
+(all [method-info head-node class-ref]
+     (check-instance-methods-packed method-info head-node class-ref ! "Invalid method info" method-info))
+(all [cpred mdefs methods ictx head-node class-ref]
+     (check-instance-methods-packed [:minfo cpred mdefs methods ictx] head-node class-ref) <-
+     (exist [ictx-all]
+            (verify-and-extend-inst-super ictx cpred ictx-all)
+            (check-instance-methods mdefs methods head-node class-ref ictx-all)))
+
+(all [ictx cpred ictx-all]
+     (verify-and-extend-inst-super ictx cpred ictx-all ! "Invalid ictx" ictx))
+(all [self-v cparams r-head r-aux r-cs cpred r-all-cs]
+     (verify-and-extend-inst-super [self-v cparams r-head r-aux r-cs] cpred
+                                   [self-v cparams r-head r-aux r-all-cs]) <-
+     (exist [r-super-cs]
+            (inst-super-constraints cpred r-head r-aux r-super-cs)
+            (frame
+             (given (assume-constraints-stmt r-cs)
+                    (check-constraints r-super-cs)))
+            (vec-concat r-cs r-super-cs r-all-cs)))
+
+;; Top-level `instance_def` translation rule.
+;; Notice we register the instance rule BEFORE checking method bodies so
+;; recursive instances (like `list(T) : named_type`, `list(T) : eq`, `filter(S, F) : seq(T)`)
+;; can invoke themselves recursively!
+(all [head-node class-ref rest
+      cpred inst-gvars canon-head canon-aux canon-cs method-info]
+     [:instance_def head-node class-ref & rest] =>
+     (assert
+      (analyze-instance-def head-node class-ref rest
+                            [cpred inst-gvars canon-head canon-aux canon-cs]
+                            method-info))
+     (emit-instance-rule cpred inst-gvars canon-head canon-aux canon-cs)
+     (assert
+      (check-instance-methods-packed method-info head-node class-ref)))
+
+;; ## Function Declarations (`fn_decl`) and Definitions (`fn_def`)
+
+;; Store original declared signature templates (preserving user type-variable
+;; names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
+(all [fn-key gvars ptypes ret cs]
+     (fn-decl-template fn-key gvars ptypes ret cs ! "No declaration template for" fn-key))
+(on-conflict [fn-key _gv _ps _r _cs] (fn-decl-template fn-key _gv _ps _r _cs)
+  ! "Conflicting declaration for function" fn-key ". Previous declaration:" ?prev)
+
+(all [fname-node rest fname arity fn-key gvars ptypes ret cs is-id]
+     (analyze-fn-decl fname-node rest fname arity fn-key gvars ptypes ret cs is-id) <-
+     (exist [pnodes ret-node where-cs]
+            (fn-name-sym fname-node fname)
+            (parse-decl-rest rest pnodes ret-node where-cs)
+            (length pnodes arity)
+            (make-fn-key fname arity fn-key)
+            (is-ident-fn-name fname-node is-id)
+            (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs)
+            (decorate-fn-ref fname-node ptypes ret)))
+
+(all [pnodes ret-node where-cs gvars ptypes ret cs]
+     (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs) <-
+     (exist [pvars v1 all-ast-vars]
+            (frame
+             (collect-tvars-list pnodes [] pvars)
+             (given (mark-known-tvars pvars)
+                    (check-type-flow-constraints where-cs [ret-node])))
+            (collect-tvars-list [ret-node & pnodes] [] v1)
+            (collect-tvars-in-constraints where-cs v1 all-ast-vars)
+            (tvar-template-syms all-ast-vars gvars)
+            (frame
+             (given (bind-tvar-templates all-ast-vars)
+                    (resolve-types pnodes ptypes)
+                    (resolve-type ret-node ret)
+                    (resolve-constraints where-cs cs)))))
+
+(all [fname-node rest
+      fname arity fn-key gvars ptypes ret cs is-id]
+     [:fn_decl fname-node & rest] =>
+     (assert
+      (analyze-fn-decl fname-node rest fname arity fn-key gvars ptypes ret cs is-id))
+     (fact (has-fn-sig fn-key :yes))
+     (fact (fn-decl-template fn-key gvars ptypes ret cs))
+     (maybe-register-sym-def-site is-id fname)
+     (with-meta [$vars gvars
+                 $key fn-key
+                 $ptypes ptypes
+                 $ret ret
+                 $cs cs]
+       (all $vars
+            (fn-sig $key $ptypes $ret $cs)))
+     (maybe-export-method is-id fname arity))
+
+;; Helper: check a function/method body against a known (rigidified) signature.
+(all [pat-nodes body ptypes ret assumed-cs]
+     (check-fn-body-with-sig pat-nodes body ptypes ret assumed-cs) <-
+     (frame
+      (given (assume-constraints-stmt assumed-cs)
+             (exist [pvars pat-cs body-t body-cs body-lin all-cs]
+                    (check-fn-params pat-nodes ptypes pvars pat-cs body body-t body-cs body-lin)
+                    (expect-type body-t ret body)
+                    (vec-concat pat-cs body-cs all-cs)
+                    (check-constraints all-cs)
+                    (lin-check-scope pvars body-lin)))))
+
+;; Helper: bind `pat-nodes` against `ptypes` in a fresh scope, then infer `body`.
+;; Checking patterns in a separate `frame` first pops the pattern-checking stack
+;; completely before `infer-expr body` runs, keeping JVM stack usage minimal even
+;; in deeply nested `let << { ... }` + `case` expressions.
+(all [pat-nodes ptypes pvars pat-cs body body-t body-cs body-lin]
+     (check-fn-params pat-nodes ptypes pvars pat-cs body body-t body-cs body-lin) <-
+     (frame
+      (check-pats-collect pat-nodes ptypes [] pvars [] pat-cs))
+     (frame
+      (given (bind-local-vars pvars)
+             (infer-expr body body-t body-cs body-lin))))
+
+;; Top-level `fn_def`: either checks against an existing `declare` or infers a
+;; monomorphic (possibly return-polymorphic) signature.
+(all [fname-node rest
+      fname pat-nodes body arity fn-key has-sig is-id]
+     [:fn_def fname-node & rest] =>
+     (assert
+      (fn-name-sym fname-node fname)
+      (parse-def-rest rest pat-nodes body)
+      (length pat-nodes arity)
+      (make-fn-key fname arity fn-key)
+      (has-fn-sig fn-key has-sig)
+      (is-ident-fn-name fname-node is-id))
+     (fact (fn-defined fn-key))
+     (handle-fn-def has-sig fname-node fname fn-key arity is-id pat-nodes body))
+
+(all [has-sig fname-node fname fn-key arity is-id pat-nodes body]
+     (handle-fn-def has-sig fname-node fname fn-key arity is-id pat-nodes body) =>)
+
+;; Case 1: Function was already declared with `declare`.
+;; Fetch its declared template (preserving original type-variable names),
+;; rigidify all type vars, assume its constraints, and check the body!
+(all [fname-node fn-key pat-nodes body]
+     (check-declared-fn fname-node fn-key pat-nodes body) <-
+     (exist [gvars ptypes ret cs rigids r-ptypes r-ret r-cs]
+            (fn-decl-template fn-key gvars ptypes ret cs)
+            (gen-to-rigid-syms gvars rigids)
+            (replace-meta gvars
+                          [gvars ptypes ret cs]
+                          [rigids r-ptypes r-ret r-cs])
+            (decorate-fn-ref fname-node r-ptypes r-ret)
+            (check-fn-body-with-sig pat-nodes body r-ptypes r-ret r-cs)))
+
+(all [fname-node fname fn-key arity is-id pat-nodes body]
+     (handle-fn-def :yes fname-node fname fn-key arity is-id pat-nodes body) =>
+     (assert (check-declared-fn fname-node fn-key pat-nodes body)))
+
+;; Case 2: Undeclared function — infer parameter types and return type!
+(all [fname-node pat-nodes body ptypes ret-t gen-vars]
+     (infer-undeclared-fn fname-node pat-nodes body ptypes ret-t gen-vars) <-
+     (exist [pvars pat-cs body-cs body-lin all-cs n-out]
+            (fresh-type-vec pat-nodes ptypes)
+            (check-fn-params pat-nodes ptypes pvars pat-cs body ret-t body-cs body-lin)
+            (vec-concat pat-cs body-cs all-cs)
+            (check-params-ground pvars)
+            (check-constraints all-cs)
+            (lin-check-scope pvars body-lin)
+            (decorate-fn-ref fname-node ptypes ret-t)
+            (generalize-type ret-t [] n-out [] gen-vars)))
+
+(all [fname-node fname fn-key arity is-id pat-nodes body ptypes ret-t gen-vars]
+     (handle-fn-def :no fname-node fname fn-key arity is-id pat-nodes body) =>
+     (assert (infer-undeclared-fn fname-node pat-nodes body ptypes ret-t gen-vars))
+     (fact (has-fn-sig fn-key :yes))
+     (maybe-register-sym-def-site is-id fname)
+     (with-meta [$vars gen-vars $key fn-key $ptypes ptypes $ret ret-t]
+       (all $vars (fn-sig $key $ptypes $ret [])))
+     (maybe-export-method is-id fname arity))
+
+(all [xs ts] (fresh-type-vec xs ts ! "Invalid pattern list" xs))
+(all [x xs t ts]
+     (fresh-type-vec [x & xs] [t & ts]) <-
+     (fresh-type-vec xs ts))
+(fact (fresh-type-vec [] []))
+
+;; Verify every parameter variable in an undeclared function has a ground type.
+(all [pvars] (check-params-ground pvars ! "Invalid param vars" pvars))
+(all [v t def-node rest]
+     (check-params-ground [[v t def-node] & rest]) <-
+     (check-ground-type t def-node)
+     (check-params-ground rest))
+(fact (check-params-ground []))
+
+;; ## Top-Level `assert` and `import` Statements
+
+(all [expr]
+     [:assert_stmt expr] =>
+     (assert
+      (exist [t cs lin ft]
+             (infer-expr expr t cs lin)
+             (fmt-type t ft)
+             (= t [neutrino.builtin/bool]
+                ! "Type mismatch: expression" expr "expected to be bool, inferred" ft)
+             (check-constraints cs)
+             (lin-check-scope [] lin))))
+
+(all [dep]
+     [:import_stmt [:dep dep]] =>
+     (import dep :global))
+
+;; ## Local Variables & Pattern Checking
+
+(all [sym] (is-local-var sym :no))
+(on-conflict [sym _v] (is-local-var sym _v)
+  ! "Duplicate local variable" sym ". Previous binding:" ?prev)
+
+(all [sym t]
+     (bind-one-local-var sym t) =>
+     (fact (is-local-var sym [:yes t])))
+(all [vars] (bind-local-vars vars) =>)
+(all [sym t _node rest]
+     (bind-local-vars [[sym t _node] & rest]) =>
+     (bind-one-local-var sym t)
+     (bind-local-vars rest))
+
+;; `pat-bound` rejects duplicate variable names within a single pattern/header
+;; (even when shadowing an outer scope inside a `frame`).
+(all [sym] (pat-bound sym !))
+(on-conflict [sym] (pat-bound sym)
+  ! "Variable" sym "has already been introduced in this context. Previous binding:" ?prev)
+
+;; Check a list of patterns against `ptypes`, accumulating bound `[sym t node]`
+;; entries and wildcard `delete` constraints (without holding `body` on the stack).
+(all [pats ts vars-in vars-out cs-in cs-out]
+     (check-pats-collect pats ts vars-in vars-out cs-in cs-out
+                         ! "Invalid pattern list" pats))
+
+(all [p ps t ts vars-in vars-out cs-in cs-out]
+     (check-pats-collect [p & ps] [t & ts] vars-in vars-out cs-in cs-out) <-
+     (check-one-pat-collect p t ps ts vars-in vars-out cs-in cs-out))
+
+(all [vars cs]
+     (check-pats-collect [] [] vars vars cs cs))
+
+;; Check a single pattern `p` against `expected-t`, then continue with `ps` / `ts`.
+(all [p t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect p t ps ts vars-in vars-out cs-in cs-out
+                            ! "Invalid pattern" p))
+
+;; Literals are NEVER valid l-value patterns in Neutrino!
+(all [n t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:int n] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [ft]
+            (fmt-type t ft)
+            (= :no :yes ! "Expected l-value of type" ft ", found literal" ?)))
+(all [f t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:float f] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [ft]
+            (fmt-type t ft)
+            (= :no :yes ! "Expected l-value of type" ft ", found literal" ?)))
+(all [s t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:string s] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [ft]
+            (fmt-type t ft)
+            (= :no :yes ! "Expected l-value of type" ft ", found literal" ?)))
+
+;; List patterns outside `case` branch heads are refutable and disallowed.
+(all [t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:list_empty_pat] t ps ts vars-in vars-out cs-in cs-out
+                            ! "Cannot use refutable list pattern [] outside case expression"))
+(all [p1 p2 t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:list_cons_pat p1 p2] t ps ts vars-in vars-out cs-in cs-out
+                            ! "Cannot use refutable list pattern" ? "outside case expression"))
+
+;; Wildcard `_`: does not bind a variable, requires `t : delete`!
+(all [w t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:wildcard w] t ps ts vars-in vars-out cs-in cs-out) <-
+     (check-pats-collect ps ts vars-in vars-out [[neutrino.cls/delete t []] & cs-in] cs-out))
+
+;; Identifier: either a 0-arity struct constructor (e.g. `void`, `input`) or a new variable!
+(all [sym t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:ident sym] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [c0]
+            (is-ctor0 sym c0)
+            (check-ident-pat c0 ? sym t ps ts vars-in vars-out cs-in cs-out)))
+
+(all [c0 node sym t ps ts vars-in vars-out cs-in cs-out]
+     (check-ident-pat c0 node sym t ps ts vars-in vars-out cs-in cs-out
+                      ! "Invalid constructor classification" c0))
+(all [node sym t ps ts vars-in vars-out cs-in cs-out]
+     (check-ident-pat :no node sym t ps ts vars-in vars-out cs-in cs-out) <-
+     (bind-pat-var node sym t ps ts vars-in vars-out cs-in cs-out))
+
+;; Bind `sym` with `node` as `*subject*` so duplicate-binding `?prev` points to `node`!
+(all [node sym t ps ts vars-in vars-out cs-in cs-out]
+     (bind-pat-var node sym t ps ts vars-in vars-out cs-in cs-out) <-
+     (given (fact (pat-bound sym))
+            (check-pats-collect ps ts [[sym t node] & vars-in] vars-out cs-in cs-out)))
+(all [sym node t]
+     (check-struct0-pat sym node t) <-
+     (exist [canon tparams fields fresh-tp struct-t ft fst]
+            (lookup-struct-ctor sym 0 canon tparams fields)
+            (replace-meta tparams [tparams [canon & tparams]] [fresh-tp struct-t])
+            (fmt-type t ft)
+            (fmt-type struct-t fst)
+            (= t struct-t ! "Type mismatch in pattern" node ": expected" ft ", got" fst)
+            (ctor-ref node fst)))
+
+(all [csym node sym t ps ts vars-in vars-out cs-in cs-out]
+     (check-ident-pat [:struct csym] node sym t ps ts vars-in vars-out cs-in cs-out) <-
+     (check-struct0-pat sym node t)
+     (check-pats-collect ps ts vars-in vars-out cs-in cs-out))
+(all [usym node sym t ps ts vars-in vars-out cs-in cs-out]
+     (check-ident-pat [:union usym] node sym t ps ts vars-in vars-out cs-in cs-out
+                      ! "Cannot use refutable union option" node "outside case expression"))
+
+;; Tuple pattern `(p1, p2, ...)`:
+(all [elems t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:tuple_pat & elems] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [elem-ts all-ps all-ts]
+            (fresh-type-vec elems elem-ts)
+            (= t [neutrino.builtin/tuple & elem-ts]
+               ! "Type mismatch in tuple pattern" ? ": expected" t)
+            (vec-concat elems ps all-ps)
+            (vec-concat elem-ts ts all-ts)
+            (check-pats-collect all-ps all-ts vars-in vars-out cs-in cs-out)))
+
+;; Helper: resolve and instantiate a struct constructor pattern `id(p1, ...)`.
+(all [id-node rest-ctor sub-pats inst-fields struct-t]
+     (inst-struct-ctor-pat id-node rest-ctor sub-pats inst-fields struct-t) <-
+     (exist [sym arity]
+            (= id-node [:ident sym])
+            (unwrap-opt-pat-list rest-ctor sub-pats)
+            (length sub-pats arity)
+            (inst-struct-ctor-by-sym sym arity id-node inst-fields struct-t)))
+
+(all [sym arity id-node inst-fields struct-t]
+     (inst-struct-ctor-by-sym sym arity id-node inst-fields struct-t) <-
+     (exist [canon tparams fields fresh-tp fst]
+            (lookup-struct-ctor sym arity canon tparams fields
+                                ! "Cannot destructure" id-node "in pattern (not a struct constructor of arity" arity ")")
+            (replace-meta tparams [tparams fields [canon & tparams]] [fresh-tp inst-fields struct-t])
+            (fmt-type struct-t fst)
+            (ctor-ref id-node fst)))
+
+(all [id-node rest-ctor t pat-node sub-pats inst-fields]
+     (match-struct-pat id-node rest-ctor t pat-node sub-pats inst-fields) <-
+     (exist [struct-t ft fst]
+            (inst-struct-ctor-pat id-node rest-ctor sub-pats inst-fields struct-t)
+            (fmt-type t ft)
+            (fmt-type struct-t fst)
+            (= t struct-t ! "Type mismatch in struct pattern" pat-node ": expected" ft ", got" fst)))
+
+;; Struct constructor pattern `foo(p1, p2, ...)`:
+(all [id-node rest-ctor t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:ctor_pat id-node & rest-ctor] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [sub-pats inst-fields all-ps all-ts]
+            (match-struct-pat id-node rest-ctor t ? sub-pats inst-fields)
+            (vec-concat sub-pats ps all-ps)
+            (vec-concat inst-fields ts all-ts)
+            (check-pats-collect all-ps all-ts vars-in vars-out cs-in cs-out)))
+
+(all [rest pats] (unwrap-opt-pat-list rest pats ! "Invalid pattern list" rest))
+(fact (unwrap-opt-pat-list [] []))
+(all [ps] (unwrap-opt-pat-list [[:pat_list & ps]] ps))
+
+;; Reference pattern `&inner`: unifies `t = [& inner-t]` and checks `inner`'s
+;; sub-patterns against `&field-t`!
+(all [inner t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:ref_pat inner] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [inner-t]
+            (= t [neutrino.builtin/ref inner-t]
+               ! "Reference pattern" ? "requires a reference type, expected" t)
+            (check-ref-inner-pat inner inner-t ps ts vars-in vars-out cs-in cs-out)))
+
+(all [inner inner-t ps ts vars-in vars-out cs-in cs-out]
+     (check-ref-inner-pat inner inner-t ps ts vars-in vars-out cs-in cs-out
+                          ! "Invalid reference pattern" inner))
+
+(all [elems inner-t ps ts vars-in vars-out cs-in cs-out]
+     (check-ref-inner-pat [:tuple_pat & elems] inner-t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [elem-ts ref-elem-ts all-ps all-ts]
+            (fresh-type-vec elems elem-ts)
+            (= inner-t [neutrino.builtin/tuple & elem-ts]
+               ! "Type mismatch in reference tuple pattern: expected" [neutrino.builtin/ref inner-t])
+            (wrap-ref-types elem-ts ref-elem-ts)
+            (vec-concat elems ps all-ps)
+            (vec-concat ref-elem-ts ts all-ts)
+            (check-pats-collect all-ps all-ts vars-in vars-out cs-in cs-out)))
+
+(all [id-node rest-ctor inner-t sub-pats ref-fields]
+     (inst-ref-struct-pat id-node rest-ctor inner-t sub-pats ref-fields) <-
+     (exist [inst-fields struct-t]
+            (inst-struct-ctor-pat id-node rest-ctor sub-pats inst-fields struct-t)
+            (= inner-t struct-t
+               ! "Type mismatch in reference struct pattern: expected" [neutrino.builtin/ref inner-t]
+               ", got" [neutrino.builtin/ref struct-t])
+            (wrap-ref-types inst-fields ref-fields)))
+
+(all [id-node rest-ctor inner-t ps ts vars-in vars-out cs-in cs-out]
+     (check-ref-inner-pat [:ctor_pat id-node & rest-ctor] inner-t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [sub-pats ref-fields all-ps all-ts]
+            (inst-ref-struct-pat id-node rest-ctor inner-t sub-pats ref-fields)
+            (vec-concat sub-pats ps all-ps)
+            (vec-concat ref-fields ts all-ts)
+            (check-pats-collect all-ps all-ts vars-in vars-out cs-in cs-out)))
+
+(all [sym inner-t node]
+     (check-ref-struct0-pat sym inner-t node) <-
+     (exist [canon tparams fields fresh-tp struct-t fi fs]
+            (lookup-struct-ctor sym 0 canon tparams fields
+                                ! "Invalid reference pattern &" sym)
+            (replace-meta tparams [tparams [canon & tparams]] [fresh-tp struct-t])
+            (fmt-type [neutrino.builtin/ref inner-t] fi)
+            (fmt-type [neutrino.builtin/ref struct-t] fs)
+            (= inner-t struct-t ! "Type mismatch in reference pattern: expected" fi ", got" fs)
+            (ctor-ref node fs)))
+
+(all [sym inner-t ps ts vars-in vars-out cs-in cs-out]
+     (check-ref-inner-pat [:ident sym] inner-t ps ts vars-in vars-out cs-in cs-out) <-
+     (check-ref-struct0-pat sym inner-t ?)
+     (check-pats-collect ps ts vars-in vars-out cs-in cs-out))
+
+(all [ts rts] (wrap-ref-types ts rts ! "Invalid type list" ts))
+(all [t ts rest]
+     (wrap-ref-types [t & ts] [[neutrino.builtin/ref t] & rest]) <-
+     (wrap-ref-types ts rest))
+(fact (wrap-ref-types [] []))
+
+;; ## Lambda Free-Variable Capture Analysis
+;;
+;; Collects all outer local variables referenced inside a lambda body that are
+;; not shadowed by the lambda's parameter pattern or inner bindings.
+
+(all [sym] (bound-in-lambda sym :no))
+(on-conflict [sym _v] (bound-in-lambda sym _v)
+  ! "Duplicate bound-in-lambda for" sym)
+
+(all [pat body caps]
+     (collect-lambda-captures pat body caps) <-
+     (frame
+      (exist [pnames]
+             (extract-pat-var-names [pat] [] pnames)
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free body [] caps)))))
+
+(all [vs] (mark-bound-in-lambda vs) =>)
+(all [v vs]
+     (mark-bound-in-lambda [v & vs]) =>
+     (mark-bound-if-new v)
+     (mark-bound-in-lambda vs))
+
+(all [v flag]
+     (mark-bound-if-new v) =>
+     (assert! (bound-in-lambda v flag))
+     (mark-bound-add flag v))
+(all [flag v] (mark-bound-add flag v) =>)
+(all [v]
+     (mark-bound-add :no v) =>
+     (fact (bound-in-lambda v :yes)))
+
+;; Check whether `sym` is already in `[[w _t] ...]` (`:yes` / `:no`).
+(all [pairs sym res] (var-in-pairs pairs sym res ! "Invalid capture list" pairs))
+(all [w _t rest sym res]
+     (var-in-pairs [[w _t] & rest] sym res) <-
+     (exist [same]
+            (eq-sym w sym same)
+            (var-in-pairs-step same rest sym res)))
+(all [sym] (var-in-pairs [] sym :no))
+
+(all [same rest sym res] (var-in-pairs-step same rest sym res ! "Invalid flag" same))
+(all [rest sym] (var-in-pairs-step :yes rest sym :yes))
+(all [rest sym res]
+     (var-in-pairs-step :no rest sym res) <-
+     (var-in-pairs rest sym res))
+
+;; Extract variable symbol names bound by a pattern vector (ignoring wildcards,
+;; literals, and 0-arity constructors).
+(all [pats acc out] (extract-pat-var-names pats acc out ! "Invalid pat list" pats))
+(all [p ps acc out]
+     (extract-pat-var-names [p & ps] acc out) <-
+     (exist [mid]
+            (extract-pat-vars p acc mid)
+            (extract-pat-var-names ps mid out)))
+(all [acc] (extract-pat-var-names [] acc acc))
+
+(all [p acc out] (extract-pat-vars p acc acc))
+(all [sym acc out]
+     (extract-pat-vars [:ident sym] acc out) <-
+     (exist [c0]
+            (is-ctor0 sym c0)
+            (extract-ident-pat-var c0 sym acc out)))
+(all [inner acc out]
+     (extract-pat-vars [:ref_pat inner] acc out) <-
+     (extract-pat-vars inner acc out))
+(all [elems acc out]
+     (extract-pat-vars [:tuple_pat & elems] acc out) <-
+     (extract-pat-var-names elems acc out))
+(all [id rest-ctor acc out]
+     (extract-pat-vars [:ctor_pat id & rest-ctor] acc out) <-
+     (exist [sub]
+            (unwrap-opt-pat-list rest-ctor sub)
+            (extract-pat-var-names sub acc out)))
+(all [p1 p2 acc out]
+     (extract-pat-vars [:list_cons_pat p1 p2] acc out) <-
+     (exist [mid]
+            (extract-pat-vars p1 acc mid)
+            (extract-pat-vars p2 mid out)))
+
+(all [c0 sym acc out] (extract-ident-pat-var c0 sym acc acc))
+(all [sym acc] (extract-ident-pat-var :no sym acc [sym & acc]))
+
+;; Walk expressions directly (O(tree height) stack depth) collecting free outer
+;; local variables `[sym t]` into `out`.
+(all [es acc out] (collect-free-list es acc out ! "Invalid expr list" es))
+(all [e es acc out]
+     (collect-free-list [e & es] acc out) <-
+     (exist [mid]
+            (collect-free e acc mid)
+            (collect-free-list es mid out)))
+(all [acc] (collect-free-list [] acc acc))
+
+(all [e acc out] (collect-free e acc acc))
+
+(all [inner acc out]
+     (collect-free [:expr inner] acc out) <-
+     (collect-free inner acc out))
+(all [inner acc out]
+     (collect-free [:paren_expr inner] acc out) <-
+     (collect-free inner acc out))
+(all [sym acc out]
+     (collect-free [:ident sym] acc out) <-
+     (exist [is-b]
+            (bound-in-lambda sym is-b)
+            (collect-free-ident is-b sym acc out)))
+
+(all [is-b sym acc out] (collect-free-ident is-b sym acc out ! "Invalid flag" is-b))
+(all [sym acc] (collect-free-ident :yes sym acc acc))
+(all [sym acc out]
+     (collect-free-ident :no sym acc out) <-
+     (exist [loc]
+            (is-local-var sym loc)
+            (collect-free-if-local loc sym acc out)))
+
+(all [loc sym acc out] (collect-free-if-local loc sym acc out ! "Invalid loc" loc))
+(all [sym acc] (collect-free-if-local :no sym acc acc))
+(all [t sym acc out]
+     (collect-free-if-local [:yes t] sym acc out) <-
+     (exist [seen]
+            (var-in-pairs acc sym seen)
+            (collect-free-add seen sym t acc out)))
+
+(all [seen sym t acc out] (collect-free-add seen sym t acc out ! "Invalid flag" seen))
+(all [sym t acc] (collect-free-add :yes sym t acc acc))
+(all [sym t acc] (collect-free-add :no sym t acc [[sym t] & acc]))
+
+;; Helper for binary expressions: visits `a` then `b` (popping `a`'s stack before `b`).
+(all [a b acc out]
+     (collect-free-bin a b acc out) <-
+     (exist [mid]
+            (collect-free a acc mid)
+            (collect-free b mid out)))
+
+;; Binary & unary expressions in free-var collector
+(all [a b acc out] (collect-free [:del_op a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:log_or a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:log_and a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:eq a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:neq a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:lt a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:le a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:gt a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:ge a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out]
+     (collect-free [:pipe a b] acc out) <-
+     (exist [mid]
+            (collect-free a acc mid)
+            (collect-free-pipe-rhs b mid out)))
+
+(all [b acc out] (collect-free-pipe-rhs b acc out) <- (collect-free b acc out))
+(all [sym acc] (collect-free-pipe-rhs [:ident sym] acc acc))
+(all [inner acc out] (collect-free-pipe-rhs [:expr inner] acc out) <- (collect-free-pipe-rhs inner acc out))
+(all [inner acc out] (collect-free-pipe-rhs [:paren_expr inner] acc out) <- (collect-free-pipe-rhs inner acc out))
+(all [a b acc out] (collect-free [:add a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:sub a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:mul a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:div a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:invoke_once a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:invoke_many a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:list_cons a b] acc out) <- (collect-free-bin a b acc out))
+(all [a acc out] (collect-free [:ref_expr a] acc out) <- (collect-free a acc out))
+(all [a acc out] (collect-free [:deref_expr a] acc out) <- (collect-free a acc out))
+(all [a acc out] (collect-free [:neg_expr a] acc out) <- (collect-free a acc out))
+(all [a acc out] (collect-free [:not_expr a] acc out) <- (collect-free a acc out))
+(all [c th el acc out]
+     (collect-free [:if_expr c th el] acc out) <-
+     (exist [m1 m2]
+            (collect-free c acc m1)
+            (collect-free th m1 m2)
+            (collect-free el m2 out)))
+(all [elems acc out]
+     (collect-free [:list_lit & elems] acc out) <-
+     (collect-free-list elems acc out))
+(all [elems acc out]
+     (collect-free [:tuple_expr & elems] acc out) <-
+     (collect-free-list elems acc out))
+(all [fn-id rest-call acc out]
+     (collect-free [:call_expr fn-id & rest-call] acc out) <-
+     (exist [args]
+            (unwrap-opt-arg-list rest-call args)
+            (collect-free-list args acc out)))
+
+;; Scoped sub-expressions in free-var collector (`lambda`, `case`, `bind_expr`)
+(all [pat body acc out]
+     (collect-free [:lambda_once pat body] acc out) <-
+     (exist [pnames]
+            (extract-pat-var-names [pat] [] pnames)
+            (frame
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free body acc out)))))
+(all [pat body acc out]
+     (collect-free [:lambda_many pat body] acc out) <-
+     (exist [pnames]
+            (extract-pat-var-names [pat] [] pnames)
+            (frame
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free body acc out)))))
+(all [scrut branches acc out]
+     (collect-free [:case_expr scrut & branches] acc out) <-
+     (exist [mid]
+            (collect-free scrut acc mid)
+            (collect-free-branches branches mid out)))
+(all [binder stmts acc out]
+     (collect-free [:bind_expr binder & stmts] acc out) <-
+     (collect-free-bind-stmts stmts acc out))
+
+(all [bs acc out] (collect-free-branches bs acc out ! "Invalid branches" bs))
+(all [pat body bs acc out]
+     (collect-free-branches [[:case_branch pat body] & bs] acc out) <-
+     (exist [pnames mid]
+            (extract-case-pat-vars pat pnames)
+            (frame
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free body acc mid)))
+            (collect-free-branches bs mid out)))
+(all [acc] (collect-free-branches [] acc acc))
+
+(all [pat pnames]
+     (extract-case-pat-vars pat pnames) <-
+     (extract-case-pat-vars-inner pat pnames))
+(all [pat pnames]
+     (extract-case-pat-vars-inner pat pnames) <-
+     (extract-pat-var-names [pat] [] pnames))
+(all [id rest-ctor pnames]
+     (extract-case-pat-vars-inner [:ctor_pat id & rest-ctor] pnames) <-
+     (exist [sub] (unwrap-opt-pat-list rest-ctor sub) (extract-pat-var-names sub [] pnames)))
+(all [inner pnames]
+     (extract-case-pat-vars-inner [:ref_pat inner] pnames) <-
+     (extract-case-pat-vars-inner inner pnames))
+
+(all [stmts acc out] (collect-free-bind-stmts stmts acc out ! "Invalid bind" stmts))
+(all [first rest acc out]
+     (collect-free-bind-stmts [first & rest] acc out) <-
+     (collect-free-bind-first first rest acc out))
+
+(all [final rest acc out]
+     (collect-free-bind-first final rest acc out) <-
+     (collect-free final acc out))
+(all [pat rhs rest acc out]
+     (collect-free-bind-first [:bind_stmt pat rhs] rest acc out) <-
+     (exist [mid pnames]
+            (collect-free rhs acc mid)
+            (extract-pat-var-names [pat] [] pnames)
+            (frame
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free-bind-stmts rest mid out)))))
+
+(all [pat rest caps]
+     (collect-bind-rest-captures pat rest caps) <-
+     (frame
+      (exist [pnames]
+             (extract-pat-var-names [pat] [] pnames)
+             (given (mark-bound-in-lambda pnames)
+                    (collect-free-bind-stmts rest [] caps)))))
+
+(all [caps ts] (extract-cap-types caps ts ! "Invalid captures" caps))
+(all [v t caps rest]
+     (extract-cap-types [[v t] & caps] [t & rest]) <-
+     (extract-cap-types caps rest))
+(fact (extract-cap-types [] []))
+
+;; ## Expressions & Type Inference (`infer-expr`)
+
+(all [expr t cs lin] (infer-expr expr t cs lin ! "Invalid expression" expr))
+
+(all [inner t cs lin]
+     (infer-expr [:expr inner] t cs lin) <-
+     (exist [ft]
+            (infer-expr inner t cs lin)
+            (fmt-type t ft)
+            (expr-type ? ft)))
+
+(all [inner t cs lin]
+     (infer-expr [:paren_expr inner] t cs lin) <-
+     (infer-expr inner t cs lin))
+
+;; Literals
+(all [n] (infer-expr [:int n] [neutrino.builtin/int64] [] [:lin-lit]))
+(all [f] (infer-expr [:float f] [neutrino.builtin/float64] [] [:lin-lit]))
+(all [s] (infer-expr [:string s] [neutrino.builtin/string] [] [:lin-lit]))
+
+;; Identifier: local variable or 0-arity function / constructor.
+(all [sym t cs lin]
+     (infer-expr [:ident sym] t cs lin) <-
+     (exist [loc]
+            (is-local-var sym loc)
+            (infer-ident loc ? sym t cs lin)))
+
+(all [loc node sym t cs lin] (infer-ident loc node sym t cs lin ! "Invalid loc" loc))
+(all [vt node sym]
+     (infer-ident [:yes vt] node sym vt [] [:lin-var node sym vt]))
+(all [node sym t cs]
+     (infer-ident :no node sym t cs [:lin-lit]) <-
+     (lookup-fn-sig sym 0 [] t cs)
+     (decorate-fn-ref node [] t))
+
+;; Function / Constructor call `f(e1, e2, ...)`
+(all [fn-id rest-call t cs lin]
+     (infer-expr [:call_expr fn-id & rest-call] t cs lin) <-
+     (exist [args sig-ps call-cs arg-cs arg-lins]
+            (resolve-call-sig fn-id rest-call args sig-ps t call-cs)
+            (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins)
+            (decorate-fn-ref fn-id sig-ps t)
+            ;; Put `call-cs` BEFORE `arg-cs` so call-level functional dependencies
+            ;; (like `let(1, x -> x + x)`) resolve lambda arg types before checking
+            ;; constraints inside lambda bodies!
+            (vec-concat call-cs arg-cs cs)
+            (= lin [:lin-step ? arg-lins])))
+
+(all [fn-id rest-call args sig-ps t call-cs]
+     (resolve-call-sig fn-id rest-call args sig-ps t call-cs) <-
+     (exist [sym arity]
+            (= fn-id [:ident sym])
+            (unwrap-opt-arg-list rest-call args)
+            (length args arity)
+            (lookup-fn-sig sym arity sig-ps t call-cs)))
+
+(all [args sig-ps fn-id arg-cs arg-lins]
+     (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins) <-
+     (exist [arg-ts]
+            (infer-expr-list args arg-ts arg-cs arg-lins)
+            (unify-arg-types args arg-ts sig-ps fn-id)))
+
+(all [rest args] (unwrap-opt-arg-list rest args ! "Invalid argument list" rest))
+(fact (unwrap-opt-arg-list [] []))
+(all [args] (unwrap-opt-arg-list [[:arg_list & args]] args))
+
+(all [es ts cs lins] (infer-expr-list es ts cs lins ! "Invalid expression list" es))
+(all [e es t ts cs l ls]
+     (infer-expr-list [e & es] [t & ts] cs [l & ls]) <-
+     (exist [cs1 cs2]
+            (infer-expr e t cs1 l)
+            (infer-expr-list es ts cs2 ls)
+            (vec-concat cs1 cs2 cs)))
+(fact (infer-expr-list [] [] [] []))
+
+(all [args actuals expecteds callee]
+     (unify-arg-types args actuals expecteds callee ! "Argument count mismatch in call to" callee))
+(all [a as t ts e es callee]
+     (unify-arg-types [a & as] [t & ts] [e & es] callee) <-
+     (expect-type t e a)
+     (unify-arg-types as ts es callee))
+(all [callee] (unify-arg-types [] [] [] callee))
+
+;; References `&x` and Dereferencing `*e`
+(all [target t cs lin]
+     (infer-expr [:ref_expr target] [neutrino.builtin/ref t] cs lin) <-
+     (infer-ref-target target ? t cs lin))
+
+(all [target whole t cs lin]
+     (infer-ref-target target whole t cs lin
+                       ! "Can only take a reference to a variable, found" target))
+(all [inner whole t cs lin]
+     (infer-ref-target [:paren_expr inner] whole t cs lin) <-
+     (infer-ref-target inner whole t cs lin))
+(all [inner whole t cs lin]
+     (infer-ref-target [:expr inner] whole t cs lin) <-
+     (infer-ref-target inner whole t cs lin))
+(all [sym whole t lin]
+     (infer-ref-target [:ident sym] whole t [] lin) <-
+     (exist [loc]
+            (is-local-var sym loc)
+            (= loc [:yes t] ! "Undefined variable" sym "in reference expression" whole)
+            (= lin [:lin-ref ? sym t])))
+
+(all [e t ecs elin]
+     (infer-expr [:deref_expr e] t [[neutrino.cls/basic_type t []] & ecs] [:lin-deref elin]) <-
+     (exist [et fet]
+            (infer-expr e et ecs elin)
+            (fmt-type et fet)
+            (= et [neutrino.builtin/ref t]
+               ! "Cannot dereference non-reference expression" e "of type" fet)))
+
+;; Unary `-` and `not`
+(all [e t ecs lin]
+     (infer-expr [:neg_expr e] t [[neutrino.cls/minus t []] & ecs] lin) <-
+     (exist [elin]
+            (infer-expr e t ecs elin)
+            (= lin [:lin-step ? [elin]])))
+
+(all [e ecs lin]
+     (infer-expr [:not_expr e] [neutrino.builtin/bool] ecs lin) <-
+     (exist [et elin]
+            (infer-expr e et ecs elin)
+            (expect-bool et e)
+            (= lin [:lin-step ? [elin]])))
+
+;; Explicit deletion `e1 del e2`
+(all [a b ta tb rest-cs lin]
+     (infer-expr [:del_op a b] ta [[neutrino.cls/delete tb []] & rest-cs] lin) <-
+     (exist [csa csb la lb]
+            (infer-expr a ta csa la)
+            (infer-expr b tb csb lb)
+            (vec-concat csa csb rest-cs)
+            (= lin [:lin-step ? [la lb]])))
+
+;; Logical operators `||` and `&&`
+(all [a b cs lin]
+     (infer-expr [:log_or a b] [neutrino.builtin/bool] cs lin) <-
+     (exist [ta tb csa csb la lb]
+            (infer-expr a ta csa la)
+            (expect-bool ta a)
+            (infer-expr b tb csb lb)
+            (expect-bool tb b)
+            (vec-concat csa csb cs)
+            (= lin [:lin-step ? [la lb]])))
+
+(all [a b cs lin]
+     (infer-expr [:log_and a b] [neutrino.builtin/bool] cs lin) <-
+     (exist [ta tb csa csb la lb]
+            (infer-expr a ta csa la)
+            (expect-bool ta a)
+            (infer-expr b tb csb lb)
+            (expect-bool tb b)
+            (vec-concat csa csb cs)
+            (= lin [:lin-step ? [la lb]])))
+
+;; Equality & Relational operators (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+(all [site a b cpred ta rest-cs la lb]
+     (infer-rel-op site a b cpred [[cpred ta []] & rest-cs] [:lin-step site [la lb]]) <-
+     (exist [tb csa csb]
+            (infer-expr a ta csa la)
+            (infer-expr b tb csb lb)
+            (expect-type tb ta b)
+            (vec-concat csa csb rest-cs)))
+
+(all [a b cs lin] (infer-expr [:eq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
+(all [a b cs lin] (infer-expr [:neq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
+(all [a b cs lin] (infer-expr [:lt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr [:le a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr [:gt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr [:ge a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+
+;; Arithmetic operators (`+`, `-`, `*`, `/`)
+(all [site a b cpred ta rest-cs la lb]
+     (infer-arith-op site a b cpred ta [[cpred ta []] & rest-cs] [:lin-step site [la lb]]) <-
+     (exist [tb csa csb]
+            (infer-expr a ta csa la)
+            (infer-expr b tb csb lb)
+            (expect-type tb ta b)
+            (vec-concat csa csb rest-cs)))
+
+(all [a b ta cs lin] (infer-expr [:add a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/plus ta cs lin))
+(all [a b ta cs lin] (infer-expr [:sub a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/minus ta cs lin))
+(all [a b ta cs lin] (infer-expr [:mul a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/times ta cs lin))
+(all [a b ta cs lin] (infer-expr [:div a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/div ta cs lin))
+
+;; Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
+(all [f-expr arg-expr ret ft arg-t rest-cs lin]
+     (infer-expr [:invoke_once f-expr arg-expr] ret
+                 [[neutrino.cls/fn-once ft [arg-t ret]] & rest-cs]
+                 lin) <-
+     (exist [fcs acs flin alin]
+            (infer-expr f-expr ft fcs flin)
+            (infer-expr arg-expr arg-t acs alin)
+            (vec-concat fcs acs rest-cs)
+            (= lin [:lin-step ? [flin alin]])))
+
+(all [ft f-inner f-expr]
+     (expect-ref-callable ft f-inner f-expr) <-
+     (exist [fft]
+            (fmt-type ft fft)
+            (= ft [neutrino.builtin/ref f-inner]
+               ! "Invoke-many [] requires a reference to a callable, found" f-expr "of type" fft)))
+
+(all [f-expr arg-expr ret f-inner arg-t rest-cs lin]
+     (infer-expr [:invoke_many f-expr arg-expr] ret
+                 [[neutrino.cls/fn-many f-inner [arg-t ret]] & rest-cs]
+                 lin) <-
+     (exist [ft fcs acs flin alin]
+            (infer-expr f-expr ft fcs flin)
+            (expect-ref-callable ft f-inner f-expr)
+            (infer-expr arg-expr arg-t acs alin)
+            (vec-concat fcs acs rest-cs)
+            (= lin [:lin-step ? [flin alin]])))
+
+;; Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
+(all [t] (infer-expr [:list_empty] [neutrino.builtin/list t] [] [:lin-lit]))
+
+(all [h t-expr elem-t cs lin]
+     (infer-expr [:list_cons h t-expr] [neutrino.builtin/list elem-t] cs lin) <-
+     (exist [tail-t fe ft csh cst lh lt]
+            (infer-expr h elem-t csh lh)
+            (infer-expr t-expr tail-t cst lt)
+            (fmt-type [neutrino.builtin/list elem-t] fe)
+            (fmt-type tail-t ft)
+            (= tail-t [neutrino.builtin/list elem-t]
+               ! "Type mismatch in list cons: tail" t-expr
+               "expected to have type" fe ", inferred" ft)
+            (vec-concat csh cst cs)
+            (= lin [:lin-step ? [lh lt]])))
+
+(all [elems t cs lin]
+     (infer-expr [:list_lit & elems] t cs lin) <-
+     (exist [desugared]
+            (desugar-list-lit elems desugared)
+            (infer-expr desugared t cs lin)))
+
+(all [es out] (desugar-list-lit es out ! "Invalid list literal" es))
+(all [e es rest]
+     (desugar-list-lit [e & es] [:list_cons e rest]) <-
+     (desugar-list-lit es rest))
+(fact (desugar-list-lit [] [:list_empty]))
+
+(all [elems ts cs lin]
+     (infer-expr [:tuple_expr & elems] [neutrino.builtin/tuple & ts] cs lin) <-
+     (exist [lins]
+            (infer-expr-list elems ts cs lins)
+            (= lin [:lin-step ? lins])))
+
+;; Pipeline syntactic sugar `a >> f(b)` and `a >> f`
+(all [lhs rhs t cs lin]
+     (infer-expr [:pipe lhs rhs] t cs lin) <-
+     (exist [desugared]
+            (desugar-pipe rhs lhs desugared)
+            (infer-expr desugared t cs lin)))
+
+(all [rhs lhs out]
+     (desugar-pipe rhs lhs out
+                   ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
+(all [inner lhs out]
+     (desugar-pipe [:expr inner] lhs out) <-
+     (desugar-pipe inner lhs out))
+(all [inner lhs out]
+     (desugar-pipe [:paren_expr inner] lhs out) <-
+     (desugar-pipe inner lhs out))
+(all [fn-id lhs]
+     (desugar-pipe [:call_expr fn-id] lhs [:call_expr fn-id [:arg_list lhs]]))
+(all [fn-id args lhs]
+     (desugar-pipe [:call_expr fn-id [:arg_list & args]] lhs
+                   [:call_expr fn-id [:arg_list lhs & args]]))
+(all [sym lhs]
+     (desugar-pipe [:ident sym] lhs [:call_expr [:ident sym] [:arg_list lhs]]))
+
+;; Bind syntactic sugar `binder << { p1 = e1; p2 = e2; body }`
+;; Inferred directly (one recursion predicate per bind statement) so sequential
+;; `<<` blocks stay compact on the JVM stack and validate the binder even when
+;; there are zero bind statements.
+(all [binder-id first rest t cs lin]
+     (infer-expr [:bind_expr binder-id first & rest] t cs lin) <-
+     (exist [binder-sym _p _r _c]
+            (= binder-id [:ident binder-sym])
+            (lookup-fn-sig binder-sym 2 _p _r _c)
+            (infer-bind-loop first rest [binder-id binder-sym] t cs lin)))
+
+(all [final rest bctx t cs lin]
+     (infer-bind-loop final rest bctx t cs lin) <-
+     (infer-expr final t cs lin))
+
+(all [pat rhs next more bctx t cs lin]
+     (infer-bind-loop [:bind_stmt pat rhs] [next & more] bctx t cs lin) <-
+     (exist [step-pack pvars body-t body-cs body-lin]
+            (prepare-bind-step bctx pat rhs [next & more] t step-pack pvars)
+            (frame
+             (given (bind-local-vars pvars)
+                    (infer-bind-loop next more bctx body-t body-cs body-lin)))
+            (finish-bind-step step-pack ? bctx pvars [t body-t body-cs body-lin] cs lin)))
+
+(all [bctx pat rhs rest t step-pack pvars]
+     (prepare-bind-step bctx pat rhs rest t step-pack pvars ! "Invalid bind ctx" bctx))
+(all [_bid binder-sym pat rhs rest t step-pack pvars]
+     (prepare-bind-step [_bid binder-sym] pat rhs rest t step-pack pvars) <-
+     (exist [p1 p2 call-cs rhs-t rhs-cs rhs-lin]
+            (lookup-fn-sig binder-sym 2 [p1 p2] t call-cs)
+            (infer-expr rhs rhs-t rhs-cs rhs-lin)
+            (expect-type rhs-t p1 rhs)
+            (prepare-bind-pat pat rest [p1 p2 call-cs rhs-cs rhs-lin] step-pack pvars)))
+
+(all [pat rest call-pack step-pack pvars]
+     (prepare-bind-pat pat rest call-pack step-pack pvars) <-
+     (exist [pat-t caps cap-ts pat-cs]
+            (collect-bind-rest-captures pat rest caps)
+            (extract-cap-types caps cap-ts)
+            (frame
+             (check-pats-collect [pat] [pat-t] [] pvars [] pat-cs))
+            (= step-pack [call-pack pat-t caps cap-ts pat-cs])))
+
+(all [step-pack site bctx pvars body-pack cs lin]
+     (finish-bind-step step-pack site bctx pvars body-pack cs lin ! "Invalid bind step" step-pack))
+(all [call-pack pat-t caps cap-ts pat-cs site bctx pvars body-pack cs lin]
+     (finish-bind-step [call-pack pat-t caps cap-ts pat-cs]
+                       site bctx pvars body-pack cs lin) <-
+     (finish-bind-call call-pack [pat-t cap-ts] bctx body-pack pat-cs cs)
+     (finish-bind-lin call-pack site caps pvars body-pack lin))
+
+(all [call-pack lam-pack bctx body-pack pat-cs cs]
+     (finish-bind-call call-pack lam-pack bctx body-pack pat-cs cs ! "Invalid bind call" call-pack))
+(all [p1 p2 call-cs rhs-cs _rl lam-pack bctx body-pack pat-cs cs]
+     (finish-bind-call [p1 p2 call-cs rhs-cs _rl] lam-pack bctx body-pack pat-cs cs) <-
+     (exist [body-cs]
+            (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs)
+            (concat-four-cs call-cs rhs-cs pat-cs body-cs cs)))
+
+(all [p1 p2 lam-pack bctx body-pack body-cs]
+     (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs ! "Invalid bind lambda" lam-pack))
+(all [pat-t cap-ts p1 p2 binder-id _bs t body-t body-cs _bl]
+     (unify-bind-lambda [pat-t cap-ts] p1 p2 [binder-id _bs] [t body-t body-cs _bl] body-cs) <-
+     (= p2 [neutrino.builtin/fn-once pat-t body-t cap-ts]
+        ! "Type mismatch in bind expression: binder" binder-id "does not accept a continuation lambda")
+     (decorate-fn-ref binder-id [p1 p2] t))
+
+(all [c1 c2 c3 c4 cs]
+     (concat-four-cs c1 c2 c3 c4 cs) <-
+     (exist [a b]
+            (vec-concat c1 c2 a)
+            (vec-concat c3 c4 b)
+            (vec-concat a b cs)))
+
+(all [call-pack site caps pvars body-pack lin]
+     (finish-bind-lin call-pack site caps pvars body-pack lin ! "Invalid bind lin" call-pack))
+(all [_p1 _p2 _ccs _rcs rhs-lin site caps pvars body-pack lin]
+     (finish-bind-lin [_p1 _p2 _ccs _rcs rhs-lin] site caps pvars body-pack lin) <-
+     (exist [body-lin]
+            (extract-body-lin body-pack body-lin)
+            (= lin [:lin-bind site rhs-lin caps pvars body-lin])))
+
+(all [body-pack body-lin] (extract-body-lin body-pack body-lin ! "Invalid body pack" body-pack))
+(all [_t _bt _bcs body-lin] (extract-body-lin [_t _bt _bcs body-lin] body-lin))
+
+;; `if cond { then } else { else }`
+(all [cond-e then-e else-e t cs clin tlin elin]
+     (infer-expr [:if_expr cond-e then-e else-e] t cs
+                 [:lin-case clin [[[] tlin] [[] elin]]]) <-
+     (exist [ct et csc cst cse cs1]
+            (infer-expr cond-e ct csc clin)
+            (expect-if-bool ct cond-e)
+            (infer-expr then-e t cst tlin)
+            (infer-expr else-e et cse elin)
+            (expect-else-type et t else-e)
+            (vec-concat csc cst cs1)
+            (vec-concat cs1 cse cs)))
+
+(all [ct cond-e]
+     (expect-if-bool ct cond-e) <-
+     (exist [fct]
+            (fmt-type ct fct)
+            (= ct [neutrino.builtin/bool]
+               ! "Type mismatch: if condition" cond-e "expected to be bool, inferred" fct)))
+
+(all [et t else-e]
+     (expect-else-type et t else-e) <-
+     (exist [fet ft]
+            (fmt-type t ft)
+            (fmt-type et fet)
+            (= et t
+               ! "Type mismatch in else branch:" else-e "expected to have type" ft ", inferred" fet)))
+
+;; Lambdas: `pat -> body` (invoke-once) and `pat ~> body` (invoke-many)
+(all [pat body pat-t body-t cap-ts cs lin]
+     (infer-expr [:lambda_once pat body]
+                 [neutrino.builtin/fn-once pat-t body-t cap-ts]
+                 cs lin) <-
+     (exist [caps pvars pat-cs body-cs body-lin]
+            (collect-lambda-captures pat body caps)
+            (extract-cap-types caps cap-ts)
+            (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
+            (vec-concat pat-cs body-cs cs)
+            (= lin [:lin-lambda-once ? caps pvars body-lin])))
+
+(all [pat body pat-t body-t cap-ts cs lin]
+     (infer-expr [:lambda_many pat body]
+                 [neutrino.builtin/fn-many pat-t body-t cap-ts]
+                 cs lin) <-
+     (exist [caps pvars pat-cs body-cs body-lin]
+            (collect-lambda-captures pat body caps)
+            (extract-cap-types caps cap-ts)
+            (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
+            (vec-concat pat-cs body-cs cs)
+            (= lin [:lin-lambda-many ? caps pvars body-lin])))
+
+;; `case scrut { pat1 => body1; pat2 => body2; ... }`
+(all [scrut branches res-t cs slin branch-lins]
+     (infer-expr [:case_expr scrut & branches] res-t cs [:lin-case slin branch-lins]) <-
+     (exist [scrut-t scrut-cs is-ref inst-u inst-opts bcs]
+            (infer-expr scrut scrut-t scrut-cs slin)
+            (resolve-case-union branches scrut scrut-t is-ref inst-u inst-opts)
+            (check-case-branches branches inst-opts [is-ref inst-u res-t] bcs branch-lins)
+            (vec-concat scrut-cs bcs cs)))
+
+(all [branches scrut scrut-t is-ref inst-u inst-opts]
+     (resolve-case-union branches scrut scrut-t is-ref inst-u inst-opts) <-
+     (exist [union-canon u-tparams u-opts u-fresh fst]
+            (infer-case-union branches scrut scrut-t is-ref union-canon)
+            (fmt-type scrut-t fst)
+            (union-def union-canon u-tparams u-opts
+                       ! "Expected union type expression, found" scrut "of non-union type" fst)
+            (replace-meta u-tparams
+                          [u-tparams [union-canon & u-tparams] u-opts]
+                          [u-fresh inst-u inst-opts])
+            (unify-scrut-type is-ref scrut scrut-t inst-u)))
+
+;; Determine `is-ref` (`:yes`/`:no`) and `union-canon` from `scrut-t` or (when
+;; `scrut-t` is still an unbound logic variable) from the first branch pattern.
+(all [branches scrut scrut-t is-ref canon]
+     (infer-case-union branches scrut scrut-t is-ref canon ! "Case expression must have at least one branch"))
+(all [first-pat first-body rest-bs scrut scrut-t is-ref canon]
+     (infer-case-union [[:case_branch first-pat first-body] & rest-bs] scrut scrut-t is-ref canon) <-
+     (exist [k]
+            (inspect scrut-t k)
+            (infer-case-union-kind k first-pat scrut scrut-t is-ref canon)))
+
+(all [k first-pat scrut scrut-t is-ref canon]
+     (infer-case-union-kind k first-pat scrut scrut-t is-ref canon
+                            ! "Expected union type expression, found" scrut "of non-union type" scrut-t))
+(all [first-pat scrut scrut-t is-ref canon]
+     (infer-case-union-kind :unknown first-pat scrut scrut-t is-ref canon) <-
+     (case-pat-union first-pat is-ref canon))
+(all [first-pat scrut head args is-ref canon]
+     (infer-case-union-kind :vector first-pat scrut [head & args] is-ref canon) <-
+     (case-scrut-head head args first-pat scrut is-ref canon))
+
+(all [head args first-pat scrut is-ref canon]
+     (case-scrut-head head args first-pat scrut :no head))
+(all [inner first-pat scrut is-ref canon]
+     (case-scrut-head neutrino.builtin/ref [inner] first-pat scrut :yes canon) <-
+     (exist [k]
+            (inspect inner k)
+            (case-scrut-ref-inner k inner first-pat scrut canon)))
+
+(all [k inner first-pat scrut canon]
+     (case-scrut-ref-inner k inner first-pat scrut canon
+                           ! "Expected union type expression, found" scrut "of non-union type" [neutrino.builtin/ref inner]))
+(all [inner first-pat scrut canon]
+     (case-scrut-ref-inner :unknown inner first-pat scrut canon) <-
+     (exist [_r] (case-pat-union first-pat _r canon)))
+(all [head args first-pat scrut canon]
+     (case-scrut-ref-inner :vector [head & args] first-pat scrut head))
+
+;; Determine union constructor from a case branch pattern (used when scrutinee
+;; type is still unbound).
+(all [pat canon]
+     (case-pat-union pat :no canon) <-
+     (case-pat-union-nonref pat canon))
+(all [inner canon]
+     (case-pat-union [:ref_pat inner] :yes canon) <-
+     (case-pat-union-nonref inner canon))
+
+(all [pat canon] (case-pat-union-nonref pat canon ! "Expected union option pattern, found" pat))
+(fact (case-pat-union-nonref [:list_empty_pat] neutrino.builtin/list))
+(all [h t] (case-pat-union-nonref [:list_cons_pat h t] neutrino.builtin/list))
+(all [sym canon]
+     (case-pat-union-nonref [:ident sym] canon) <-
+     (exist [_tp _fs _idx]
+            (lookup-union-opt sym 0 canon _tp _fs _idx)))
+(all [id rest-ctor canon]
+     (case-pat-union-nonref [:ctor_pat id & rest-ctor] canon) <-
+     (exist [sym sub arity _tp _fs _idx]
+            (= id [:ident sym])
+            (unwrap-opt-pat-list rest-ctor sub)
+            (length sub arity)
+            (lookup-union-opt sym arity canon _tp _fs _idx)))
+
+(all [is-ref scrut scrut-t inst-u]
+     (unify-scrut-type is-ref scrut scrut-t inst-u ! "Invalid ref flag" is-ref))
+(all [scrut scrut-t inst-u]
+     (unify-scrut-type :no scrut scrut-t inst-u) <-
+     (= scrut-t inst-u ! "Type mismatch in case scrutinee" scrut ": expected" inst-u ", inferred" scrut-t))
+(all [scrut scrut-t inst-u]
+     (unify-scrut-type :yes scrut scrut-t inst-u) <-
+     (= scrut-t [neutrino.builtin/ref inst-u]
+        ! "Type mismatch in case scrutinee" scrut ": expected" [neutrino.builtin/ref inst-u] ", inferred" scrut-t))
+
+;; Walk `branches` and `inst-opts` in exact declaration order.
+(all [bs opts ctx cs lins]
+     (check-case-branches bs opts ctx cs lins ! "Invalid case branches" bs))
+(all [pat body bs opts ctx cs blin blins]
+     (check-case-branches [[:case_branch pat body] & bs] opts ctx cs [blin & blins]) <-
+     (exist [opt rest-opts cs1 cs2]
+            (pop-case-opt ctx opts pat opt rest-opts)
+            (check-one-case-branch opt pat body ctx cs1 blin)
+            (check-case-branches bs rest-opts ctx cs2 blins)
+            (vec-concat cs1 cs2 cs)))
+(all [opts is-ref u-type res-t]
+     (check-case-branches [] opts [is-ref u-type res-t] [] []) <-
+     (check-no-missing-cases opts u-type))
+
+(all [ctx opts pat opt rest-opts]
+     (pop-case-opt ctx opts pat opt rest-opts ! "Invalid case context" ctx))
+(all [is-ref u-type res-t opts pat opt rest-opts]
+     (pop-case-opt [is-ref u-type res-t] opts pat opt rest-opts) <-
+     (= opts [opt & rest-opts]
+        ! "Extra branch in case expression for type" u-type ":" pat))
+
+(all [opts u-type] (check-no-missing-cases opts u-type ! "Invalid options" opts))
+(all [k opt-sym a fs rest u-type]
+     (check-no-missing-cases [[k opt-sym a fs] & rest] u-type) <-
+     (exist [us]
+            (fmt-type u-type us)
+            (= :no :yes ! "Incomplete case expression for type" us ". Missing case:" opt-sym)))
+(all [u-type] (check-no-missing-cases [] u-type))
+
+(all [opt pat body ctx cs blin]
+     (check-one-case-branch opt pat body ctx cs blin ! "Invalid case branch" opt))
+(all [_k opt-sym opt-arity opt-fields pat body is-ref u-type res-t cs blin]
+     (check-one-case-branch [_k opt-sym opt-arity opt-fields]
+                            pat body [is-ref u-type res-t] cs blin) <-
+     (exist [sub-pats sub-ts]
+            (extract-case-branch-pats pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts)
+            (check-case-branch-body sub-pats sub-ts body res-t cs blin)))
+
+(all [pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts]
+     (extract-case-branch-pats pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts) <-
+     (exist [inner-pat]
+            (unwrap-case-ref-pat is-ref pat inner-pat)
+            (match-case-opt-pat inner-pat opt-sym opt-arity u-type sub-pats)
+            (maybe-wrap-ref-types is-ref opt-fields sub-ts)))
+
+(all [sub-pats sub-ts body res-t cs bvars body-lin]
+     (check-case-branch-body sub-pats sub-ts body res-t cs [bvars body-lin]) <-
+     (exist [pat-cs body-t fbt frt body-cs]
+            (check-fn-params sub-pats sub-ts bvars pat-cs body body-t body-cs body-lin)
+            (fmt-type body-t fbt)
+            (fmt-type res-t frt)
+            (= body-t res-t
+               ! "Type mismatch in case branch:" body "expected to have type" frt ", inferred" fbt)
+            (vec-concat pat-cs body-cs cs)))
+
+(all [is-ref pat inner] (unwrap-case-ref-pat is-ref pat inner ! "Invalid ref flag" is-ref))
+(all [pat inner]
+     (unwrap-case-ref-pat :yes pat inner) <-
+     (= pat [:ref_pat inner] ! "Expected reference pattern (&...) in case over reference, found" pat))
+(all [pat]
+     (unwrap-case-ref-pat :no pat pat) <-
+     (reject-ref-pat pat))
+
+(all [pat] (reject-ref-pat pat))
+(all [inner]
+     (reject-ref-pat [:ref_pat inner]
+                     ! "Cannot use reference pattern &" inner "in case over owned value"))
+
+(all [is-ref ts out] (maybe-wrap-ref-types is-ref ts out ! "Invalid ref flag" is-ref))
+(all [ts] (maybe-wrap-ref-types :no ts ts))
+(all [ts rts]
+     (maybe-wrap-ref-types :yes ts rts) <-
+     (wrap-ref-types ts rts))
+
+;; Match `inner-pat` against expected union option `(opt-sym, opt-arity)`,
+;; returning its `sub-pats`.
+(all [pat opt-sym opt-arity u-type sub-pats]
+     (match-case-opt-pat pat opt-sym opt-arity u-type sub-pats
+                         ! "Expected case" opt-sym ", found" pat))
+
+(all [opt-sym opt-arity u-type]
+     (match-case-opt-pat [:list_empty_pat] opt-sym opt-arity u-type []) <-
+     (exist [eq]
+            (eq-sym opt-sym neutrino.builtin/nil eq)
+            (= eq :yes ! "Expected case" opt-sym ", found []")))
+
+(all [h t opt-sym opt-arity u-type]
+     (match-case-opt-pat [:list_cons_pat h t] opt-sym opt-arity u-type [h t]) <-
+     (exist [eq]
+            (eq-sym opt-sym neutrino.builtin/cons eq)
+            (= eq :yes ! "Expected case" opt-sym ", found" ?)))
+
+(all [sym opt-sym opt-arity u-type]
+     (match-case-opt-pat [:ident sym] opt-sym opt-arity u-type []) <-
+     (exist [s1 s2 fu]
+            (symbol-name sym s1)
+            (symbol-name opt-sym s2)
+            (= s1 s2 ! "Expected case" opt-sym ", found" sym)
+            (= opt-arity 0 ! "Expected" opt-sym "to have arity" opt-arity ", found 0")
+            (fmt-type u-type fu)
+            (ctor-ref ? fu)))
+
+(all [id rest-ctor opt-sym opt-arity u-type sub-pats]
+     (match-case-opt-pat [:ctor_pat id & rest-ctor] opt-sym opt-arity u-type sub-pats) <-
+     (exist [sym s1 s2 actual fu]
+            (= id [:ident sym])
+            (unwrap-opt-pat-list rest-ctor sub-pats)
+            (symbol-name sym s1)
+            (symbol-name opt-sym s2)
+            (= s1 s2 ! "Expected case" opt-sym ", found" sym)
+            (length sub-pats actual)
+            (= actual opt-arity ! "Expected" opt-sym "to have arity" opt-arity ", found" actual)
+            (fmt-type u-type fu)
+            (ctor-ref id fu)))
+
+;; ## Linear Type and Borrow Checker
+;;
+;; Runs AFTER type inference and constraint resolution so every variable's type
+;; is known. Threads a flat consumed-variable log `c = [[v t site] ...]` from
+;; left to right (avoiding CPS `given` stack growth), while still invoking
+;; `var-consumed`'s `on-conflict` handler with `?prev` whenever a linear variable
+;; is consumed more than once.
+
+;; Marks a non-basic variable as consumed; inserting a second fact for the same
+;; variable triggers `on-conflict` with `?prev` pointing to the previous use site.
+(all [v t]
+     (var-consumed v t ! "Variable" v "of non-basic type" t "is not used in this context"))
+(on-conflict [v t] (var-consumed v t)
+  ! "Variable" v "of non-basic type" t "is used more than once; previous use:" ?prev)
+
+;; Marks outer non-basic variables captured inside an invoke-many (`~>`) lambda
+;; so attempting to consume them is rejected.
+(all [v] (captured-readonly v :no))
+(on-conflict [v _flag] (captured-readonly v _flag)
+  ! "Duplicate captured-readonly for" v)
+
+;; Fire `var-consumed`'s `on-conflict` with `?prev = prev-site` and error
+;; location `site` (via `*subject*` = first argument of each helper).
+(all [prev-site site v t]
+     (trigger-double-use prev-site site v t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (frame
+             (record-first-use prev-site v ts site))))
+
+(all [prev-site v t site]
+     (record-first-use prev-site v t site) <-
+     (given (fact (var-consumed v t))
+            (record-second-use site v t)))
+
+(all [site v t]
+     (record-second-use site v t) <-
+     (given (fact (var-consumed v t))
+            (= 1 1)))
+
+;; Look up variable `v` in consumed list `[[w tw site] ...]`, returning
+;; `[:yes site]` or `:no`.
+(all [c v res] (lookup-consumed c v res ! "Invalid consumed list" c))
+(all [w _tw site rest v res]
+     (lookup-consumed [[w _tw site] & rest] v res) <-
+     (exist [same]
+            (eq-sym w v same)
+            (lookup-consumed-step same site rest v res)))
+(all [v] (lookup-consumed [] v :no))
+
+(all [same site rest v res]
+     (lookup-consumed-step same site rest v res ! "Invalid flag" same))
+(all [site rest v] (lookup-consumed-step :yes site rest v [:yes site]))
+(all [site rest v res]
+     (lookup-consumed-step :no site rest v res) <-
+     (lookup-consumed rest v res))
+
+;; Check whether `v` appears in a `[[w _t _s] ...]` variable list (`:yes` / `:no`).
+(all [vs v res] (var-in-triples vs v res ! "Invalid variable list" vs))
+(all [w _t _s rest v res]
+     (var-in-triples [[w _t _s] & rest] v res) <-
+     (exist [same]
+            (eq-sym w v same)
+            (var-in-triples-step same rest v res)))
+(all [v] (var-in-triples [] v :no))
+
+(all [same rest v res] (var-in-triples-step same rest v res ! "Invalid flag" same))
+(all [rest v] (var-in-triples-step :yes rest v :yes))
+(all [rest v res]
+     (var-in-triples-step :no rest v res) <-
+     (var-in-triples rest v res))
+
+;; Split consumed list `c` into entries shadowed by `bvars` and entries still
+;; visible inside the branch, so shadowing an outer variable neither leaks the
+;; inner binding nor erases the outer variable's consumption state.
+(all [c bvars shadowed visible]
+     (split-consumed-by-vars c bvars shadowed visible ! "Invalid consumed list" c))
+(all [v t site rest bvars shadowed visible]
+     (split-consumed-by-vars [[v t site] & rest] bvars shadowed visible) <-
+     (exist [in-b]
+            (var-in-triples bvars v in-b)
+            (split-consumed-one in-b [v t site] rest bvars shadowed visible)))
+(all [bvars] (split-consumed-by-vars [] bvars [] []))
+
+(all [in-b entry rest bvars shadowed visible]
+     (split-consumed-one in-b entry rest bvars shadowed visible ! "Invalid flag" in-b))
+(all [entry rest bvars shadowed visible]
+     (split-consumed-one :yes entry rest bvars [entry & shadowed] visible) <-
+     (split-consumed-by-vars rest bvars shadowed visible))
+(all [entry rest bvars shadowed visible]
+     (split-consumed-one :no entry rest bvars shadowed [entry & visible]) <-
+     (split-consumed-by-vars rest bvars shadowed visible))
+
+;; Decorate a variable ident node with its final resolved formatted type.
+(all [node t]
+     (decorate-var-ref node t) <-
+     (exist [ft]
+            (fmt-type t ft)
+            (var-ref node ft)))
+
+;; Remove entries for branch-local `bvars` from a branch's consumed list `c`.
+(all [c bvars out] (strip-bound-vars c bvars out ! "Invalid consumed list" c))
+(all [v t site rest bvars out]
+     (strip-bound-vars [[v t site] & rest] bvars out) <-
+     (exist [in-b]
+            (var-in-triples bvars v in-b)
+            (strip-bound-one in-b [v t site] rest bvars out)))
+(all [bvars] (strip-bound-vars [] bvars []))
+
+(all [in-b entry rest bvars out]
+     (strip-bound-one in-b entry rest bvars out ! "Invalid flag" in-b))
+(all [entry rest bvars out]
+     (strip-bound-one :yes entry rest bvars out) <-
+     (strip-bound-vars rest bvars out))
+(all [entry rest bvars out]
+     (strip-bound-one :no entry rest bvars [entry & out]) <-
+     (strip-bound-vars rest bvars out))
+
+;; Verify every entry in `c1` is also consumed in `c2` (used to enforce that all
+;; branches of `case`/`if` consume the exact same set of outer linear variables).
+(all [c1 c2] (check-consumed-subset c1 c2 ! "Invalid consumed list" c1))
+(all [v t _site rest c2]
+     (check-consumed-subset [[v t _site] & rest] c2) <-
+     (exist [found]
+            (lookup-consumed c2 v found)
+            (require-var-used found v t))
+     (check-consumed-subset rest c2))
+(all [c2] (check-consumed-subset [] c2))
+
+(all [found v t] (require-var-used found v t ! "Invalid lookup result" found))
+(all [site v t] (require-var-used [:yes site] v t))
+(all [v t]
+     (require-var-used :no v t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Variable" v "of non-basic type" ts "is not used in this context")))
+
+;; Entry point for checking a function / method / assert / lambda body.
+(all [bound-vars body-lin]
+     (lin-check-scope bound-vars body-lin) <-
+     (exist [c-out]
+            (lin-check body-lin [] c-out)
+            (lin-check-all-used bound-vars c-out)))
+
+;; Verify every non-basic variable in `vars` was consumed in `c-out`, and attach
+;; resolved LSP `var-ref` decorations to every binding site ident node.
+(all [vars c-out] (lin-check-all-used vars c-out ! "Invalid scope vars" vars))
+(all [v t node vs c-out]
+     (lin-check-all-used [[v t node] & vs] c-out) <-
+     (decorate-var-ref node t)
+     (exist [is-b]
+            (basic-type-kind t is-b)
+            (lin-check-used-one is-b v t c-out))
+     (lin-check-all-used vs c-out))
+(all [c-out] (lin-check-all-used [] c-out))
+
+(all [is-b v t c-out] (lin-check-used-one is-b v t c-out ! "Invalid flag" is-b))
+(all [v t c-out] (lin-check-used-one :yes v t c-out))
+(all [v t c-out]
+     (lin-check-used-one :no v t c-out) <-
+     (exist [found]
+            (lookup-consumed c-out v found)
+            (require-var-used found v t)))
+
+;; Direct state-threading evaluator: `(lin-check lin-node c-in c-out)`.
+(all [node c-in c-out] (lin-check node c-in c-out ! "Invalid lin-node" node))
+
+(all [c] (lin-check [:lin-lit] c c))
+
+(all [inner c-in c-out]
+     (lin-check [:lin-deref inner] c-in c-out) <-
+     (lin-check inner c-in c-out))
+
+;; Consume a single variable `v` of type `t` at `site`.
+(all [site v t c-in c-out]
+     (lin-consume-var site v t c-in c-out) <-
+     (exist [is-b]
+            (basic-type-kind t is-b)
+            (lin-consume-if-linear is-b site v t c-in c-out)))
+
+(all [is-b site v t c-in c-out]
+     (lin-consume-if-linear is-b site v t c-in c-out ! "Invalid flag" is-b))
+(all [site v t c] (lin-consume-if-linear :yes site v t c c))
+(all [site v t c-in c-out]
+     (lin-consume-if-linear :no site v t c-in c-out) <-
+     (exist [ro prev]
+            (captured-readonly v ro)
+            (check-not-readonly ro v t)
+            (lookup-consumed c-in v prev)
+            (lin-record-consume prev site v t c-in c-out)))
+
+(all [ro v t] (check-not-readonly ro v t ! "Invalid readonly flag" ro))
+(all [v t] (check-not-readonly :no v t))
+(all [v t]
+     (check-not-readonly :yes v t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Cannot consume captured variable" v "of non-basic type" ts
+               "inside invoke-many (~>) lambda")))
+
+(all [prev site v t c-in c-out]
+     (lin-record-consume prev site v t c-in c-out ! "Invalid lookup result" prev))
+(all [site v t c-in]
+     (lin-record-consume :no site v t c-in [[v t site] & c-in]))
+(all [prev-site site v t c-in c-out]
+     (lin-record-consume [:yes prev-site] site v t c-in c-out) <-
+     (trigger-double-use prev-site site v t))
+
+;; Direct variable consumption `[:lin-var site v t]`:
+(all [site v t c-in c-out]
+     (lin-check [:lin-var site v t] c-in c-out) <-
+     (decorate-var-ref site t)
+     (lin-consume-var site v t c-in c-out))
+
+;; Standalone reference expression `[:lin-ref site v t]`:
+(all [site v t c]
+     (lin-check [:lin-ref site v t] c c) <-
+     (decorate-var-ref site t)
+     (lin-check-borrow-ok v t c))
+
+(all [v t c]
+     (lin-check-borrow-ok v t c) <-
+     (exist [is-b]
+            (basic-type-kind t is-b)
+            (lin-check-borrow-if-linear is-b v t c)))
+
+(all [is-b v t c] (lin-check-borrow-if-linear is-b v t c ! "Invalid flag" is-b))
+(all [v t c] (lin-check-borrow-if-linear :yes v t c))
+(all [v t c]
+     (lin-check-borrow-if-linear :no v t c) <-
+     (exist [prev]
+            (lookup-consumed c v prev)
+            (check-not-consumed-for-borrow prev v t)))
+
+(all [prev v t] (check-not-consumed-for-borrow prev v t ! "Invalid prev state" prev))
+(all [v t] (check-not-consumed-for-borrow :no v t))
+(all [site v t]
+     (check-not-consumed-for-borrow [:yes site] v t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Variable" v "of non-basic type" ts
+               "cannot be borrowed after being consumed; previous use:" site)))
+
+;; Two-phase call/operator step `[:lin-step step-site args]`:
+;; 1. Evaluate all nested (non-lit, non-var, non-ref) sub-expressions left-to-right.
+;; 2. Check all direct borrows are live in `c-mid` and no variable is both
+;;    directly borrowed and directly consumed in the same step.
+;; 3. Consume all direct `v` arguments with `site = step-site`.
+(all [step-site args c-in c-out]
+     (lin-check [:lin-step step-site args] c-in c-out) <-
+     (exist [nested borrows consumes c-mid]
+            (partition-step-args args nested borrows consumes)
+            (lin-check-list nested c-in c-mid)
+            (check-step-borrows borrows c-mid)
+            (check-consumes-not-borrowed consumes borrows)
+            (lin-consume-step-list consumes step-site c-mid c-out)))
+
+(all [xs c-in c-out] (lin-check-list xs c-in c-out ! "Invalid lin-node list" xs))
+(all [x xs c-in c-out]
+     (lin-check-list [x & xs] c-in c-out) <-
+     (exist [c-mid]
+            (lin-check x c-in c-mid)
+            (lin-check-list xs c-mid c-out)))
+(all [c] (lin-check-list [] c c))
+
+(all [args nested borrows consumes]
+     (partition-step-args args nested borrows consumes ! "Invalid step args" args))
+(all [a as nested borrows consumes]
+     (partition-step-args [a & as] nested borrows consumes) <-
+     (partition-one-arg a as nested borrows consumes))
+(fact (partition-step-args [] [] [] []))
+
+(all [a as rn rb rc]
+     (partition-one-arg a as [a & rn] rb rc) <-
+     (partition-step-args as rn rb rc))
+(all [as rn rb rc]
+     (partition-one-arg [:lin-lit] as rn rb rc) <-
+     (partition-step-args as rn rb rc))
+(all [site v t as rn rb rc]
+     (partition-one-arg [:lin-ref site v t] as rn [[v t site] & rb] rc) <-
+     (partition-step-args as rn rb rc))
+(all [site v t as rn rb rc]
+     (partition-one-arg [:lin-var site v t] as rn rb [[v t site] & rc]) <-
+     (partition-step-args as rn rb rc))
+
+(all [borrows c] (check-step-borrows borrows c ! "Invalid borrows" borrows))
+(all [v t site bs c]
+     (check-step-borrows [[v t site] & bs] c) <-
+     (decorate-var-ref site t)
+     (lin-check-borrow-ok v t c)
+     (check-step-borrows bs c))
+(all [c] (check-step-borrows [] c))
+
+(all [consumes borrows]
+     (check-consumes-not-borrowed consumes borrows ! "Invalid consumes" consumes))
+(all [v t _site cs borrows]
+     (check-consumes-not-borrowed [[v t _site] & cs] borrows) <-
+     (exist [is-b]
+            (basic-type-kind t is-b)
+            (check-consume-clash is-b v borrows))
+     (check-consumes-not-borrowed cs borrows))
+(all [borrows] (check-consumes-not-borrowed [] borrows))
+
+(all [is-b v borrows] (check-consume-clash is-b v borrows ! "Invalid flag" is-b))
+(all [v borrows] (check-consume-clash :yes v borrows))
+(all [v borrows]
+     (check-consume-clash :no v borrows) <-
+     (exist [b]
+            (var-in-triples borrows v b)
+            (= b :no ! "Attempt to both consume and lend variable" v "in a single step")))
+
+(all [consumes step-site c-in c-out]
+     (lin-consume-step-list consumes step-site c-in c-out ! "Invalid consumes" consumes))
+(all [v t vs cs step-site c-in c-out]
+     (lin-consume-step-list [[v t vs] & cs] step-site c-in c-out) <-
+     (decorate-var-ref vs t)
+     (exist [c-mid]
+            (lin-consume-var step-site v t c-in c-mid)
+            (lin-consume-step-list cs step-site c-mid c-out)))
+(all [step-site c] (lin-consume-step-list [] step-site c c))
+
+(all [consumes step-site c-in c-out]
+     (lin-consume-list consumes step-site c-in c-out ! "Invalid consumes" consumes))
+(all [v t _vs cs step-site c-in c-out]
+     (lin-consume-list [[v t _vs] & cs] step-site c-in c-out) <-
+     (exist [c-mid]
+            (lin-consume-var step-site v t c-in c-mid)
+            (lin-consume-list cs step-site c-mid c-out)))
+(all [step-site c] (lin-consume-list [] step-site c c))
+
+;; Branching (`case` and `if`): evaluate scrutinee once, check every branch
+;; independently against `c-mid`, verify branch-local linear vars are used, and
+;; verify all branches consume the exact same set of outer linear variables.
+(all [scrut-lin branches c-in c-out]
+     (lin-check [:lin-case scrut-lin branches] c-in c-out) <-
+     (exist [c-mid]
+            (lin-check scrut-lin c-in c-mid)
+            (lin-check-branches branches c-mid c-out)))
+
+(all [bs c-mid c-out] (lin-check-branches bs c-mid c-out ! "Invalid branches" bs))
+(all [bvars body-lin bs c-mid c-out]
+     (lin-check-branches [[bvars body-lin] & bs] c-mid c-out) <-
+     (lin-check-one-branch bvars body-lin c-mid c-out)
+     (lin-check-rest-branches bs c-mid c-out))
+(all [c-mid] (lin-check-branches [] c-mid c-mid))
+
+(all [bvars body-lin c-mid c-outer]
+     (lin-check-one-branch bvars body-lin c-mid c-outer) <-
+     (exist [c-shadowed c-visible c-br c-br-outer]
+            (split-consumed-by-vars c-mid bvars c-shadowed c-visible)
+            (frame
+             (given (clear-readonly-vars bvars)
+                    (lin-check body-lin c-visible c-br)
+                    (lin-check-all-used bvars c-br)
+                    (strip-bound-vars c-br bvars c-br-outer)))
+            (vec-concat c-shadowed c-br-outer c-outer)))
+
+(all [bs c-mid c-ref] (lin-check-rest-branches bs c-mid c-ref ! "Invalid branches" bs))
+(all [bvars body-lin bs c-mid c-ref]
+     (lin-check-rest-branches [[bvars body-lin] & bs] c-mid c-ref) <-
+     (exist [c-outer]
+            (lin-check-one-branch bvars body-lin c-mid c-outer)
+            (check-consumed-subset c-ref c-outer)
+            (check-consumed-subset c-outer c-ref))
+     (lin-check-rest-branches bs c-mid c-ref))
+(all [c-mid c-ref] (lin-check-rest-branches [] c-mid c-ref))
+
+;; Direct bind-step linearity check `[:lin-bind site rhs-lin caps pvars body-lin]`:
+;; avoids wrapping in `[:lin-step ... [:lin-lambda-once ...]]` to keep stack shallow.
+(all [site rhs-lin caps pvars body-lin c-in c-out]
+     (lin-check [:lin-bind site rhs-lin caps pvars body-lin] c-in c-out) <-
+     (exist [c-mid cap-triples all-vars c-body]
+            (lin-check rhs-lin c-in c-mid)
+            (caps-to-triples caps site cap-triples)
+            (vec-concat cap-triples pvars all-vars)
+            (frame
+             (given (clear-readonly-vars all-vars)
+                    (lin-check body-lin [] c-body)
+                    (lin-check-all-used all-vars c-body)))
+            (lin-consume-list cap-triples site c-mid c-out)))
+
+;; Invoke-once lambda `[:lin-lambda-once site caps pvars body-lin]`:
+;; 1. Check the lambda body in a fresh `[]` consumed log where BOTH `caps` and
+;;    `pvars` must be used linearly (and none are `captured-readonly`).
+;; 2. In the outer scope, capturing `caps` consumes each non-basic captured var at `site`.
+(all [site caps pvars body-lin c-in c-out]
+     (lin-check [:lin-lambda-once site caps pvars body-lin] c-in c-out) <-
+     (exist [cap-triples all-vars]
+            (caps-to-triples caps site cap-triples)
+            (vec-concat cap-triples pvars all-vars)
+            (frame
+             (given (clear-readonly-vars all-vars)
+                    (lin-check-scope all-vars body-lin)))
+            (lin-consume-list cap-triples site c-in c-out)))
+
+;; Invoke-many lambda `[:lin-lambda-many site caps pvars body-lin]`:
+;; 1. Check the lambda body in a fresh `[]` consumed log where `caps` are marked
+;;    `captured-readonly` (can only be borrowed, never consumed!) and `pvars`
+;;    must be used linearly.
+;; 2. In the outer scope, capturing `caps` consumes each non-basic captured var at `site`.
+(all [site caps pvars body-lin c-in c-out]
+     (lin-check [:lin-lambda-many site caps pvars body-lin] c-in c-out) <-
+     (exist [cap-triples]
+            (caps-to-triples caps site cap-triples)
+            (frame
+             (given (mark-readonly-caps caps)
+                    (given (clear-readonly-vars pvars)
+                           (lin-check-scope pvars body-lin))))
+            (lin-consume-list cap-triples site c-in c-out)))
+
+(all [caps site triples] (caps-to-triples caps site triples ! "Invalid captures" caps))
+(all [v t caps site rest]
+     (caps-to-triples [[v t] & caps] site [[v t site] & rest]) <-
+     (caps-to-triples caps site rest))
+(all [site] (caps-to-triples [] site []))
+
+(all [caps] (mark-readonly-caps caps) =>)
+(all [v t caps
+      is-b]
+     (mark-readonly-caps [[v t] & caps]) =>
+     (assert! (basic-type-kind t is-b))
+     (maybe-mark-readonly is-b v)
+     (mark-readonly-caps caps))
+
+(all [is-b v] (maybe-mark-readonly is-b v) =>)
+(all [v]
+     (maybe-mark-readonly :no v) =>
+     (fact (captured-readonly v :yes)))
+
+(all [vars] (clear-readonly-vars vars) =>)
+(all [v _t _n vars]
+     (clear-readonly-vars [[v _t _n] & vars]) =>
+     (fact (captured-readonly v :no))
+     (clear-readonly-vars vars))
+
+;; ## Self-Tests
+;;
+;; Quick smoke tests validating core utilities and built-in type-class instances
+;; directly when running `y0_test/neutrino.y0`.
+
+(assert
+ (eq-sym foo foo :yes)
+ (eq-sym foo bar :no)
+ (vec-concat [1 2] [3 4] [1 2 3 4])
+ (basic-type-kind [neutrino.builtin/int64] :yes)
+ (basic-type-kind [neutrino.builtin/string] :no)
+ (basic-type-kind [neutrino.builtin/ref [neutrino.builtin/string]] :yes)
+ (neutrino.cls/delete [neutrino.builtin/int64] [])
+ (neutrino.cls/delete [neutrino.builtin/string] [])
+ (neutrino.cls/delete [neutrino.builtin/ref [neutrino.builtin/io]] [])
+ (neutrino.cls/delete [neutrino.builtin/io] [] ! "Type" neutrino.fmt/io "is not an instance of class delete")
+ (neutrino.cls/eq [neutrino.builtin/ref [neutrino.builtin/string]] [])
+ (neutrino.cls/eq [neutrino.builtin/list [neutrino.builtin/int64]] [])
+ (neutrino.cls/fn-once [neutrino.builtin/fn-once [neutrino.builtin/int64] [neutrino.builtin/int64] []]
+                       [[neutrino.builtin/int64] [neutrino.builtin/int64]]))

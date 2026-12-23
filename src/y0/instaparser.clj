@@ -95,7 +95,7 @@
          (let [_ (check-form node)]
            (if extract-sym
              (with-meta (symbol ns name) (meta node))
-             [kw (symbol ns name)]))
+             [kw (with-meta (symbol ns name) (meta node))]))
          node))
      node)))
 

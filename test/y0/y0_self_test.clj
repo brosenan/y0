@@ -15,7 +15,7 @@
 ;;
 ;; This test suite loads `y0_test/y0.y0` via the `"y0-lang"` configuration in
 ;; `lang-conf.edn` and validates real-world $y_0$ language definitions—including
-;; `c0.y0`, `d0.y0`, `y0.y0` itself (self-hosting), and standalone tutorial
+;; `c0.y0`, `d0.y0`, `neutrino.y0`, `y0.y0` itself (self-hosting), and standalone tutorial
 ;; modules—as well as targeted positive and negative test cases.
 
 (defn- make-lang-map [y0-dirs]
@@ -85,6 +85,9 @@
 
 (fact "d0.y0 passes validation against y0.y0"
       (check-y0-file "d0/d0.y0") => :ok)
+
+(fact "neutrino.y0 passes validation against y0.y0"
+      (check-y0-file "y0_test/neutrino.y0") => :ok)
 
 (fact "y0.y0 passes self-hosting validation against itself"
       (let [y0-test-dir (.getAbsolutePath (io/file "y0_test"))

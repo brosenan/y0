@@ -1,0 +1,115 @@
+{
+  "name": "neutrino-lang",
+  "displayName": "Neutrino Language Support",
+  "description": "Language support for Neutrino (a purely functional, linearly-typed language) powered by y0lsp: syntax highlighting, live linear-type diagnostics, hover, go-to-definition, document highlights, and semantic tokens.",
+  "version": "0.1.0",
+  "publisher": "y0-lang",
+  "license": "EPL-2.0",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/brosenan/y0"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "neutrino",
+    "linear-types",
+    "functional",
+    "type-classes",
+    "y0",
+    "lsp",
+    "language-server"
+  ],
+  "activationEvents": [
+    "onLanguage:neutrino"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "neutrino",
+        "aliases": [
+          "Neutrino",
+          "neutrino"
+        ],
+        "extensions": [
+          ".neut"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.svg",
+          "dark": "./icon.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "neutrino",
+        "scopeName": "source.neutrino",
+        "path": "./syntaxes/neutrino.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "neutrino.restartServer",
+        "title": "Neutrino: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Neutrino",
+      "properties": {
+        "neutrino.javaPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Java executable. When empty, uses $JAVA_HOME/bin/java if set, otherwise 'java' on PATH."
+        },
+        "neutrino.lspJarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to y0lsp.jar. When empty, uses the bundled server/y0lsp.jar."
+        },
+        "neutrino.languageDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to the Neutrino language directory containing lang-conf.edn and neutrino.y0. When empty, uses the bundled lang/ directory."
+        },
+        "neutrino.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and the Neutrino language server (y0lsp)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "typecheck": "tsc --noEmit",
+    "bundle-assets": "bash scripts/bundle-assets.sh",
+    "vscode:prepublish": "npm run bundle-assets && npm run typecheck && npm run compile",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.32.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "undici": "^6.21.1"
+  }
+}

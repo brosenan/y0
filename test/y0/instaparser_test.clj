@@ -359,6 +359,28 @@
                                                   :end 4000022}
    deps => ["/bar/core.y7" "/foo/core.y7" "/path/to/y7.y0"]))
 
+;; When `:identifier-kws` is a set of multiple keywords, each matched node retains
+;; its keyword tag as `[kw sym]`, and location metadata is propagated to both the
+;; wrapper vector and the inner symbol so LSP services (semantic tokens, hover,
+;; go-to-definition) can inspect the symbol leaf directly.
+(fact
+ (let [grammar "S = decl+
+                decl = ident <':'> tvar <';'>
+                ident = #'[a-z]+'
+                tvar = #'[A-Z][a-zA-Z]*'
+                --layout--
+                layout = #'\\s'+"
+       p (instaparser grammar #{:ident :tvar} :dep [])
+       {:keys [ok]} (p "/demo.neut" "foo : Bar;" (fn [m] (ok m)))
+       [statements _deps] ok
+       [_decl ident-node tvar-node] (first statements)]
+   ident-node => [:ident (symbol "/demo.neut" "foo")]
+   tvar-node => [:tvar (symbol "/demo.neut" "Bar")]
+   (meta ident-node) => {:path "/demo.neut" :start 1000001 :end 1000004}
+   (meta (second ident-node)) => {:path "/demo.neut" :start 1000001 :end 1000004}
+   (meta tvar-node) => {:path "/demo.neut" :start 1000007 :end 1000010}
+   (meta (second tvar-node)) => {:path "/demo.neut" :start 1000007 :end 1000010}))
+
 ;; If a dependency cannot be resolved, the error is propagated as the status.
 (fact
  (let [resolve (fn [m] {:err ["Failed to resolve module" m]})

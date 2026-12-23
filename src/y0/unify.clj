@@ -24,14 +24,32 @@
     (nil? @a) a
     :else (recur @a)))
 
+(defn- occurs? [v term]
+  (let [term (resolve-var term)]
+    (cond
+      (identical? v term) true
+      (instance? clojure.lang.Atom term) false
+      (vector? term) (boolean (some #(occurs? v %) term))
+      (seq? term) (boolean (some #(occurs? v %) term))
+      (map? term) (boolean (some (fn [[k val]] (or (occurs? v k) (occurs? v val))) term))
+      (set? term) (boolean (some #(occurs? v %) term))
+      :else false)))
+
 (defn unify [a b]
   (let [a (resolve-var a)
         b (resolve-var b)]
     (cond
-      (instance? clojure.lang.Atom a) (do (reset! a (reify-term b))
-                                          true)
-      (instance? clojure.lang.Atom b) (do (reset! b (reify-term a))
-                                          true)
+      (identical? a b) true
+      (instance? clojure.lang.Atom a) (let [b' (reify-term b)]
+                                        (if (occurs? a b')
+                                          false
+                                          (do (reset! a b')
+                                              true)))
+      (instance? clojure.lang.Atom b) (let [a' (reify-term a)]
+                                        (if (occurs? b a')
+                                          false
+                                          (do (reset! b a')
+                                              true)))
       (seq? a) (and (seq? b)
                     (unify-all a b sequence))
 

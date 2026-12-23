@@ -8,6 +8,9 @@
              (map? x) (->> x (map #(postwalk-with-meta f %)) (into {}))
              (set? x) (->> x (map #(postwalk-with-meta f %)) set)
              :else x)
+        x' (if (instance? clojure.lang.IObj x')
+             (with-meta x' m)
+             x')
         y (f x')]
     (if (instance? clojure.lang.IObj y)
       (with-meta y m)

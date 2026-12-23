@@ -281,4 +281,202 @@
                                        :hover (str (with-pred [builtin-ref :arity]
                                                      ["Built-in predicate of arity" :arity]))
                                        :hover-md (str (with-pred [builtin-ref :arity]
-                                                        ["**Built-in predicate** of arity" :arity]))}]}}
+                                                        ["**Built-in predicate** of arity" :arity]))}]}
+ "neutrino" {;; Use an Instaparser
+             :parser :insta
+             ;; The approved Neutrino grammar with layout (whitespace and comments)
+             :grammar "compilation_unit = import_stmt* top_level*
+
+import_stmt = <'import'> dep <';'>
+dep = #'[a-z][a-z_0-9]*([.][a-z][a-z_0-9]*)*'
+
+<top_level> = union_def | struct_def | class_def | instance_def | fn_decl | fn_def | assert_stmt
+
+union_def = <'union'> ident type_params? <'='> union_option (<'|'> union_option)* <';'>
+union_option = ident (<'('> type_list <')'>)?
+
+struct_def = <'struct'> ident type_params? <'='> ident (<'('> type_list <')'>)? <';'>
+
+type_params = <'('> type_param (<','> type_param)* <')'>
+<type_param> = type_var | ident | int
+
+class_def = <'class'> type <':'> class_head where_clause? <'{'> method_decl* <'}'>
+<class_head> = fn_once_class | fn_many_class | named_class
+method_decl = fn_name (<'('> type_list? <')'>)? <'->'> type where_clause? <';'>
+
+instance_def = <'instance'> type <':'> class_ref where_clause? <'{'> method_def* <'}'>
+method_def = fn_name (<'('> pat_list? <')'>)? <'='> expr <';'>
+
+fn_decl = <'declare'> fn_name (<'('> type_list? <')'>)? <'->'> type where_clause? <';'>
+fn_def = <'fn'> fn_name (<'('> pat_list? <')'>)? <'='> expr <';'>
+
+assert_stmt = <'assert'> expr <';'>
+
+where_clause = <'where'> constraint (<','> constraint)*
+constraint = type <':'> class_ref
+<class_ref> = fn_once_class | fn_many_class | named_class
+fn_once_class = <'('> type <'->'> type <')'>
+fn_many_class = <'('> type <'~>'> type <')'>
+named_class = ident (<'('> type_list <')'>)?
+
+<fn_name> = ident | op_name
+op_name = <'('> op_sym <')'>
+op_sym = '==' | '!=' | '<=' | '>=' | '<' | '>' | '+' | '-' | '*' | '/' | 'del' | '![]' | '[]'
+
+(* Types *)
+type_list = type (<','> type)*
+<type> = ref_type | type_atom
+ref_type = <'&'> type_atom
+<type_atom> = type_app | type_var | type_name | tuple_type | paren_type
+type_app = ident <'('> type_list <')'>
+type_name = ident
+tuple_type = <'('> type (<','> type)+ <')'>
+paren_type = <'('> type <')'>
+
+(* Patterns *)
+pat_list = pattern (<','> pattern)*
+<pattern> = ref_pat | non_ref_pat
+ref_pat = <'&'> ref_inner_pat
+<ref_inner_pat> = ctor_pat | tuple_pat | list_empty_pat | list_cons_pat | ident
+<non_ref_pat> = wildcard | ctor_pat | tuple_pat | list_empty_pat | list_cons_pat | ident | literal
+wildcard = #'_(?![a-zA-Z_0-9])'
+ctor_pat = ident <'('> pat_list? <')'>
+tuple_pat = <'('> pattern (<','> pattern)+ <')'>
+list_empty_pat = <'['> <']'>
+list_cons_pat = <'['> pattern <'|'> pattern <']'>
+
+(* Expressions *)
+expr = lambda_once | lambda_many | del_expr
+lambda_once = pattern <'->'> expr
+lambda_many = pattern <'~>'> expr
+
+<del_expr> = del_op | or_expr
+del_op = del_expr <#'del(?![a-zA-Z_0-9])'> or_expr
+
+<or_expr> = log_or | and_expr
+log_or = or_expr <'||'> and_expr
+
+<and_expr> = log_and | eq_expr
+log_and = and_expr <'&&'> eq_expr
+
+<eq_expr> = eq | neq | rel_expr
+eq = eq_expr <'=='> rel_expr
+neq = eq_expr <'!='> rel_expr
+
+<rel_expr> = lt | le | gt | ge | pipe_expr
+lt = rel_expr <'<'> pipe_expr
+le = rel_expr <'<='> pipe_expr
+gt = rel_expr <'>'> pipe_expr
+ge = rel_expr <'>='> pipe_expr
+
+<pipe_expr> = pipe | add_expr
+pipe = pipe_expr <'>>'> add_expr
+
+<add_expr> = add | sub | mul_expr
+add = add_expr <'+'> mul_expr
+sub = add_expr <'-'> mul_expr
+
+<mul_expr> = mul | div | apply_expr
+mul = mul_expr <'*'> apply_expr
+div = mul_expr <'/'> apply_expr
+
+<apply_expr> = invoke_once | invoke_many | unary_expr
+invoke_once = apply_expr <'!['> expr <']'>
+invoke_many = apply_expr <'['> expr <']'>
+
+<unary_expr> = ref_expr | deref_expr | neg_expr | not_expr | atomic_expr
+ref_expr = <'&'> atomic_expr
+deref_expr = <'*'> unary_expr
+neg_expr = <'-'> unary_expr
+not_expr = <#'not(?![a-zA-Z_0-9])'> unary_expr
+
+<atomic_expr> = case_expr | if_expr | bind_expr | call_expr
+              | list_expr | tuple_expr | paren_expr | literal | ident
+
+case_expr = <'case'> expr <'{'> case_branch (<';'> case_branch)* <';'>? <'}'>
+case_branch = pattern <'=>'> expr
+
+if_expr = <'if'> expr <'{'> expr <'}'> <'else'> <'{'> expr <'}'>
+
+bind_expr = ident <'<<'> <'{'> bind_stmt* expr <';'>? <'}'>
+bind_stmt = pattern <'='> expr <';'>
+
+call_expr = ident <'('> arg_list? <')'>
+arg_list = expr (<','> expr)*
+
+<list_expr> = list_empty | list_cons | list_lit
+list_empty = <'['> <']'>
+list_cons = <'['> expr <'|'> expr <']'>
+list_lit = <'['> expr (<','> expr)* <']'>
+
+tuple_expr = <'('> expr (<','> expr)+ <')'>
+paren_expr = <'('> expr <')'>
+
+<literal> = float | int | string
+
+(* Lexical tokens *)
+keyword = #'(fn|declare|struct|union|class|instance|where|case|if|else|del|import|assert|not)(?![a-zA-Z_0-9])'
+
+ident = !keyword #'[a-z][a-zA-Z_0-9]*'
+type_var = #'[A-Z][a-zA-Z_0-9]*'
+int = #'0|[1-9][0-9]*'
+float = #'(0|[1-9][0-9]*)([.][0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)'
+string = #'\\\"([^\\\"\\\\\\\\]|\\\\\\\\.)*\\\"'
+
+--layout--
+layout = (#'\\s+' | line_comment | block_comment)+
+line_comment = '//' #'[^\\n]*'
+block_comment = '/*' (#'[^/*]' | '/' !'*' | '*' !'/' | block_comment)* '*/'"
+             ;; Both lowercase identifiers and uppercase type variables are symbolized
+             :identifier-kws #{:ident :type_var}
+             ;; Module dependency keyword
+             :dependency-kw :dep
+             ;; Prefix-list resolver with dot-separated module paths
+             :resolver :prefix-list
+             :relative-path-resolution :dots
+             :file-ext "neut"
+             ;; Semantic definition module
+             :y0-modules ["neutrino"]
+             ;; Read files using Clojure's slurp
+             :reader :slurp
+             ;; Extract source text for diagnostics
+             :expr-stringifier :extract-text
+             ;; Decorate AST for LSP services
+             :decorate :true
+             ;; Trigger characters and candidate suffixes for LSP autocomplete
+             :completion-trigger-characters ["." ":"]
+             :completion-suffixes ["" "()" "();"]
+             ;; Language stylesheet for LSP semantic tokens and hover
+             :stylesheet [{}
+                          .var-ref {:token-type "variable"
+                                    :hover (str (with-pred [var-ref :type]
+                                                  ["Variable:" :type]))
+                                    :hover-md (str (with-pred [var-ref :type]
+                                                     ["Variable: `" :type "`"]))}
+                          .fn-ref {:token-type "function"
+                                   :hover (str (with-pred [fn-ref :params :ret]
+                                                 ["Function:" :params "->" :ret]))
+                                   :hover-md (str (with-pred [fn-ref :params :ret]
+                                                    ["Function: `" :params "` -> `" :ret "`"]))}
+                          .type-ref {:token-type "type"
+                                     :hover (str (with-pred [type-ref :arity]
+                                                   ["Type (arity " :arity ")"]))
+                                     :hover-md (str (with-pred [type-ref :arity]
+                                                      ["Type (arity `" :arity "`)"]))}
+                          .type-var-ref {:token-type "typeParameter"
+                                         :hover "Type variable"
+                                         :hover-md "**Type variable**"}
+                          .class-ref-decor {:token-type "interface"
+                                            :hover (str (with-pred [class-ref-decor :arity]
+                                                          ["Type class (arity " :arity ")"]))
+                                            :hover-md (str (with-pred [class-ref-decor :arity]
+                                                             ["Type class (arity `" :arity "`)"]))}
+                          .ctor-ref {:token-type "enumMember"
+                                     :hover (str (with-pred [ctor-ref :type]
+                                                   ["Constructor:" :type]))
+                                     :hover-md (str (with-pred [ctor-ref :type]
+                                                      ["Constructor: `" :type "`"]))}
+                          .expr-type {:hover (str (with-pred [expr-type :type]
+                                                    ["Type:" :type]))
+                                      :hover-md (str (with-pred [expr-type :type]
+                                                       ["Type: `" :type "`"]))}]}}

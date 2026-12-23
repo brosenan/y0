@@ -4,6 +4,7 @@
       * [List Deconstruction](#list-deconstruction)
     * [Maps](#maps)
     * [Bound Variables](#bound-variables)
+    * [Occurs Check](#occurs-check)
   * [Reification](#reification)
 ```clojure
 (ns y0.unify-test
@@ -227,6 +228,58 @@ variables. This function is presented [later](#reification).
        y (atom nil)]
    (unify [y 1] [x y]) => true
    (reify-term x) => 1))
+
+```
+### Occurs Check
+
+Unifying an unbound variable with itself succeeds without creating a self-referential
+cycle, leaving the variable unbound.
+```clojure
+(fact
+ (let [x (atom nil)]
+   (unify x x) => true
+   (reify-term x) => x)
+ (let [x (atom nil)
+       y (atom nil)]
+   (unify x y) => true
+   (unify x y) => true
+   (unify y x) => true
+   (reify-term x) => (reify-term y)))
+
+```
+Unification performs an occurs check to prevent cyclic (infinite) terms. Attempting
+to unify a variable with a compound term containing that same variable fails and
+leaves the variable unbound.
+```clojure
+(fact
+ (let [x (atom nil)]
+   (unify x [x]) => false
+   (reify-term x) => x)
+ (let [x (atom nil)]
+   (unify [x] x) => false
+   (reify-term x) => x)
+ (let [x (atom nil)]
+   (unify x (list :list x)) => false
+   (reify-term x) => x)
+ (let [x (atom nil)]
+   (unify x {:a [1 (list 2 x)]}) => false
+   (reify-term x) => x)
+ (let [x (atom nil)]
+   (unify x #{1 x}) => false
+   (reify-term x) => x)
+ (let [x (atom nil)]
+   (unify x [1 'y0.core/& x]) => false
+   (reify-term x) => x))
+
+```
+Indirect cycles across multiple variables are also rejected by the occurs check.
+```clojure
+(fact
+ (let [x (atom nil)
+       y (atom nil)]
+   (unify x [:list y]) => true
+   (unify y [:list x]) => false
+   (reify-term y) => y))
 
 ```
 ## Reification

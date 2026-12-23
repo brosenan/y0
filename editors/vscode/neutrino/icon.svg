@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="neutrino-light-blue" gradientUnits="userSpaceOnUse" x1="40" y1="48" x2="216" y2="212">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <!-- Greek lowercase nu (ν), Standard Model symbol for a neutrino -->
+  <path
+    d="M 48 76 C 64 70 72 82 78 100 L 108 198 C 148 172 184 134 202 82 C 206 70 202 60 192 58"
+    fill="none"
+    stroke="url(#neutrino-light-blue)"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round"/>
+</svg>
