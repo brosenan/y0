@@ -1,5 +1,6 @@
 (ns d0.compiler-test
   (:require [midje.sweet :refer [fact => contains just]]
+            [d0.compile-time :as ct]
             [d0.compiler :as compiler :refer [alloc-local-name pred-facts]]
             [d0.dast]
             [d0.d0-spec-analyzer :refer [analyze-d0 analyze-c0]]))
@@ -811,3 +812,58 @@
                                     (root-expr test [node] (f node))"))
             [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))]
         (some? (:err (compiler/compile tree c0-ps d0-ps "test"))) => true))
+
+;; ## Conditional Static Type Metadata (`*emit-d0-types*`)
+
+(fact "*emit-d0-types* attaches full :d0/type metadata when true and omits it by default"
+      (let [d0-code "(ns ex)
+                     (deftrait typeof [t]
+                       (declmethod countdown [Int64 Int64 Int64 Int64 Bool] Bool))
+                     (impl [n t] (typeof t) n
+                       (defmethod countdown [a b c d flag]
+                         (let [p (new (struct \"x\" Int64 \"ok\" Bool) a flag)
+                               v (get p \"x\")
+                               _ (call \"llvm\" \"free\" p)]
+                           (if (= v 0)
+                             flag
+                             (countdown n (- v 1) b c d flag)))))
+                     (root-expr test [node]
+                       (countdown node 5 1 2 3 true))"
+            d0-ps (:ok (analyze-d0 d0-code))
+            [c0-ps tree] (:ok (analyze-c0 "int64 test() { return 0; }"))
+            plain-forms (:ok (compiler/compile tree c0-ps d0-ps "test"))
+            typed-forms (binding [ct/*emit-d0-types* true
+                                  ct/*intrinsic-return-types*
+                                  {["llvm" "free"] {:kind :java :class "java.lang.Void"}}]
+                          (:ok (compiler/compile tree c0-ps d0-ps "test")))
+            find-form (fn [forms op] (first (filter #(and (seq? %) (= (first %) op)) forms)))
+            plain-rec (find-form plain-forms 'clojure.core/defrecord)
+            typed-rec (find-form typed-forms 'clojure.core/defrecord)
+            typed-defn (first (filter #(and (seq? %) (= (first %) 'clojure.core/defn)
+                                            (= (second %) 'countdown))
+                                      typed-forms))]
+        ;; Default (false): no :d0/type metadata attached
+        (some #(:d0/type (meta %)) (nth plain-rec 2)) => nil
+
+        ;; Enabled (true): defrecord fields carry exact :d0/type
+        (mapv #(:d0/type (meta %)) (nth typed-rec 2)) => [:i64 :bool]
+
+        ;; >4-arg defn preserves all 5 parameter types AND Bool return type!
+        (let [params-vec (nth typed-defn 2)
+              body (nth typed-defn 3)]
+          (:d0/type (meta params-vec)) => :bool
+          (mapv #(:d0/type (meta %)) params-vec) => [:i64 :i64 :i64 :i64 :bool]
+          ;; let bindings carry :d0/type, and llvm/free has no JVM RT/*Cast wrapper
+          (let [bindings (second body)
+                p-sym (nth bindings 0)
+                p-init (nth bindings 1)
+                v-sym (nth bindings 2)
+                v-init (nth bindings 3)
+                free-call (nth bindings 5)]
+            (:d0/type (meta p-sym)) => [:record 'Struct_x_ok]
+            (:d0/type (meta p-init)) => [:record 'Struct_x_ok]
+            (:d0/type (meta v-sym)) => :i64
+            (:d0/type (meta v-init)) => :i64
+            (:d0/target-type (meta v-init)) => [:record 'Struct_x_ok]
+            free-call => '(llvm/free p)
+            (:d0/type (meta free-call)) => :void))))

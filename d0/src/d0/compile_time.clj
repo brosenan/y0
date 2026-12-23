@@ -6,6 +6,18 @@
   (:import [java.lang.reflect Array Modifier]
            [java.security MessageDigest]))
 
+(def ^:dynamic *emit-d0-types*
+  "When true, D0 attaches full static `:d0/type` metadata to emitted Clojure
+  forms (`defrecord` fields, `defn` parameters/returns, `let` bindings, `new`,
+  field accesses, and intrinsic calls) and skips JVM-specific primitive cast
+  wrappers so downstream native backends (e.g. LLVM) have exact types."
+  false)
+
+(def ^:dynamic *intrinsic-return-types*
+  "Optional map of `[ns-str fn-str]` -> D0 type descriptor used by
+  `infer-expr-type` for non-Java `d0.core/call` intrinsics (e.g. `[\"llvm\" \"load_tag\"]`)."
+  {})
+
 (def ^:private primitive-types
   #{'d0.core/Int8 'd0.core/Int16 'd0.core/Int32 'd0.core/Int64
     'd0.core/UInt8 'd0.core/UInt16 'd0.core/UInt32 'd0.core/UInt64
@@ -382,6 +394,55 @@
 
 (declare intern-record! intern-fn-interface!)
 
+(defn d0-type->meta-type
+  "Convert a D0 type descriptor into a canonical EDN `:d0/type` descriptor for
+  native backends (interning any referenced records/interfaces in dependency
+  order)."
+  [type-desc state]
+  (when type-desc
+    (case (:kind type-desc)
+      :primitive
+      (case (:name type-desc)
+        d0.core/Int8    :i8
+        d0.core/Int16   :i16
+        d0.core/Int32   :i32
+        d0.core/Int64   :i64
+        d0.core/UInt8   :u8
+        d0.core/UInt16  :u16
+        d0.core/UInt32  :u32
+        d0.core/UInt64  :u64
+        d0.core/Float32 :f32
+        d0.core/Float64 :f64
+        d0.core/Bool    :bool
+        d0.core/String  :string
+        :ptr)
+
+      (:tuple :struct)
+      [:record (:name (intern-record! type-desc state))]
+
+      :fn
+      [:fn
+       (mapv #(d0-type->meta-type % state) (:params type-desc))
+       (d0-type->meta-type (:ret type-desc) state)]
+
+      :java
+      (case (:class type-desc)
+        "java.lang.Void" :void
+        ("llvm.ptr" "java.lang.Object") :ptr
+        [:java (:class type-desc)])
+
+      :mutable
+      [:mutable (d0-type->meta-type (:inner type-desc) state)]
+
+      :ptr)))
+
+(defn with-d0-type
+  "When `*emit-d0-types*` is true, attach `{:d0/type <meta-type>}` to `form`."
+  [form type-desc state]
+  (if (and *emit-d0-types* (some? type-desc) (instance? clojure.lang.IObj form))
+    (vary-meta form assoc :d0/type (d0-type->meta-type type-desc state))
+    form))
+
 (def ^:private java-array-class->tag
   {"[J" 'longs
    "[D" 'doubles
@@ -543,26 +604,35 @@
   field JVM types. Returns `{:name :ctor :fields :field-tags :form}`."
   [type-desc state]
   (let [shared (:shared state)
-        [canon-key field-syms field-tags base-name]
+        [canon-key field-syms field-tags field-d0-types base-name]
         (case (:kind type-desc)
           :tuple (let [elems (:elements type-desc)
                        n (count elems)
                        fs (mapv #(symbol (str "f" %)) (range n))
-                       tags (mapv #(d0-type->field-tag % state) elems)]
-                   [[:tuple tags] fs tags (str "Tuple" n)])
+                       tags (mapv #(d0-type->field-tag % state) elems)
+                       mtypes (when *emit-d0-types*
+                                (mapv #(d0-type->meta-type % state) elems))]
+                   [[:tuple (if *emit-d0-types* mtypes tags)] fs tags elems (str "Tuple" n)])
           :struct (let [fds (:fields type-desc)
                         fs (mapv #(symbol (:name %)) fds)
-                        tags (mapv #(d0-type->field-tag (:type %) state) fds)
+                        ftypes (mapv :type fds)
+                        tags (mapv #(d0-type->field-tag % state) ftypes)
+                        mtypes (when *emit-d0-types*
+                                 (mapv #(d0-type->meta-type % state) ftypes))
                         suffix (if (empty? fs)
                                  "empty"
                                  (str/join "_" (map sanitize-ident fs)))]
-                    [[:struct fs tags] fs tags (str "Struct_" suffix)]))]
+                    [[:struct fs (if *emit-d0-types* mtypes tags)] fs tags ftypes (str "Struct_" suffix)]))]
     (if-let [existing (get-in @shared [:records-by-key canon-key])]
       existing
       (let [used (set (map :name (vals (:records-by-key @shared))))
             rec-name (alloc-record-name used base-name)
             ctor-sym (symbol (str "->" rec-name))
-            hinted-fields (mapv with-tag field-syms field-tags)
+            hinted-fields (mapv (fn [f tag d0t]
+                                  (-> f
+                                      (with-tag tag)
+                                      (with-d0-type d0t state)))
+                                field-syms field-tags field-d0-types)
             form `(defrecord ~rec-name ~hinted-fields)
             entry {:name rec-name
                    :ctor ctor-sym

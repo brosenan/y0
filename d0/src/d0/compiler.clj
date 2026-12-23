@@ -318,10 +318,12 @@
                            (+ (count prefix) (count (:elements (:ok sr))))))
                        (count prefix))]
           (if (and (:ok cls-res) (:ok m-res) n-args)
-            (if-let [rt (ct/java-static-return-type (str (:ok cls-res)) (str (:ok m-res)) n-args)]
-              (ok rt)
-              ;; For overloaded numeric static methods like Math/max, infer from arg types if uniform
-              (infer-arith-type args state))
+            (if-let [intr-rt (get ct/*intrinsic-return-types* [(str (:ok cls-res)) (str (:ok m-res))])]
+              (ok intr-rt)
+              (if-let [rt (ct/java-static-return-type (str (:ok cls-res)) (str (:ok m-res)) n-args)]
+                (ok rt)
+                ;; For overloaded numeric static methods like Math/max, infer from arg types if uniform
+                (infer-arith-type args state)))
             {:err ["Cannot infer return type of call:" expr]}))
 
         (= head-str "d0.core/let")
@@ -501,7 +503,9 @@
              (let [vt-res (infer-expr-type vexpr vstate)
                    vt (:ok vt-res)
                    ref-tag (when vt (ct/d0-type->ref-tag vt state))
-                   var-binding (ct/with-tag var' ref-tag)
+                   var-binding (-> var'
+                                   (ct/with-tag ref-tag)
+                                   (ct/with-d0-type vt state))
                    state' (-> state
                               (assoc :used-names used')
                               (update :bindings assoc var var')
@@ -570,14 +574,21 @@
                         n (count elems)]
                     (if (zero? n)
                       (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
-                      (let [[tmp used'] (alloc-temp-name! "rest" state)
-                            ref-tag (ct/d0-type->ref-tag suffix-type state)
-                            tmp-binding (ct/with-tag tmp ref-tag)]
-                        (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
-                               (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
-                                 (ok {:let-bindings [tmp-binding suffix']
-                                      :args (into prefix' unpacked)
-                                      :arg-types (into prefix-types elems)}))))))
+                        (let [[tmp used'] (alloc-temp-name! "rest" state)
+                              ref-tag (ct/d0-type->ref-tag suffix-type state)
+                              tmp-binding (-> tmp
+                                              (ct/with-tag ref-tag)
+                                              (ct/with-d0-type suffix-type state))]
+                          (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
+                                 (let [unpacked (mapv (fn [i elem-t]
+                                                        (-> (list (symbol (str ".f" i)) tmp)
+                                                            (ct/with-d0-type elem-t state)
+                                                            (cond-> ct/*emit-d0-types*
+                                                              (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
+                                                      (range n) elems)]
+                                   (ok {:let-bindings [tmp-binding suffix']
+                                        :args (into prefix' unpacked)
+                                        :arg-types (into prefix-types elems)}))))))
 
                   (and (= expected-kind :struct) (= (:kind suffix-type) :struct))
                   (let [fields (:fields suffix-type)
@@ -587,9 +598,16 @@
                       (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                       (let [[tmp used'] (alloc-temp-name! "rest" state)
                             ref-tag (ct/d0-type->ref-tag suffix-type state)
-                            tmp-binding (ct/with-tag tmp ref-tag)]
+                            tmp-binding (-> tmp
+                                            (ct/with-tag ref-tag)
+                                            (ct/with-d0-type suffix-type state))]
                         (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
-                               (let [unpacked (mapv #(list (field-access-sym %) tmp) fnames)]
+                               (let [unpacked (mapv (fn [fname ftype]
+                                                      (-> (list (field-access-sym fname) tmp)
+                                                          (ct/with-d0-type ftype state)
+                                                          (cond-> ct/*emit-d0-types*
+                                                            (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
+                                                    fnames ftypes)]
                                  (ok {:let-bindings [tmp-binding suffix']
                                       :args (into prefix' unpacked)
                                       :arg-types (into prefix-types ftypes)}))))))
@@ -601,9 +619,16 @@
                       (ok {:let-bindings [] :args prefix' :arg-types prefix-types})
                       (let [[tmp used'] (alloc-temp-name! "rest" state)
                             ref-tag (ct/d0-type->ref-tag suffix-type state)
-                            tmp-binding (ct/with-tag tmp ref-tag)]
+                            tmp-binding (-> tmp
+                                            (ct/with-tag ref-tag)
+                                            (ct/with-d0-type suffix-type state))]
                         (let-s [suffix' (compile-expr suffix (assoc state :used-names used' :expected-type nil))]
-                               (let [unpacked (mapv #(list (symbol (str ".f" %)) tmp) (range n))]
+                               (let [unpacked (mapv (fn [i elem-t]
+                                                      (-> (list (symbol (str ".f" i)) tmp)
+                                                          (ct/with-d0-type elem-t state)
+                                                          (cond-> ct/*emit-d0-types*
+                                                            (vary-meta assoc :d0/target-type (ct/d0-type->meta-type suffix-type state)))))
+                                                    (range n) elems)]
                                  (ok {:let-bindings [tmp-binding suffix']
                                       :args (into prefix' unpacked)
                                       :arg-types (into prefix-types elems)}))))))
@@ -749,14 +774,16 @@
     :else nil))
 
 (defn- coerce-recur-arg [arg param-tag long-locals double-locals]
-  (case param-tag
-    long (if (= (guaranteed-prim-type arg long-locals double-locals) 'long)
-           arg
-           (list 'clojure.lang.RT/longCast arg))
-    double (if (= (guaranteed-prim-type arg long-locals double-locals) 'double)
+  (if ct/*emit-d0-types*
+    arg
+    (case param-tag
+      long (if (= (guaranteed-prim-type arg long-locals double-locals) 'long)
              arg
-             (list 'clojure.lang.RT/doubleCast arg))
-    arg))
+             (list 'clojure.lang.RT/longCast arg))
+      double (if (= (guaranteed-prim-type arg long-locals double-locals) 'double)
+               arg
+               (list 'clojure.lang.RT/doubleCast arg))
+      arg)))
 
 (defn- rewrite-self-tail-calls
   "Rewrite direct self-calls to `fn-sym` in tail position of `body` into
@@ -897,11 +924,15 @@
                  cap-types (mapv #(get (:local-d0-types state) %) free-caps)
                  all-param-types (concat cap-types param-types)
                  hinted-params (mapv (fn [p pt]
-                                       (ct/with-tag p (when pt (tag-fn pt state))))
+                                       (-> p
+                                           (ct/with-tag (when pt (tag-fn pt state)))
+                                           (ct/with-d0-type pt state)))
                                      all-params
                                      all-param-types)
                  ret-tag (when effective-ret-type (tag-fn effective-ret-type state))
-                 hinted-params-vec (ct/with-tag hinted-params ret-tag)
+                 hinted-params-vec (-> hinted-params
+                                       (ct/with-tag ret-tag)
+                                       (ct/with-d0-type effective-ret-type state))
                  tail-body (rewrite-self-tail-calls final-body fn-sym hinted-params)
                  defn-form `(defn ~fn-sym ~hinted-params-vec ~tail-body)]
              (swap! shared (fn [s]
@@ -1119,12 +1150,24 @@
                    {:err ["Tuple index out of bounds:" k]})
                  (let-s [target' (compile-expr target-expr state)]
                         (let [ttype-res (infer-expr-type target-expr state)
-                              ref-tag (when (:ok ttype-res)
-                                        (ct/d0-type->ref-tag (:ok ttype-res) state))
-                              target'' (hint-if-needed target' ref-tag state)]
+                              ttype (:ok ttype-res)
+                              ref-tag (when ttype
+                                        (ct/d0-type->ref-tag ttype state))
+                              target'' (hint-if-needed target' ref-tag state)
+                              field-t (when ttype
+                                        (cond
+                                          (and (= (:kind ttype) :struct) (string? k))
+                                          (some #(when (= (:name %) k) (:type %)) (:fields ttype))
+                                          (and (= (:kind ttype) :tuple) (integer? k) (< -1 k (count (:elements ttype))))
+                                          (nth (:elements ttype) k)))
+                              attach-get-meta (fn [form]
+                                                (-> form
+                                                    (ct/with-d0-type field-t state)
+                                                    (cond-> (and ct/*emit-d0-types* ttype)
+                                                      (vary-meta assoc :d0/target-type (ct/d0-type->meta-type ttype state)))))]
                           (cond
-                            (string? k) (ok (list (field-access-sym k) target''))
-                            (integer? k) (ok (list (symbol (str ".f" k)) target''))
+                            (string? k) (ok (attach-get-meta (list (field-access-sym k) target'')))
+                            (integer? k) (ok (attach-get-meta (list (symbol (str ".f" k)) target'')))
                             :else {:err ["get key must be a string field name or integer index, got:" k]})))))))))
 
 (defmethod compile-form "d0.core/new" [[_ type-expr & args]]
@@ -1135,7 +1178,7 @@
              (let-s [{:keys [let-bindings args]} (compile-spliced-args args :tuple (:elements t) state)]
                     (if (= (count args) (count (:elements t)))
                       (let [{:keys [name]} (ct/intern-record! t state)]
-                        (ok (wrap-let let-bindings (apply list 'new name args))))
+                        (ok (wrap-let let-bindings (ct/with-d0-type (apply list 'new name args) t state))))
                       {:err ["Tuple constructor expected" (count (:elements t))
                              "arguments, got" (count args)]}))
 
@@ -1143,7 +1186,7 @@
              (let-s [{:keys [let-bindings args]} (compile-spliced-args args :struct (mapv :type (:fields t)) state)]
                     (if (= (count args) (count (:fields t)))
                       (let [{:keys [name]} (ct/intern-record! t state)]
-                        (ok (wrap-let let-bindings (apply list 'new name args))))
+                        (ok (wrap-let let-bindings (ct/with-d0-type (apply list 'new name args) t state))))
                       {:err ["Struct constructor expected" (count (:fields t))
                              "arguments, got" (count args)]}))
 
@@ -1294,10 +1337,13 @@
     (let-s [cls-name (ct/eval-const cls-expr state)
             method-name (ct/eval-const method-expr state)
             {:keys [let-bindings args arg-types]} (compile-spliced-args args :tuple state)]
-           (let [args (mapv #(hint-call-arg %1 %2 state) args arg-types)
-                 cls-str (str cls-name)
+           (let [cls-str (str cls-name)
                  method-str (str method-name)
-                 va (ct/varargs-call-info cls-str method-str (count args) args)
+                 args (if ct/*emit-d0-types*
+                        args
+                        (mapv #(hint-call-arg %1 %2 state) args arg-types))
+                 va (when-not ct/*emit-d0-types*
+                      (ct/varargs-call-info cls-str method-str (count args) args))
                  call-form (if va
                              (let [{:keys [fixed-count component-sym]} va
                                    fixed-args (take fixed-count args)
@@ -1305,7 +1351,11 @@
                                (apply list (symbol cls-str method-str)
                                       (concat fixed-args
                                               [`(into-array ~component-sym ~rest-args)])))
-                             (apply list (symbol cls-str method-str) args))]
+                             (apply list (symbol cls-str method-str) args))
+                 intr-rt (when ct/*emit-d0-types*
+                           (or (get ct/*intrinsic-return-types* [cls-str method-str])
+                               (:expected-type state)))
+                 call-form (ct/with-d0-type call-form intr-rt state)]
              (ok (wrap-let let-bindings call-form))))))
 
 (def ^:private operator-map
@@ -1392,7 +1442,9 @@
                                    (if (<= (count clj-params) 4)
                                      (ct/d0-type->fn-tag (:ok ret-res) state)
                                      (ct/d0-type->ref-tag (:ok ret-res) state)))
-                         hinted-params (ct/with-tag clj-params ret-tag)
+                         hinted-params (-> clj-params
+                                           (ct/with-tag ret-tag)
+                                           (ct/with-d0-type (:ok ret-res) state))
                          record-forms (ct/emitted-record-forms state)
                          fn-entries (:emitted-fns @shared)
                          declare-forms (mapv #(list 'clojure.core/declare (:fn-sym %)) fn-entries)
