@@ -127,7 +127,8 @@
 
 ;; Substitute a list of raw types under `tenv` (`(node tenv ts)`).
 (deftrait d0-subst-list-node [concrete-ts]
-  (declmethod dispatch-call-with-types [Node Node Node Node] (java "java.lang.Object")))
+  (declmethod dispatch-call-with-types [Node Node Node Node] (java "java.lang.Object"))
+  (declmethod dispatch-bind-with-types [Node Node Node Node] (java "java.lang.Object")))
 
 (deftrait expr-list-head []
   (declmethod eval-head-for-tuple [Node Node Node] (java "java.lang.Object")))
@@ -143,7 +144,11 @@
 
 (deftrait bind-lam-ops []
   (declmethod build-bind-lam-caps [Node] (java "java.lang.Object"))
-  (declmethod run-bind-lam-once [Node Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod run-bind-lam-once [Node Node Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait d0-extend-tenv [new-tenv]
+  (declmethod eval-in-extended-tenv [Node] (java "java.lang.Object"))
+  (declmethod eval-bind-in-extended-tenv [Node Node] (java "java.lang.Object")))
 
 (deftrait invoke-kind-dispatch []
   (declmethod dispatch-invoke-kind [Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
@@ -151,11 +156,11 @@
 (deftrait invoke-many-unwrap []
   (declmethod dispatch-invoke-many-inner [Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
 
-(deftrait d0-bind-step-info [bind-info]
-  (declmethod exec-bind-step [Node Node Node Node Node Node] (java "java.lang.Object")))
+(deftrait d0-bind-step-info [target]
+  (declmethod exec-bind-step [Node Node Node] (java "java.lang.Object")))
 
 (deftrait bind-step-pair []
-  (declmethod run-bind-step-pair [Node Node Node Node Node Node] (java "java.lang.Object")))
+  (declmethod unpack-bind-param-types [Node Node Node Node] (java "java.lang.Object")))
 
 (deftrait bind-target-invoke []
   (declmethod invoke-bind-target [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
@@ -197,14 +202,18 @@
   (declmethod eval-del-arg [Node (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod eval-invoke-ft [Node Node Node Node] (java "java.lang.Object"))
   (declmethod eval-invoke-at [Node Node Node Node Node] (java "java.lang.Object"))
-  (declmethod eval-bind-rhs-t [Node Node Node Node Node] (java "java.lang.Object")))
+  (declmethod eval-bind-rhs-t [Node Node Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-e-with-ret [Node Node] (java "java.lang.Object"))
+  (declmethod eval-bind-step-with-ret [Node Node Node] (java "java.lang.Object")))
 
-;; Read static call `[sig-ps ret-t]` directly from `[:call_expr ...]`'s `:matches`.
+;; Read static call `[sig-ps ret-t]` directly from `[:call_expr ...]` or `[:bind_stmt ...]`.
 (deftrait d0-call-types [call-ts]
-  (declmethod eval-call-node [Node Node Node] (java "java.lang.Object")))
+  (declmethod eval-call-node [Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-bind-stmt-node [Node Node Node] (java "java.lang.Object")))
 
 (deftrait call-types-pair []
-  (declmethod resolve-call-types [Node Node Node] (java "java.lang.Object")))
+  (declmethod resolve-call-types [Node Node Node] (java "java.lang.Object"))
+  (declmethod resolve-bind-types [Node Node Node] (java "java.lang.Object")))
 
 ;; Read `:local` vs `:call0` directly from `[:ident sym]`'s `:matches`.
 (deftrait d0-ident-kind [kind]
@@ -213,9 +222,12 @@
 (deftrait ident-kind-dispatch []
   (declmethod dispatch-ident [Node Node Node] (java "java.lang.Object")))
 
-;; Read desugared pipe AST directly from `[:pipe lhs rhs]`'s `:matches`.
+;; Read desugared pipe `[fn-id arg-list]` directly from `[:pipe lhs rhs]`'s `:matches`.
 (deftrait d0-pipe-desug [desug]
   (declmethod eval-pipe-node [Node] (java "java.lang.Object")))
+
+(deftrait pipe-desug-pair []
+  (declmethod eval-pipe-call [Node Node] (java "java.lang.Object")))
 
 ;; Core expression evaluation dispatch on AST shape.
 (deftrait expr-eval []
@@ -389,23 +401,23 @@
 
 (deftrait clos-wrapper []
   (declmethod build-clos-record [Node Node] (java "java.lang.Object"))
-  (declmethod call-clos-once [Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod call-clos-many [Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod call-clos-once [Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod call-clos-many [Node Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait lam-desc-ops []
   (declmethod build-lam-caps [Node] (java "java.lang.Object"))
-  (declmethod run-lam-once [Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod run-lam-many [Node Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod run-lam-once [Node Node Node Node (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod run-lam-many [Node Node Node Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait cap-syms-bind []
   (declmethod bind-cap-syms-owned [(java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod bind-cap-syms-ref [(java "java.lang.Object") Node (java "java.lang.Object")] (java "java.lang.Object")))
 
 (deftrait bind-stmts-runner []
-  (declmethod eval-bind-chain [Node Node Node Node] (java "java.lang.Object")))
+  (declmethod eval-bind-chain [Node Node] (java "java.lang.Object")))
 
 (deftrait bind-rest-dispatch []
-  (declmethod eval-bind-rest [Node Node] (java "java.lang.Object")))
+  (declmethod eval-bind-rest [Node Node Node] (java "java.lang.Object")))
 
 ;; ============================================================================
 ;; 2. Slot Counter & Entry Point Implementations
@@ -1103,7 +1115,9 @@
 
 (impl [pair concrete-ts] (d0-subst-list-node concrete-ts) pair
   (defmethod dispatch-call-with-types [fn-id rest raw-ret-pair tenv]
-    (eval-call-with-ret raw-ret-pair fn-id rest concrete-ts tenv)))
+    (eval-call-with-ret raw-ret-pair fn-id rest concrete-ts tenv))
+  (defmethod dispatch-bind-with-types [rhs binder-id raw-ret-pair tenv]
+    (unpack-bind-param-types concrete-ts rhs binder-id raw-ret-pair tenv)))
 
 (impl [sym] (ident-sym-extract) [:ident sym]
   (defmethod call-with-ident [rest arg-ts ret-t tenv]
@@ -1367,11 +1381,11 @@
 
 (impl [a r cap-ts clos] (invoke-target-dispatch) [:invoke-lam-once a r cap-ts clos]
   (defmethod run-invoke-target [f-val arg-val]
-    (call-clos-once clos a cap-ts f-val arg-val)))
+    (call-clos-once clos a r cap-ts f-val arg-val)))
 
 (impl [a r cap-ts clos] (invoke-target-dispatch) [:invoke-lam-many a r cap-ts clos]
   (defmethod run-invoke-target [f-val arg-val]
-    (call-clos-many clos a cap-ts f-val arg-val)))
+    (call-clos-many clos a r cap-ts f-val arg-val)))
 
 (impl [dkey callee-tenv pats pat-ts body ret-t] (invoke-target-dispatch)
       [:class-method dkey callee-tenv pats pat-ts body ret-t]
@@ -1382,51 +1396,51 @@
 (impl [lam saved-tenv] (clos-wrapper) [:clos lam saved-tenv]
   (defmethod build-clos-record [cap-ts cur-tenv]
     (build-lam-caps lam cap-ts))
-  (defmethod call-clos-once [arg-t cap-ts f-val arg-val]
-    (run-lam-once lam arg-t cap-ts saved-tenv f-val arg-val))
-  (defmethod call-clos-many [arg-t cap-ts f-ptr arg-val]
-    (run-lam-many lam arg-t cap-ts saved-tenv f-ptr arg-val)))
+  (defmethod call-clos-once [arg-t ret-t cap-ts f-val arg-val]
+    (run-lam-once lam arg-t ret-t cap-ts saved-tenv f-val arg-val))
+  (defmethod call-clos-many [arg-t ret-t cap-ts f-ptr arg-val]
+    (run-lam-many lam arg-t ret-t cap-ts saved-tenv f-ptr arg-val)))
 
 (impl [pat body cap-syms] (lam-desc-ops) [:lam-once pat body cap-syms]
   (defmethod build-lam-caps [cap-ts]
     (pack-opt-caps cap-ts cap-syms))
-  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
+  (defmethod run-lam-once [arg-t ret-t cap-ts saved-tenv f-val arg-val]
     (unpack-owned-caps cap-ts cap-syms f-val
       (bind-one-pat pat arg-t arg-val
-        (eval-e body saved-tenv))))
-  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
+        (eval-e-with-ret body ret-t saved-tenv))))
+  (defmethod run-lam-many [arg-t ret-t cap-ts saved-tenv f-ptr arg-val]
     (unpack-ref-caps cap-ts cap-syms f-ptr
       (bind-one-pat pat arg-t arg-val
-        (eval-e body saved-tenv)))))
+        (eval-e-with-ret body ret-t saved-tenv)))))
 
 (impl [pat body cap-syms] (lam-desc-ops) [:lam-many pat body cap-syms]
   (defmethod build-lam-caps [cap-ts]
     (pack-opt-caps cap-ts cap-syms))
-  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
+  (defmethod run-lam-once [arg-t ret-t cap-ts saved-tenv f-val arg-val]
     (unpack-owned-caps cap-ts cap-syms f-val
       (bind-one-pat pat arg-t arg-val
-        (eval-e body saved-tenv))))
-  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
+        (eval-e-with-ret body ret-t saved-tenv))))
+  (defmethod run-lam-many [arg-t ret-t cap-ts saved-tenv f-ptr arg-val]
     (unpack-ref-caps cap-ts cap-syms f-ptr
       (bind-one-pat pat arg-t arg-val
-        (eval-e body saved-tenv)))))
+        (eval-e-with-ret body ret-t saved-tenv)))))
 
 ;; Bind continuation lambda `[[:bind-lam pat rest cap-syms] binder-id]`
 (impl [blam binder-id] (lam-desc-ops) [blam binder-id]
   (defmethod build-lam-caps [cap-ts]
     (build-bind-lam-caps blam cap-ts))
-  (defmethod run-lam-once [arg-t cap-ts saved-tenv f-val arg-val]
-    (run-bind-lam-once blam binder-id arg-t cap-ts saved-tenv f-val arg-val))
-  (defmethod run-lam-many [arg-t cap-ts saved-tenv f-ptr arg-val]
-    (run-bind-lam-once blam binder-id arg-t cap-ts saved-tenv f-ptr arg-val)))
+  (defmethod run-lam-once [arg-t ret-t cap-ts saved-tenv f-val arg-val]
+    (run-bind-lam-once blam binder-id arg-t ret-t cap-ts saved-tenv f-val arg-val))
+  (defmethod run-lam-many [arg-t ret-t cap-ts saved-tenv f-ptr arg-val]
+    (run-bind-lam-once blam binder-id arg-t ret-t cap-ts saved-tenv f-ptr arg-val)))
 
 (impl [pat rest cap-syms] (bind-lam-ops) [:bind-lam pat rest cap-syms]
   (defmethod build-bind-lam-caps [cap-ts]
     (pack-opt-caps cap-ts cap-syms))
-  (defmethod run-bind-lam-once [binder-id arg-t cap-ts saved-tenv f-val arg-val]
+  (defmethod run-bind-lam-once [binder-id arg-t ret-t cap-ts saved-tenv f-val arg-val]
     (unpack-owned-caps cap-ts cap-syms f-val
       (bind-one-pat pat arg-t arg-val
-        (eval-bind-rest rest binder-id saved-tenv)))))
+        (eval-bind-rest rest binder-id ret-t saved-tenv)))))
 
 ;; Bind captured symbols (owned frees the closure record after extracting all captures!).
 (impl [] (cap-syms-bind) []
@@ -1451,16 +1465,22 @@
 
 ;; Bind block `binder << { p1 = e1; p2 = e2; body }`
 (impl [next more] (bind-rest-dispatch) [next & more]
-  (defmethod eval-bind-rest [binder-id tenv]
-    (eval-bind-chain next more binder-id tenv (node :need-ct))))
+  (defmethod eval-bind-rest [binder-id ret-t tenv]
+    (eval-bind-step-with-ret next binder-id ret-t tenv)))
+
+(impl [inp new-tenv] (d0-extend-tenv new-tenv) inp
+  (defmethod eval-in-extended-tenv [body]
+    (eval-e body new-tenv))
+  (defmethod eval-bind-in-extended-tenv [next binder-id]
+    (eval-bind-chain next binder-id new-tenv)))
 
 (impl [pat rhs] (bind-stmts-runner) [:bind_stmt pat rhs]
-  (defmethod eval-bind-chain [rest binder-id tenv ct]
-    (eval-bind-rhs-t rhs pat rest binder-id tenv ct)))
+  (defmethod eval-bind-chain [binder-id tenv]
+    (eval-bind-stmt-node this rhs binder-id tenv)))
 
 ;; Base case: final expression in `binder << { final }`!
 (impl [final] (bind-stmts-runner) final
-  (defmethod eval-bind-chain [rest binder-id tenv ct]
+  (defmethod eval-bind-chain [binder-id tenv]
     (eval-e final tenv)))
 
 ;; ============================================================================
@@ -1485,7 +1505,11 @@
   (defmethod eval-invoke-at [kind f-expr f-ct ret-ct tenv]
     (eval-invoke-with-at (node tenv raw-t) kind f-expr f-ct e ret-ct tenv))
   (defmethod eval-bind-rhs-t [pat rest binder-id tenv ct]
-    (eval-bind-with-rt (node tenv raw-t) pat e rest binder-id tenv ct)))
+    (eval-bind-with-rt (node tenv raw-t) pat e rest binder-id tenv ct))
+  (defmethod eval-e-with-ret [ret-t saved-tenv]
+    (eval-in-extended-tenv (node raw-t ret-t saved-tenv) e))
+  (defmethod eval-bind-step-with-ret [binder-id ret-t saved-tenv]
+    (eval-bind-in-extended-tenv (node raw-t ret-t saved-tenv) e binder-id)))
 
 (impl [pair ct] (d0-subst ct) pair
   (deftype SubstRunType (RunType ct))
@@ -1515,8 +1539,8 @@
     (let [fv (eval-e f-expr tenv)
           av (eval-e arg-expr tenv)]
       (dispatch-invoke-kind kind f-ct ct ret-ct fv av)))
-  (defmethod eval-bind-with-rt [pat rhs rest binder-id tenv step-ct]
-    (exec-bind-step (node binder-id ct pat rest tenv step-ct) rhs ct pat rest tenv step-ct)))
+  (defmethod eval-bind-with-rt [rhs binder-id p1 p2 tenv _unused]
+    (exec-bind-step (node binder-id p1 p2 ct) rhs p2 tenv)))
 
 (impl [] (invoke-kind-dispatch) :once
   (defmethod dispatch-invoke-kind [f-ct arg-ct ret-ct fv av]
@@ -1531,15 +1555,15 @@
     (exec-resolved-invoke (node :many inner-f arg-ct ret-ct) fv av)))
 
 ;; Execute one `bind_stmt`: resolve `binder(rhs, cont-closure)` via `d0-bind-step-info`!
-(impl [inp bind-info] (d0-bind-step-info bind-info) inp
-  (defmethod exec-bind-step [rhs rhs-t pat rest tenv step-ct]
-    (run-bind-step-pair bind-info rhs rhs-t pat rest tenv step-ct)))
-
-(impl [target lam-t] (bind-step-pair) [target lam-t]
-  (defmethod run-bind-step-pair [rhs rhs-t pat rest tenv step-ct]
+(impl [inp target] (d0-bind-step-info target) inp
+  (defmethod exec-bind-step [rhs lam-t tenv]
     (let [rv (eval-e rhs tenv)
           lv (build-lambda-val lam-t tenv)]
       (invoke-bind-target target rv lv))))
+
+(impl [p1 p2] (bind-step-pair) [p1 p2]
+  (defmethod unpack-bind-param-types [rhs binder-id raw-ret-pair tenv]
+    (eval-bind-with-rt raw-ret-pair rhs binder-id p1 p2 tenv tenv)))
 
 (impl [t1 f ret-t] (bind-target-invoke) [:builtin-let t1 f ret-t]
   (defmethod invoke-bind-target [rv lv]
@@ -1598,11 +1622,15 @@
 
 (impl [node call-ts] (d0-call-types call-ts) node
   (defmethod eval-call-node [fn-id rest tenv]
-    (resolve-call-types call-ts fn-id rest tenv)))
+    (resolve-call-types call-ts fn-id rest tenv))
+  (defmethod eval-bind-stmt-node [rhs binder-id tenv]
+    (resolve-bind-types call-ts rhs binder-id tenv)))
 
 (impl [raw-ps raw-ret] (call-types-pair) [raw-ps raw-ret]
   (defmethod resolve-call-types [fn-id rest tenv]
-    (dispatch-call-with-types (node tenv raw-ps) fn-id rest (node tenv raw-ret) tenv)))
+    (dispatch-call-with-types (node tenv raw-ps) fn-id rest (node tenv raw-ret) tenv))
+  (defmethod resolve-bind-types [rhs binder-id tenv]
+    (dispatch-bind-with-types (node tenv raw-ps) rhs binder-id (node tenv raw-ret) tenv)))
 
 ;; Unary & Binary Operators
 (impl [target] (expr-eval) [:ref_expr target]
@@ -1733,7 +1761,11 @@
 
 (impl [node desug] (d0-pipe-desug desug) node
   (defmethod eval-pipe-node [tenv]
-    (eval-e desug tenv)))
+    (eval-pipe-call desug node tenv)))
+
+(impl [fn-id arg-list] (pipe-desug-pair) [fn-id arg-list]
+  (defmethod eval-pipe-call [pipe-node tenv]
+    (eval-call-node pipe-node fn-id (node arg-list) tenv)))
 
 ;; Case Expression
 (impl [scrut branches] (expr-eval) [:case_expr scrut & branches]
@@ -1759,7 +1791,7 @@
 
 (impl [binder-id first rest] (expr-eval) [:bind_expr binder-id first & rest]
   (defmethod eval-ast [tenv ct]
-    (eval-bind-chain first rest binder-id tenv ct)))
+    (eval-bind-chain first binder-id tenv)))
 
 ;; ============================================================================
 ;; 11. Root Entry Points

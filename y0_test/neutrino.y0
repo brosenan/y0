@@ -2467,7 +2467,7 @@
      (emit-instance-rule cpred inst-gvars canon-head canon-aux canon-cs)
      (assert
       (check-instance-methods-packed method-info head-node class-ref))
-     (register-d0-inst-methods method-info cpred inst-gvars canon-head canon-aux))
+     (register-d0-inst-methods method-info cpred inst-gvars canon-head canon-aux canon-cs))
 
 ;; ## Function Declarations (`fn_decl`) and Definitions (`fn_def`)
 
@@ -3169,24 +3169,24 @@
 ;; Function / Constructor call `f(e1, e2, ...)`
 (all [fn-id rest-call t cs lin]
      (infer-expr-impl [:call_expr fn-id & rest-call] t cs lin) <-
-     (exist [args sig-ps call-cs arg-cs arg-lins]
-            (resolve-call-sig fn-id rest-call args sig-ps t call-cs)
+     (exist [args]
+            (unwrap-opt-arg-list rest-call args)
+            (infer-call-common ? fn-id args t cs lin)))
+
+(all [site fn-id args t cs lin]
+     (infer-call-common site fn-id args t cs lin) <-
+     (exist [sym arity sig-ps call-cs arg-cs arg-lins]
+            (= fn-id [:ident sym])
+            (length args arity)
+            (lookup-fn-sig sym arity sig-ps t call-cs)
             (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins)
             (decorate-fn-ref fn-id sig-ps t)
-            (d0-call-types ? [sig-ps t])
+            (d0-call-types site [sig-ps t])
             ;; Put `call-cs` BEFORE `arg-cs` so call-level functional dependencies
             ;; (like `let(1, x -> x + x)`) resolve lambda arg types before checking
             ;; constraints inside lambda bodies!
             (vec-concat call-cs arg-cs cs)
-            (= lin [:lin-step ? arg-lins])))
-
-(all [fn-id rest-call args sig-ps t call-cs]
-     (resolve-call-sig fn-id rest-call args sig-ps t call-cs) <-
-     (exist [sym arity]
-            (= fn-id [:ident sym])
-            (unwrap-opt-arg-list rest-call args)
-            (length args arity)
-            (lookup-fn-sig sym arity sig-ps t call-cs)))
+            (= lin [:lin-step site arg-lins])))
 
 (all [args sig-ps fn-id arg-cs arg-lins]
      (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins) <-
@@ -3384,27 +3384,26 @@
 ;; Pipeline syntactic sugar `a >> f(b)` and `a >> f`
 (all [lhs rhs t cs lin]
      (infer-expr-impl [:pipe lhs rhs] t cs lin) <-
-     (exist [desugared]
-            (desugar-pipe rhs lhs desugared)
-            (infer-expr desugared t cs lin)
-            (d0-pipe-desug ? desugared)))
+     (exist [fn-id args]
+            (desugar-pipe-parts rhs lhs fn-id args)
+            (infer-call-common ? fn-id args t cs lin)
+            (d0-pipe-desug ? [fn-id [:arg_list & args]])))
 
-(all [rhs lhs out]
-     (desugar-pipe rhs lhs out
-                   ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
-(all [inner lhs out]
-     (desugar-pipe [:expr inner] lhs out) <-
-     (desugar-pipe inner lhs out))
-(all [inner lhs out]
-     (desugar-pipe [:paren_expr inner] lhs out) <-
-     (desugar-pipe inner lhs out))
+(all [rhs lhs fn-id args]
+     (desugar-pipe-parts rhs lhs fn-id args
+                         ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
+(all [inner lhs fn-id args]
+     (desugar-pipe-parts [:expr inner] lhs fn-id args) <-
+     (desugar-pipe-parts inner lhs fn-id args))
+(all [inner lhs fn-id args]
+     (desugar-pipe-parts [:paren_expr inner] lhs fn-id args) <-
+     (desugar-pipe-parts inner lhs fn-id args))
 (all [fn-id lhs]
-     (desugar-pipe [:call_expr fn-id] lhs [:call_expr fn-id [:arg_list lhs]]))
+     (desugar-pipe-parts [:call_expr fn-id] lhs fn-id [lhs]))
 (all [fn-id args lhs]
-     (desugar-pipe [:call_expr fn-id [:arg_list & args]] lhs
-                   [:call_expr fn-id [:arg_list lhs & args]]))
+     (desugar-pipe-parts [:call_expr fn-id [:arg_list & args]] lhs fn-id [lhs & args]))
 (all [sym lhs]
-     (desugar-pipe [:ident sym] lhs [:call_expr [:ident sym] [:arg_list lhs]]))
+     (desugar-pipe-parts [:ident sym] lhs [:ident sym] [lhs]))
 
 ;; Bind syntactic sugar `binder << { p1 = e1; p2 = e2; body }`
 ;; Inferred directly (one recursion predicate per bind statement) so sequential
@@ -3456,24 +3455,25 @@
 (all [call-pack pat-t caps cap-ts blam pat-cs site bctx pvars body-pack cs lin]
      (finish-bind-step [call-pack pat-t caps cap-ts blam pat-cs]
                        site bctx pvars body-pack cs lin) <-
-     (finish-bind-call call-pack [pat-t cap-ts blam] bctx body-pack pat-cs cs)
+     (finish-bind-call call-pack [pat-t cap-ts blam] site bctx body-pack pat-cs cs)
      (finish-bind-lin call-pack site caps pvars body-pack lin))
 
-(all [call-pack lam-pack bctx body-pack pat-cs cs]
-     (finish-bind-call call-pack lam-pack bctx body-pack pat-cs cs ! "Invalid bind call" call-pack))
-(all [p1 p2 call-cs rhs-cs _rl lam-pack bctx body-pack pat-cs cs]
-     (finish-bind-call [p1 p2 call-cs rhs-cs _rl] lam-pack bctx body-pack pat-cs cs) <-
+(all [call-pack lam-pack site bctx body-pack pat-cs cs]
+     (finish-bind-call call-pack lam-pack site bctx body-pack pat-cs cs ! "Invalid bind call" call-pack))
+(all [p1 p2 call-cs rhs-cs _rl lam-pack site bctx body-pack pat-cs cs]
+     (finish-bind-call [p1 p2 call-cs rhs-cs _rl] lam-pack site bctx body-pack pat-cs cs) <-
      (exist [body-cs]
-            (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs)
+            (unify-bind-lambda lam-pack p1 p2 site bctx body-pack body-cs)
             (concat-four-cs call-cs rhs-cs pat-cs body-cs cs)))
 
-(all [p1 p2 lam-pack bctx body-pack body-cs]
-     (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs ! "Invalid bind lambda" lam-pack))
-(all [pat-t cap-ts blam p1 p2 binder-id _bs t body-t body-cs _bl]
-     (unify-bind-lambda [pat-t cap-ts blam] p1 p2 [binder-id _bs] [t body-t body-cs _bl] body-cs) <-
+(all [p1 p2 lam-pack site bctx body-pack body-cs]
+     (unify-bind-lambda lam-pack p1 p2 site bctx body-pack body-cs ! "Invalid bind lambda" lam-pack))
+(all [pat-t cap-ts blam p1 p2 site binder-id _bs t body-t body-cs _bl]
+     (unify-bind-lambda [pat-t cap-ts blam] p1 p2 site [binder-id _bs] [t body-t body-cs _bl] body-cs) <-
      (= p2 [neutrino.builtin/fn-once pat-t body-t cap-ts [blam binder-id]]
         ! "Type mismatch in bind expression: binder" binder-id "does not accept a continuation lambda")
-     (decorate-fn-ref binder-id [p1 p2] t))
+     (decorate-fn-ref binder-id [p1 p2] t)
+     (d0-call-types site [[p1 p2] t]))
 
 (all [c1 c2 c3 c4 cs]
      (concat-four-cs c1 c2 c3 c4 cs) <-
@@ -4211,11 +4211,11 @@
             (length targs ctor-arity)
             (symbolize cpred [ctor-str ctor-arity mname-str arity] dkey)))
 
-(all [minfo cpred inst-gvars canon-head canon-aux]
-     (register-d0-inst-methods minfo cpred inst-gvars canon-head canon-aux) =>)
-(all [_cp mdefs methods ictx cpred inst-gvars canon-head canon-aux]
-     (register-d0-inst-methods [:minfo _cp mdefs methods ictx] cpred inst-gvars canon-head canon-aux) =>
-     (register-d0-inst-loop mdefs methods [cpred inst-gvars canon-head canon-aux ictx]))
+(all [minfo cpred inst-gvars canon-head canon-aux canon-cs]
+     (register-d0-inst-methods minfo cpred inst-gvars canon-head canon-aux canon-cs) =>)
+(all [_cp mdefs methods ictx cpred inst-gvars canon-head canon-aux canon-cs]
+     (register-d0-inst-methods [:minfo _cp mdefs methods ictx] cpred inst-gvars canon-head canon-aux canon-cs) =>
+     (register-d0-inst-loop mdefs methods [cpred inst-gvars canon-head canon-aux canon-cs ictx]))
 
 (all [mdefs decls ctx] (register-d0-inst-loop mdefs decls ctx) =>)
 (all [mdef mdefs decl decls ctx pack]
@@ -4225,13 +4225,14 @@
      (register-d0-inst-loop mdefs decls ctx))
 
 (all [ctx mdef decl pack] (d0-prepare-inst-method ctx mdef decl pack ! "Invalid inst method" mdef))
-(all [cpred inst-gvars canon-head canon-aux self-v cparams _rh _ra _rcs
+(all [cpred inst-gvars canon-head canon-aux canon-cs self-v cparams _rh _ra _rcs
       _dn mrest decl-name decl-arity decl-ptypes decl-ret _dmcs extra-vars pack]
-     (d0-prepare-inst-method [cpred inst-gvars canon-head canon-aux [self-v cparams _rh _ra _rcs]]
+     (d0-prepare-inst-method [cpred inst-gvars canon-head canon-aux canon-cs [self-v cparams _rh _ra _rcs]]
                              [:method_def _dn & mrest]
                              [decl-name decl-arity decl-ptypes decl-ret _dmcs extra-vars]
                              pack) <-
-     (exist [pat-nodes body mname-str dkey inst-rigids extra-rigids all-vars all-rigids m-ptypes m-ret]
+     (exist [pat-nodes body mname-str dkey inst-rigids extra-rigids all-vars all-rigids
+             src-params dst-params m-ptypes m-ret]
             (parse-def-rest mrest pat-nodes body)
             (symbol-name decl-name mname-str)
             (d0-make-inst-dkey canon-head cpred mname-str decl-arity dkey)
@@ -4239,19 +4240,22 @@
             (gen-to-mrigid-syms extra-vars extra-rigids)
             (vec-concat inst-gvars extra-vars all-vars)
             (vec-concat inst-rigids extra-rigids all-rigids)
-            (replace-meta [self-v & cparams]
-                          [[self-v & cparams] decl-ptypes decl-ret]
-                          [[canon-head & canon-aux] m-ptypes m-ret])
-            (= pack [dkey all-vars canon-head canon-aux all-rigids m-ptypes m-ret pat-nodes body])))
+            (vec-concat [self-v] cparams src-params)
+            (vec-concat [canon-head] canon-aux dst-params)
+            (replace-meta src-params
+                          [src-params decl-ptypes decl-ret]
+                          [dst-params m-ptypes m-ret])
+            (= pack [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body])))
 
 (all [pack] (emit-d0-inst-method pack) =>)
-(all [dkey all-vars canon-head canon-aux all-rigids m-ptypes m-ret pat-nodes body]
-     (emit-d0-inst-method [dkey all-vars canon-head canon-aux all-rigids m-ptypes m-ret pat-nodes body]) =>
-     (with-meta [$dkey dkey $vars all-vars $head canon-head $aux canon-aux
+(all [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body]
+     (emit-d0-inst-method [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body]) =>
+     (with-meta [$dkey dkey $vars all-vars $head canon-head $aux canon-aux $cs canon-cs
                  $rigids all-rigids $ptypes m-ptypes $ret m-ret $pats pat-nodes $body body]
        (all $vars
             (d0-inst-method $dkey $head $aux
-                            [:ok $rigids $vars $ptypes $ret $pats $body]))))
+                            [:ok $rigids $vars $ptypes $ret $pats $body]) <-
+            (check-constraints $cs))))
 
 ;; ## Self-Tests
 ;;

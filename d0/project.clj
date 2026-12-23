@@ -12,6 +12,7 @@
                  [hiccup "2.0.0-RC3"]
                  [lambdaisland/deep-diff2 "2.14.235"]]
   :main d0.cli
+  :jvm-opts ["-Xss4m"]
   :uberjar-name "d0-compile.jar"
   :profiles {:dev {:dependencies [[midje "1.10.10"]]
                    :resource-paths ["../" "../y0_test/"]}

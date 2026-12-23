@@ -4,6 +4,7 @@
   Clojure subset -> textual LLVM IR -> native machine code binary."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [d0.compile-time :as ct]
             [d0.compiler :as compiler]
             [d0.llvm.codegen :as codegen]
@@ -20,24 +21,34 @@
       cwd
       (.getCanonicalFile (io/file cwd "..")))))
 
-(defn- evaluate-statements [ps statements is-main]
-  (binding [*skip-recoverable-assertions* (not is-main)]
-    (apply-statements statements ps {})))
+(defn- evaluate-statements [ps statements _is-main]
+  (apply-statements statements ps {}))
+
+(defn- resolve-neutrino-module [search-dirs mod-name]
+  (let [rel (str (clojure.string/replace mod-name "." "/") ".neut")]
+    (if-let [found (some (fn [d]
+                           (let [f (io/file d rel)]
+                             (when (.exists f) (.getAbsolutePath (.getCanonicalFile f)))))
+                         search-dirs)]
+      (ok found)
+      {:err ["Could not find path for module" mod-name]})))
 
 (defn- build-lang-map [extra-dirs]
   (let [d0-dir (io/file repo-root "d0")
         d0-conf (edn/read-string (slurp (io/file d0-dir "lang-conf.edn")))
         root-conf (edn/read-string (slurp (io/file repo-root "lang-conf.edn")))
         neut-conf (assoc (get root-conf "neutrino")
-                         :y0-modules ["neutrino" "neutrino-d0"])
+                         :y0-modules ["neutrino-d0"])
         merged (assoc d0-conf "neutrino" neut-conf)
         y0-dirs (into [(.getAbsolutePath d0-dir)
                        (.getAbsolutePath (io/file d0-dir "examples"))
                        (.getAbsolutePath (io/file repo-root "y0_test"))
                        (.getAbsolutePath (io/file d0-dir "examples" "neutrino-lang"))]
-                      extra-dirs)]
-    (binding [*y0-path* y0-dirs]
-      (language-map-from-config merged))))
+                      extra-dirs)
+        neut-search-dirs (into (vec extra-dirs) [(.getAbsolutePath (io/file "."))])
+        lmap (binding [*y0-path* y0-dirs]
+               (language-map-from-config merged))]
+    (update lmap "neutrino" assoc :resolve #(resolve-neutrino-module neut-search-dirs %))))
 
 (def ^:private d0-ps-cache
   (delay

@@ -215,18 +215,68 @@
 (all [idx arg-ts] (d0-resolve-uo-kind :yes idx arg-ts [:union-enum-ctor idx]))
 (all [idx arg-ts] (d0-resolve-uo-kind :no idx arg-ts [:union-data-ctor idx arg-ts]))
 
+;; Structural unification that ignores `[:clos lam tenv]` wrappers on concrete
+;; lambda types when matching callee return templates against caller return types.
+(all [a b]
+     (d0-unify-types a b) <-
+     (exist [ka kb]
+            (inspect a ka)
+            (inspect b kb)
+            (d0-unify-by-kind ka kb a b)))
+(all [ka kb a b] (d0-unify-by-kind ka kb a b) <- (= a b))
+(all [kb a b]
+     (d0-unify-by-kind :vector kb a b) <-
+     (d0-unify-vec-with-kb kb a b))
+(all [kb a b] (d0-unify-vec-with-kb kb a b) <- (= a b))
+(all [a b]
+     (d0-unify-vec-with-kb :vector a b) <-
+     (d0-unify-vec a b))
+(all [a b]
+     (d0-unify-vec a b) <-
+     (d0-unify-list a b))
+(all [a1 r1 c1 l1 a2 r2 c2 b-desc]
+     (d0-unify-vec [neutrino.builtin/fn-once a1 r1 c1 l1]
+                   [neutrino.builtin/fn-once a2 r2 c2 b-desc]) <-
+     (d0-unify-types a1 a2)
+     (d0-unify-types r1 r2)
+     (d0-unify-list c1 c2)
+     (d0-unify-lam-desc b-desc l1))
+(all [a1 r1 c1 l1 a2 r2 c2 b-desc]
+     (d0-unify-vec [neutrino.builtin/fn-many a1 r1 c1 l1]
+                   [neutrino.builtin/fn-many a2 r2 c2 b-desc]) <-
+     (d0-unify-types a1 a2)
+     (d0-unify-types r1 r2)
+     (d0-unify-list c1 c2)
+     (d0-unify-lam-desc b-desc l1))
+(all [x] (d0-strip-one-clos x x))
+(all [lam _tenv] (d0-strip-one-clos [:clos lam _tenv] lam))
+(all [a b]
+     (d0-unify-lam-desc a b) <-
+     (exist [a' b']
+            (d0-strip-one-clos a a')
+            (d0-strip-one-clos b b')
+            (= a' b')))
+(all [xs ys] (d0-unify-list xs ys ! "Type list mismatch" xs ys))
+(all [x xs y ys]
+     (d0-unify-list [x & xs] [y & ys]) <-
+     (d0-unify-types x y)
+     (d0-unify-list xs ys))
+(fact (d0-unify-list [] []))
+
 (all [meta-val key sym arity arg-ts ret-t target]
      (d0-resolve-call-meta meta-val key sym arity arg-ts ret-t target ! "Invalid fn meta" meta-val))
 (all [gvars ptypes ret pat-nodes body key sym arity arg-ts ret-t callee-tenv]
      (d0-resolve-call-meta [:user-fn gvars ptypes ret pat-nodes body]
                            key sym arity arg-ts ret-t
                            [:user-fn key callee-tenv pat-nodes arg-ts body ret-t]) <-
-     (exist [fresh-vars inst-ptypes inst-ret rigids]
+     (exist [fresh-vars inst-ptypes inst-ret rigids tenv1 tenv2]
             (replace-meta gvars [gvars ptypes ret] [fresh-vars inst-ptypes inst-ret])
-            (= inst-ptypes arg-ts)
-            (= inst-ret ret-t)
+            (d0-unify-list inst-ptypes arg-ts)
+            (d0-unify-types inst-ret ret-t)
             (gen-to-rigid-syms gvars rigids)
-            (d0-zip-tenv rigids fresh-vars callee-tenv)))
+            (d0-zip-tenv rigids fresh-vars tenv1)
+            (d0-zip-tenv gvars fresh-vars tenv2)
+            (vec-concat tenv1 tenv2 callee-tenv)))
 (all [cpred mname-str _a gself gcparams ptypes ret extra key sym arity arg-ts ret-t target]
      (d0-resolve-call-meta [:class-method cpred mname-str _a gself gcparams ptypes ret extra]
                            key sym arity arg-ts ret-t target) <-
@@ -236,8 +286,8 @@
             (replace-meta all-vs
                           [all-vs gself gcparams ptypes ret]
                           [fresh-vs recv-t aux-ts inst-ps inst-r])
-            (= inst-ps arg-ts)
-            (= inst-r ret-t)
+            (d0-unify-list inst-ps arg-ts)
+            (d0-unify-types inst-r ret-t)
             (d0-lookup-inst-method cpred recv-t mname-str arity arg-ts ret-t target)))
 (all [key sym arity arg-ts ret-t target]
      (d0-resolve-call-meta :none key sym arity arg-ts ret-t target) <-
@@ -260,8 +310,8 @@
      (d0-unpack-inst-method [:ok rigids concrete-vars m-ptypes m-ret pats body]
                             dkey recv-t arg-ts ret-t
                             [:class-method dkey callee-tenv pats arg-ts body ret-t]) <-
-     (= m-ptypes arg-ts)
-     (= m-ret ret-t)
+     (d0-unify-list m-ptypes arg-ts)
+     (d0-unify-types m-ret ret-t)
      (d0-zip-tenv rigids concrete-vars callee-tenv))
 
 ;; Built-in function / constructor resolution.
@@ -424,13 +474,60 @@
      (d0-plus-dispatch t shape) <-
      (d0-type-shape t shape))
 
-;; Resolve one `bind_stmt` step (`binder << { pat = rhs; rest... }`) to
-;; `[binder-target rhs-t lam-t]` so `neutrino.d0` can construct the continuation
-;; closure and call `binder(rhs, cont)`.
-(all [input info] (d0-bind-step-info input info ! "Invalid bind step" input))
-(all [binder-id rhs-t pat rest tenv step-ct target lam-t]
-     (d0-bind-step-info [binder-id rhs-t pat rest tenv step-ct] [target lam-t]) <-
-     (exist [binder-sym pat-t body-t cap-ts blam]
+;; Extend `saved-tenv` by structurally matching a raw AST type (containing
+;; `neutrino.gen/*` / `neutrino.rigid/*` symbols) against a concrete type.
+(all [input out] (d0-extend-tenv input out ! "Invalid extend-tenv input" input))
+(all [raw conc saved-tenv out]
+     (d0-extend-tenv [raw conc saved-tenv] out) <-
+     (d0-match-tenv raw conc saved-tenv out))
+
+(all [raw conc acc out]
+     (d0-match-tenv raw conc acc out) <-
+     (exist [kr kc]
+            (inspect raw kr)
+            (inspect conc kc)
+            (d0-match-tenv-kind kr kc raw conc acc out)))
+
+(all [kr kc raw conc acc] (d0-match-tenv-kind kr kc raw conc acc acc))
+(all [kc sym conc acc]
+     (d0-match-tenv-kind :symbol kc sym conc acc [[sym conc] & acc]))
+(all [kc raw conc acc out]
+     (d0-match-tenv-kind :vector kc raw conc acc out) <-
+     (d0-match-tenv-vec-kc kc raw conc acc out))
+
+(all [kc raw conc acc] (d0-match-tenv-vec-kc kc raw conc acc acc))
+(all [raw conc acc out]
+     (d0-match-tenv-vec-kc :vector raw conc acc out) <-
+     (d0-match-tenv-vec raw conc acc out))
+
+(all [raw conc acc out]
+     (d0-match-tenv-vec raw conc acc out) <-
+     (d0-match-tenv-list raw conc acc out))
+(all [a1 r1 c1 _l1 a2 r2 c2 _l2 acc o1 o2 out]
+     (d0-match-tenv-vec [neutrino.builtin/fn-once a1 r1 c1 _l1]
+                        [neutrino.builtin/fn-once a2 r2 c2 _l2] acc out) <-
+     (d0-match-tenv a1 a2 acc o1)
+     (d0-match-tenv r1 r2 o1 o2)
+     (d0-match-tenv-list c1 c2 o2 out))
+(all [a1 r1 c1 _l1 a2 r2 c2 _l2 acc o1 o2 out]
+     (d0-match-tenv-vec [neutrino.builtin/fn-many a1 r1 c1 _l1]
+                        [neutrino.builtin/fn-many a2 r2 c2 _l2] acc out) <-
+     (d0-match-tenv a1 a2 acc o1)
+     (d0-match-tenv r1 r2 o1 o2)
+     (d0-match-tenv-list c1 c2 o2 out))
+
+(all [xs ys acc] (d0-match-tenv-list xs ys acc acc))
+(all [x xs y ys acc mid out]
+     (d0-match-tenv-list [x & xs] [y & ys] acc out) <-
+     (d0-match-tenv x y acc mid)
+     (d0-match-tenv-list xs ys mid out))
+(all [acc] (d0-match-tenv-list [] [] acc acc))
+
+;; Resolve one `bind_stmt` step (`binder << { pat = rhs; rest... }`) given
+;; concrete `[binder-id p1 p2 step-ct]` -> binder call target.
+(all [input target] (d0-bind-step-info input target ! "Invalid bind step" input))
+(all [binder-id p1 p2 step-ct target]
+     (d0-bind-step-info [binder-id p1 p2 step-ct] target) <-
+     (exist [binder-sym]
             (= binder-id [:ident binder-sym])
-            (= lam-t [neutrino.builtin/fn-once pat-t body-t cap-ts [:clos [blam binder-id] tenv]])
-            (d0-resolve-call [binder-sym [rhs-t lam-t] step-ct] target)))
+            (d0-resolve-call [binder-sym [p1 p2] step-ct] target)))
