@@ -26,6 +26,7 @@
   * [Lambda Free-Variable-Capture-Analysis](#lambda-free-variable-capture-analysis)
   * [Expressions & Type Inference (`infer-expr`)](#expressions-&-type-inference-(`infer-expr`))
   * [Linear Type and Borrow Checker](#linear-type-and-borrow-checker)
+  * [D0 Compilation Hooks](#d0-compilation-hooks)
   * [Self-Tests](#self-tests)
 ```clojure
 (ns neutrino
@@ -105,6 +106,17 @@ metadata to AST symbol leaves for the `"neutrino"` stylesheet in `lang-conf.edn`
      (sym-def-site s))
 
 (all [node t] (expr-type node t))
+(all [node t] (d0-expr-t node t))
+(all [node info] (d0-call-types node info))
+(all [node kind] (d0-ident-kind node kind))
+(all [node desug] (d0-pipe-desug node desug))
+
+(all [k] (d0-meta k :none))
+(on-conflict [k _v] (d0-meta k _v)
+  ! "Internal error: duplicate d0-meta for" k)
+(all [dkey head aux] (d0-inst-method dkey head aux :none))
+(on-conflict [dkey _head _aux _res] (d0-inst-method dkey _head _aux _res)
+  ! "Internal error: duplicate d0-inst-method for" dkey)
 
 ```
 ## Utilities & Symbol Helpers
@@ -332,14 +344,14 @@ Format a canonical type `t` as a clean metadata-free symbol (for error messages)
             (symbol-name head hn)
             (fmt-type-strs args arg-strs)
             (symbolize "neutrino.fmt" [hn & arg-strs] sym)))
-(all [a r caps sym]
-     (fmt-type-vec neutrino.builtin/fn-once [a r caps] sym) <-
+(all [a r caps _lam sym]
+     (fmt-type-vec neutrino.builtin/fn-once [a r caps _lam] sym) <-
      (exist [as rs]
             (fmt-type-str a as)
             (fmt-type-str r rs)
             (symbolize "neutrino.fmt" ["fn-once" as rs] sym)))
-(all [a r caps sym]
-     (fmt-type-vec neutrino.builtin/fn-many [a r caps] sym) <-
+(all [a r caps _lam sym]
+     (fmt-type-vec neutrino.builtin/fn-many [a r caps _lam] sym) <-
      (exist [as rs]
             (fmt-type-str a as)
             (fmt-type-str r rs)
@@ -536,7 +548,17 @@ for undeclared monomorphic function parameters).
                              ". Please provide an explicit declaration."))
 (all [elems param-node]
      (check-ground-type-kind :vector elems param-node) <-
+     (check-ground-types-vec elems param-node))
+
+(all [elems param-node]
+     (check-ground-types-vec elems param-node) <-
      (check-ground-types elems param-node))
+(all [a r caps _lam param-node]
+     (check-ground-types-vec [neutrino.builtin/fn-once a r caps _lam] param-node) <-
+     (check-ground-types [a r caps] param-node))
+(all [a r caps _lam param-node]
+     (check-ground-types-vec [neutrino.builtin/fn-many a r caps _lam] param-node) <-
+     (check-ground-types [a r caps] param-node))
 
 (all [ts param-node] (check-ground-types ts param-node ! "Invalid type vector" ts))
 (all [t ts param-node]
@@ -564,7 +586,17 @@ type has polymorphic/phantom type variables like `empty = []` or `prompt`).
      (= t sym))
 (all [elems n-in n-out vars-in vars-out]
      (generalize-type-kind :vector elems n-in n-out vars-in vars-out) <-
+     (generalize-type-head elems n-in n-out vars-in vars-out))
+
+(all [elems n-in n-out vars-in vars-out]
+     (generalize-type-head elems n-in n-out vars-in vars-out) <-
      (generalize-type-vec elems n-in n-out vars-in vars-out))
+(all [a r caps _lam n-in n-out vars-in vars-out]
+     (generalize-type-head [neutrino.builtin/fn-once a r caps _lam] n-in n-out vars-in vars-out) <-
+     (generalize-type-vec [a r caps] n-in n-out vars-in vars-out))
+(all [a r caps _lam n-in n-out vars-in vars-out]
+     (generalize-type-head [neutrino.builtin/fn-many a r caps _lam] n-in n-out vars-in vars-out) <-
+     (generalize-type-vec [a r caps] n-in n-out vars-in vars-out))
 
 (all [ts n-in n-out vars-in vars-out]
      (generalize-type-vec ts n-in n-out vars-in vars-out ! "Invalid type vec" ts))
@@ -639,11 +671,11 @@ Class predicate for `basic_type` (cannot be instantiated by user `instance`).
 (all [t]
      (neutrino.cls/delete [neutrino.builtin/result t] []) <-
      (check-opt neutrino.cls/delete t))
-(all [a r caps]
-     (neutrino.cls/delete [neutrino.builtin/fn-once a r caps] []) <-
+(all [a r caps _lam]
+     (neutrino.cls/delete [neutrino.builtin/fn-once a r caps _lam] []) <-
      (all-cls-delete caps))
-(all [a r caps]
-     (neutrino.cls/delete [neutrino.builtin/fn-many a r caps] []) <-
+(all [a r caps _lam]
+     (neutrino.cls/delete [neutrino.builtin/fn-many a r caps _lam] []) <-
      (all-cls-delete caps))
 
 (all [ts] (all-cls-delete ts ! "Invalid type list for delete:" ts))
@@ -761,8 +793,8 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
             (= :no :yes ! "Type" ts "is not an instance of class (A -> R)")))
 (on-conflict [t _aux] (neutrino.cls/fn-once t _aux)
   ! "Conflicting instance for type" t "of class (A -> R) . Previous instance:" ?prev)
-(all [a r caps]
-     (neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps] [a r]))
+(all [a r caps _lam]
+     (neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps _lam] [a r]))
 
 (all [t aux]
      (neutrino.cls/fn-many t aux) <-
@@ -771,8 +803,8 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
             (= :no :yes ! "Type" ts "is not an instance of class (A ~> R)")))
 (on-conflict [t _aux] (neutrino.cls/fn-many t _aux)
   ! "Conflicting instance for type" t "of class (A ~> R) . Previous instance:" ?prev)
-(all [a r caps]
-     (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps] [a r]))
+(all [a r caps _lam]
+     (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] [a r]))
 
 ```
 ### Class Registry (`class-info`)
@@ -1310,6 +1342,8 @@ Built-in union & struct definitions.
 (fact (union-opt neutrino.builtin/error-1 neutrino.builtin/result [neutrino.gen/T] [[neutrino.builtin/string]] 1))
 
 (fact (struct-ctor neutrino.builtin/void-0 neutrino.builtin/void [] []))
+(fact (d0-meta neutrino.builtin/void [:struct [] []]))
+(fact (d0-meta neutrino.builtin/io [:struct [] []]))
 
 ```
 Lookup helper for union options (checks user-defined first, then built-in name).
@@ -1694,7 +1728,10 @@ Export helper for `fn-sig` (works cleanly across arity-overloaded functions).
      (fact (fn-defined key'))
      (all [ps ret cs]
           (fn-sig key' ps ret cs) <-
-          (fn-sig key ps ret cs)))
+          (fn-sig key ps ret cs))
+     (all [v]
+          (d0-meta key' v) <-
+          (d0-meta key v)))
 
 ```
 ## Top-Level `struct` and `union` Definitions
@@ -1805,6 +1842,7 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
      (register-struct-ctor [name ctor-sym gtparams field-arity fields ctor-key result-t del-res]) =>
      (fact (has-user-struct-ctor ctor-key :yes))
      (fact (struct-ctor ctor-key name gtparams fields))
+     (fact (d0-meta name [:struct gtparams fields]))
      (fact (has-fn-sig ctor-key :yes))
      (fact (fn-defined ctor-key))
      (register-sym-def-site ctor-sym)
@@ -2184,8 +2222,8 @@ Register each method of a class as a polymorphic `fn-sig` (and export if ident).
      (register-class-methods ms head-cs))
 
 (all [m head-cs] (register-one-class-method m head-cs) =>)
-(all [mname mnode arity ptypes ret mcs all-vars _extra head-cs mkey full-cs is-id]
-     (register-one-class-method [mname mnode arity ptypes ret mcs all-vars _extra] head-cs) =>
+(all [mname mnode arity ptypes ret mcs all-vars extra head-cs mkey full-cs is-id]
+     (register-one-class-method [mname mnode arity ptypes ret mcs all-vars extra] head-cs) =>
      (assert!
       (exist []
              (make-fn-key mname arity mkey)
@@ -2196,6 +2234,7 @@ Register each method of a class as a polymorphic `fn-sig` (and export if ident).
      (maybe-register-sym-def-site is-id mname)
      (with-meta [$vars all-vars $key mkey $ptypes ptypes $ret ret $cs full-cs]
        (all $vars (fn-sig $key $ptypes $ret $cs)))
+     (register-d0-class-method head-cs mkey mname arity ptypes ret extra)
      (maybe-export-method is-id mname arity))
 
 (all [is-id mname arity] (maybe-export-method is-id mname arity) =>)
@@ -2649,7 +2688,8 @@ can invoke themselves recursively!
                             method-info))
      (emit-instance-rule cpred inst-gvars canon-head canon-aux canon-cs)
      (assert
-      (check-instance-methods-packed method-info head-node class-ref)))
+      (check-instance-methods-packed method-info head-node class-ref))
+     (register-d0-inst-methods method-info cpred inst-gvars canon-head canon-aux canon-cs))
 
 ```
 ## Function Declarations (`fn_decl`) and Definitions (`fn_def`)
@@ -2772,7 +2812,8 @@ rigidify all type vars, assume its constraints, and check the body!
 
 (all [fname-node fname fn-key arity is-id pat-nodes body]
      (handle-fn-def :yes fname-node fname fn-key arity is-id pat-nodes body) =>
-     (assert (check-declared-fn fname-node fn-key pat-nodes body)))
+     (assert (check-declared-fn fname-node fn-key pat-nodes body))
+     (register-d0-declared-fn fn-key pat-nodes body))
 
 ```
 Case 2: Undeclared function — infer parameter types and return type!
@@ -2793,6 +2834,7 @@ Case 2: Undeclared function — infer parameter types and return type!
      (handle-fn-def :no fname-node fname fn-key arity is-id pat-nodes body) =>
      (assert (infer-undeclared-fn fname-node pat-nodes body ptypes ret-t gen-vars))
      (fact (has-fn-sig fn-key :yes))
+     (fact (d0-meta fn-key [:user-fn gen-vars ptypes ret-t pat-nodes body]))
      (maybe-register-sym-def-site is-id fname)
      (with-meta [$vars gen-vars $key fn-key $ptypes ptypes $ret ret-t]
        (all $vars (fn-sig $key $ptypes $ret [])))
@@ -3353,69 +3395,83 @@ Scoped sub-expressions in free-var collector (`lambda`, `case`, `bind_expr`)
      (extract-cap-types caps rest))
 (fact (extract-cap-types [] []))
 
+(all [caps syms] (extract-cap-syms caps syms ! "Invalid captures" caps))
+(all [v _t caps rest]
+     (extract-cap-syms [[v _t] & caps] [v & rest]) <-
+     (extract-cap-syms caps rest))
+(fact (extract-cap-syms [] []))
+
 ```
 ## Expressions & Type Inference (`infer-expr`)
 
 ```clojure
-(all [expr t cs lin] (infer-expr expr t cs lin ! "Invalid expression" expr))
+(all [expr t cs lin]
+     (infer-expr expr t cs lin) <-
+     (infer-expr-impl expr t cs lin)
+     (d0-expr-t expr t))
+
+(all [expr t cs lin] (infer-expr-impl expr t cs lin ! "Invalid expression" expr))
 
 (all [inner t cs lin]
-     (infer-expr [:expr inner] t cs lin) <-
+     (infer-expr-impl [:expr inner] t cs lin) <-
      (exist [ft]
             (infer-expr inner t cs lin)
             (fmt-type t ft)
             (expr-type ? ft)))
 
 (all [inner t cs lin]
-     (infer-expr [:paren_expr inner] t cs lin) <-
+     (infer-expr-impl [:paren_expr inner] t cs lin) <-
      (infer-expr inner t cs lin))
 
 ```
 Literals
 ```clojure
-(all [n] (infer-expr [:int n] [neutrino.builtin/int64] [] [:lin-lit]))
-(all [f] (infer-expr [:float f] [neutrino.builtin/float64] [] [:lin-lit]))
-(all [s] (infer-expr [:string s] [neutrino.builtin/string] [] [:lin-lit]))
+(all [n] (infer-expr-impl [:int n] [neutrino.builtin/int64] [] [:lin-lit]))
+(all [f] (infer-expr-impl [:float f] [neutrino.builtin/float64] [] [:lin-lit]))
+(all [s] (infer-expr-impl [:string s] [neutrino.builtin/string] [] [:lin-lit]))
 
 ```
 Identifier: local variable or 0-arity function / constructor.
 ```clojure
 (all [sym t cs lin]
-     (infer-expr [:ident sym] t cs lin) <-
+     (infer-expr-impl [:ident sym] t cs lin) <-
      (exist [loc]
             (is-local-var sym loc)
             (infer-ident loc ? sym t cs lin)))
 
 (all [loc node sym t cs lin] (infer-ident loc node sym t cs lin ! "Invalid loc" loc))
 (all [vt node sym]
-     (infer-ident [:yes vt] node sym vt [] [:lin-var node sym vt]))
+     (infer-ident [:yes vt] node sym vt [] [:lin-var node sym vt]) <-
+     (d0-ident-kind node :local))
 (all [node sym t cs]
      (infer-ident :no node sym t cs [:lin-lit]) <-
      (lookup-fn-sig sym 0 [] t cs)
-     (decorate-fn-ref node [] t))
+     (decorate-fn-ref node [] t)
+     (d0-ident-kind node :call0))
 
 ```
 Function / Constructor call `f(e1, e2, ...)`
 ```clojure
 (all [fn-id rest-call t cs lin]
-     (infer-expr [:call_expr fn-id & rest-call] t cs lin) <-
-     (exist [args sig-ps call-cs arg-cs arg-lins]
-            (resolve-call-sig fn-id rest-call args sig-ps t call-cs)
+     (infer-expr-impl [:call_expr fn-id & rest-call] t cs lin) <-
+     (exist [args]
+            (unwrap-opt-arg-list rest-call args)
+            (infer-call-common ? fn-id args t cs lin)))
+
+(all [site fn-id args t cs lin]
+     (infer-call-common site fn-id args t cs lin) <-
+     (exist [sym arity sig-ps call-cs arg-cs arg-lins]
+            (= fn-id [:ident sym])
+            (length args arity)
+            (lookup-fn-sig sym arity sig-ps t call-cs)
             (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins)
             (decorate-fn-ref fn-id sig-ps t)
+            (d0-call-types site [sig-ps t])
             ;; Put `call-cs` BEFORE `arg-cs` so call-level functional dependencies
             ;; (like `let(1, x -> x + x)`) resolve lambda arg types before checking
             ;; constraints inside lambda bodies!
             (vec-concat call-cs arg-cs cs)
-            (= lin [:lin-step ? arg-lins])))
-
-(all [fn-id rest-call args sig-ps t call-cs]
-     (resolve-call-sig fn-id rest-call args sig-ps t call-cs) <-
-     (exist [sym arity]
-            (= fn-id [:ident sym])
-            (unwrap-opt-arg-list rest-call args)
-            (length args arity)
-            (lookup-fn-sig sym arity sig-ps t call-cs)))
+            (= lin [:lin-step site arg-lins])))
 
 (all [args sig-ps fn-id arg-cs arg-lins]
      (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins) <-
@@ -3448,7 +3504,7 @@ Function / Constructor call `f(e1, e2, ...)`
 References `&x` and Dereferencing `*e`
 ```clojure
 (all [target t cs lin]
-     (infer-expr [:ref_expr target] [neutrino.builtin/ref t] cs lin) <-
+     (infer-expr-impl [:ref_expr target] [neutrino.builtin/ref t] cs lin) <-
      (infer-ref-target target ? t cs lin))
 
 (all [target whole t cs lin]
@@ -3468,7 +3524,7 @@ References `&x` and Dereferencing `*e`
             (= lin [:lin-ref ? sym t])))
 
 (all [e t ecs elin]
-     (infer-expr [:deref_expr e] t [[neutrino.cls/basic_type t []] & ecs] [:lin-deref elin]) <-
+     (infer-expr-impl [:deref_expr e] t [[neutrino.cls/basic_type t []] & ecs] [:lin-deref elin]) <-
      (exist [et fet]
             (infer-expr e et ecs elin)
             (fmt-type et fet)
@@ -3479,13 +3535,13 @@ References `&x` and Dereferencing `*e`
 Unary `-` and `not`
 ```clojure
 (all [e t ecs lin]
-     (infer-expr [:neg_expr e] t [[neutrino.cls/minus t []] & ecs] lin) <-
+     (infer-expr-impl [:neg_expr e] t [[neutrino.cls/minus t []] & ecs] lin) <-
      (exist [elin]
             (infer-expr e t ecs elin)
             (= lin [:lin-step ? [elin]])))
 
 (all [e ecs lin]
-     (infer-expr [:not_expr e] [neutrino.builtin/bool] ecs lin) <-
+     (infer-expr-impl [:not_expr e] [neutrino.builtin/bool] ecs lin) <-
      (exist [et elin]
             (infer-expr e et ecs elin)
             (expect-bool et e)
@@ -3495,7 +3551,7 @@ Unary `-` and `not`
 Explicit deletion `e1 del e2`
 ```clojure
 (all [a b ta tb rest-cs lin]
-     (infer-expr [:del_op a b] ta [[neutrino.cls/delete tb []] & rest-cs] lin) <-
+     (infer-expr-impl [:del_op a b] ta [[neutrino.cls/delete tb []] & rest-cs] lin) <-
      (exist [csa csb la lb]
             (infer-expr a ta csa la)
             (infer-expr b tb csb lb)
@@ -3506,7 +3562,7 @@ Explicit deletion `e1 del e2`
 Logical operators `||` and `&&`
 ```clojure
 (all [a b cs lin]
-     (infer-expr [:log_or a b] [neutrino.builtin/bool] cs lin) <-
+     (infer-expr-impl [:log_or a b] [neutrino.builtin/bool] cs lin) <-
      (exist [ta tb csa csb la lb]
             (infer-expr a ta csa la)
             (expect-bool ta a)
@@ -3516,7 +3572,7 @@ Logical operators `||` and `&&`
             (= lin [:lin-step ? [la lb]])))
 
 (all [a b cs lin]
-     (infer-expr [:log_and a b] [neutrino.builtin/bool] cs lin) <-
+     (infer-expr-impl [:log_and a b] [neutrino.builtin/bool] cs lin) <-
      (exist [ta tb csa csb la lb]
             (infer-expr a ta csa la)
             (expect-bool ta a)
@@ -3536,12 +3592,12 @@ Equality & Relational operators (`==`, `!=`, `<`, `<=`, `>`, `>=`)
             (expect-type tb ta b)
             (vec-concat csa csb rest-cs)))
 
-(all [a b cs lin] (infer-expr [:eq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
-(all [a b cs lin] (infer-expr [:neq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
-(all [a b cs lin] (infer-expr [:lt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
-(all [a b cs lin] (infer-expr [:le a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
-(all [a b cs lin] (infer-expr [:gt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
-(all [a b cs lin] (infer-expr [:ge a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr-impl [:eq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
+(all [a b cs lin] (infer-expr-impl [:neq a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/eq cs lin))
+(all [a b cs lin] (infer-expr-impl [:lt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr-impl [:le a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr-impl [:gt a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
+(all [a b cs lin] (infer-expr-impl [:ge a b] [neutrino.builtin/bool] cs lin) <- (infer-rel-op ? a b neutrino.cls/ord cs lin))
 
 ```
 Arithmetic operators (`+`, `-`, `*`, `/`)
@@ -3554,18 +3610,18 @@ Arithmetic operators (`+`, `-`, `*`, `/`)
             (expect-type tb ta b)
             (vec-concat csa csb rest-cs)))
 
-(all [a b ta cs lin] (infer-expr [:add a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/plus ta cs lin))
-(all [a b ta cs lin] (infer-expr [:sub a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/minus ta cs lin))
-(all [a b ta cs lin] (infer-expr [:mul a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/times ta cs lin))
-(all [a b ta cs lin] (infer-expr [:div a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/div ta cs lin))
+(all [a b ta cs lin] (infer-expr-impl [:add a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/plus ta cs lin))
+(all [a b ta cs lin] (infer-expr-impl [:sub a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/minus ta cs lin))
+(all [a b ta cs lin] (infer-expr-impl [:mul a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/times ta cs lin))
+(all [a b ta cs lin] (infer-expr-impl [:div a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/div ta cs lin))
 
 ```
 Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
 ```clojure
 (all [f-expr arg-expr ret ft arg-t rest-cs lin]
-     (infer-expr [:invoke_once f-expr arg-expr] ret
-                 [[neutrino.cls/fn-once ft [arg-t ret]] & rest-cs]
-                 lin) <-
+     (infer-expr-impl [:invoke_once f-expr arg-expr] ret
+                      [[neutrino.cls/fn-once ft [arg-t ret]] & rest-cs]
+                      lin) <-
      (exist [fcs acs flin alin]
             (infer-expr f-expr ft fcs flin)
             (infer-expr arg-expr arg-t acs alin)
@@ -3580,9 +3636,9 @@ Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
                ! "Invoke-many [] requires a reference to a callable, found" f-expr "of type" fft)))
 
 (all [f-expr arg-expr ret f-inner arg-t rest-cs lin]
-     (infer-expr [:invoke_many f-expr arg-expr] ret
-                 [[neutrino.cls/fn-many f-inner [arg-t ret]] & rest-cs]
-                 lin) <-
+     (infer-expr-impl [:invoke_many f-expr arg-expr] ret
+                      [[neutrino.cls/fn-many f-inner [arg-t ret]] & rest-cs]
+                      lin) <-
      (exist [ft fcs acs flin alin]
             (infer-expr f-expr ft fcs flin)
             (expect-ref-callable ft f-inner f-expr)
@@ -3593,10 +3649,10 @@ Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
 ```
 Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
 ```clojure
-(all [t] (infer-expr [:list_empty] [neutrino.builtin/list t] [] [:lin-lit]))
+(all [t] (infer-expr-impl [:list_empty] [neutrino.builtin/list t] [] [:lin-lit]))
 
 (all [h t-expr elem-t cs lin]
-     (infer-expr [:list_cons h t-expr] [neutrino.builtin/list elem-t] cs lin) <-
+     (infer-expr-impl [:list_cons h t-expr] [neutrino.builtin/list elem-t] cs lin) <-
      (exist [tail-t fe ft csh cst lh lt]
             (infer-expr h elem-t csh lh)
             (infer-expr t-expr tail-t cst lt)
@@ -3609,7 +3665,7 @@ Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
             (= lin [:lin-step ? [lh lt]])))
 
 (all [elems t cs lin]
-     (infer-expr [:list_lit & elems] t cs lin) <-
+     (infer-expr-impl [:list_lit & elems] t cs lin) <-
      (exist [desugared]
             (desugar-list-lit elems desugared)
             (infer-expr desugared t cs lin)))
@@ -3621,7 +3677,7 @@ Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
 (fact (desugar-list-lit [] [:list_empty]))
 
 (all [elems ts cs lin]
-     (infer-expr [:tuple_expr & elems] [neutrino.builtin/tuple & ts] cs lin) <-
+     (infer-expr-impl [:tuple_expr & elems] [neutrino.builtin/tuple & ts] cs lin) <-
      (exist [lins]
             (infer-expr-list elems ts cs lins)
             (= lin [:lin-step ? lins])))
@@ -3630,27 +3686,27 @@ Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
 Pipeline syntactic sugar `a >> f(b)` and `a >> f`
 ```clojure
 (all [lhs rhs t cs lin]
-     (infer-expr [:pipe lhs rhs] t cs lin) <-
-     (exist [desugared]
-            (desugar-pipe rhs lhs desugared)
-            (infer-expr desugared t cs lin)))
+     (infer-expr-impl [:pipe lhs rhs] t cs lin) <-
+     (exist [fn-id args]
+            (desugar-pipe-parts rhs lhs fn-id args)
+            (infer-call-common ? fn-id args t cs lin)
+            (d0-pipe-desug ? [fn-id [:arg_list & args]])))
 
-(all [rhs lhs out]
-     (desugar-pipe rhs lhs out
-                   ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
-(all [inner lhs out]
-     (desugar-pipe [:expr inner] lhs out) <-
-     (desugar-pipe inner lhs out))
-(all [inner lhs out]
-     (desugar-pipe [:paren_expr inner] lhs out) <-
-     (desugar-pipe inner lhs out))
+(all [rhs lhs fn-id args]
+     (desugar-pipe-parts rhs lhs fn-id args
+                         ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
+(all [inner lhs fn-id args]
+     (desugar-pipe-parts [:expr inner] lhs fn-id args) <-
+     (desugar-pipe-parts inner lhs fn-id args))
+(all [inner lhs fn-id args]
+     (desugar-pipe-parts [:paren_expr inner] lhs fn-id args) <-
+     (desugar-pipe-parts inner lhs fn-id args))
 (all [fn-id lhs]
-     (desugar-pipe [:call_expr fn-id] lhs [:call_expr fn-id [:arg_list lhs]]))
+     (desugar-pipe-parts [:call_expr fn-id] lhs fn-id [lhs]))
 (all [fn-id args lhs]
-     (desugar-pipe [:call_expr fn-id [:arg_list & args]] lhs
-                   [:call_expr fn-id [:arg_list lhs & args]]))
+     (desugar-pipe-parts [:call_expr fn-id [:arg_list & args]] lhs fn-id [lhs & args]))
 (all [sym lhs]
-     (desugar-pipe [:ident sym] lhs [:call_expr [:ident sym] [:arg_list lhs]]))
+     (desugar-pipe-parts [:ident sym] lhs [:ident sym] [lhs]))
 
 ```
 Bind syntactic sugar `binder << { p1 = e1; p2 = e2; body }`
@@ -3659,7 +3715,7 @@ Inferred directly (one recursion predicate per bind statement) so sequential
 there are zero bind statements.
 ```clojure
 (all [binder-id first rest t cs lin]
-     (infer-expr [:bind_expr binder-id first & rest] t cs lin) <-
+     (infer-expr-impl [:bind_expr binder-id first & rest] t cs lin) <-
      (exist [binder-sym _p _r _c]
             (= binder-id [:ident binder-sym])
             (lookup-fn-sig binder-sym 2 _p _r _c)
@@ -3676,7 +3732,8 @@ there are zero bind statements.
             (frame
              (given (bind-local-vars pvars)
                     (infer-bind-loop next more bctx body-t body-cs body-lin)))
-            (finish-bind-step step-pack ? bctx pvars [t body-t body-cs body-lin] cs lin)))
+            (finish-bind-step step-pack ? bctx pvars [t body-t body-cs body-lin] cs lin)
+            (d0-expr-t ? t)))
 
 (all [bctx pat rhs rest t step-pack pvars]
      (prepare-bind-step bctx pat rhs rest t step-pack pvars ! "Invalid bind ctx" bctx))
@@ -3690,36 +3747,38 @@ there are zero bind statements.
 
 (all [pat rest call-pack step-pack pvars]
      (prepare-bind-pat pat rest call-pack step-pack pvars) <-
-     (exist [pat-t caps cap-ts pat-cs]
+     (exist [pat-t caps cap-ts cap-syms pat-cs]
             (collect-bind-rest-captures pat rest caps)
             (extract-cap-types caps cap-ts)
+            (extract-cap-syms caps cap-syms)
             (frame
              (check-pats-collect [pat] [pat-t] [] pvars [] pat-cs))
-            (= step-pack [call-pack pat-t caps cap-ts pat-cs])))
+            (= step-pack [call-pack pat-t caps cap-ts [:bind-lam pat rest cap-syms] pat-cs])))
 
 (all [step-pack site bctx pvars body-pack cs lin]
      (finish-bind-step step-pack site bctx pvars body-pack cs lin ! "Invalid bind step" step-pack))
-(all [call-pack pat-t caps cap-ts pat-cs site bctx pvars body-pack cs lin]
-     (finish-bind-step [call-pack pat-t caps cap-ts pat-cs]
+(all [call-pack pat-t caps cap-ts blam pat-cs site bctx pvars body-pack cs lin]
+     (finish-bind-step [call-pack pat-t caps cap-ts blam pat-cs]
                        site bctx pvars body-pack cs lin) <-
-     (finish-bind-call call-pack [pat-t cap-ts] bctx body-pack pat-cs cs)
+     (finish-bind-call call-pack [pat-t cap-ts blam] site bctx body-pack pat-cs cs)
      (finish-bind-lin call-pack site caps pvars body-pack lin))
 
-(all [call-pack lam-pack bctx body-pack pat-cs cs]
-     (finish-bind-call call-pack lam-pack bctx body-pack pat-cs cs ! "Invalid bind call" call-pack))
-(all [p1 p2 call-cs rhs-cs _rl lam-pack bctx body-pack pat-cs cs]
-     (finish-bind-call [p1 p2 call-cs rhs-cs _rl] lam-pack bctx body-pack pat-cs cs) <-
+(all [call-pack lam-pack site bctx body-pack pat-cs cs]
+     (finish-bind-call call-pack lam-pack site bctx body-pack pat-cs cs ! "Invalid bind call" call-pack))
+(all [p1 p2 call-cs rhs-cs _rl lam-pack site bctx body-pack pat-cs cs]
+     (finish-bind-call [p1 p2 call-cs rhs-cs _rl] lam-pack site bctx body-pack pat-cs cs) <-
      (exist [body-cs]
-            (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs)
+            (unify-bind-lambda lam-pack p1 p2 site bctx body-pack body-cs)
             (concat-four-cs call-cs rhs-cs pat-cs body-cs cs)))
 
-(all [p1 p2 lam-pack bctx body-pack body-cs]
-     (unify-bind-lambda lam-pack p1 p2 bctx body-pack body-cs ! "Invalid bind lambda" lam-pack))
-(all [pat-t cap-ts p1 p2 binder-id _bs t body-t body-cs _bl]
-     (unify-bind-lambda [pat-t cap-ts] p1 p2 [binder-id _bs] [t body-t body-cs _bl] body-cs) <-
-     (= p2 [neutrino.builtin/fn-once pat-t body-t cap-ts]
+(all [p1 p2 lam-pack site bctx body-pack body-cs]
+     (unify-bind-lambda lam-pack p1 p2 site bctx body-pack body-cs ! "Invalid bind lambda" lam-pack))
+(all [pat-t cap-ts blam p1 p2 site binder-id _bs t body-t body-cs _bl]
+     (unify-bind-lambda [pat-t cap-ts blam] p1 p2 site [binder-id _bs] [t body-t body-cs _bl] body-cs) <-
+     (= p2 [neutrino.builtin/fn-once pat-t body-t cap-ts [blam binder-id]]
         ! "Type mismatch in bind expression: binder" binder-id "does not accept a continuation lambda")
-     (decorate-fn-ref binder-id [p1 p2] t))
+     (decorate-fn-ref binder-id [p1 p2] t)
+     (d0-call-types site [[p1 p2] t]))
 
 (all [c1 c2 c3 c4 cs]
      (concat-four-cs c1 c2 c3 c4 cs) <-
@@ -3743,8 +3802,8 @@ there are zero bind statements.
 `if cond { then } else { else }`
 ```clojure
 (all [cond-e then-e else-e t cs clin tlin elin]
-     (infer-expr [:if_expr cond-e then-e else-e] t cs
-                 [:lin-case clin [[[] tlin] [[] elin]]]) <-
+     (infer-expr-impl [:if_expr cond-e then-e else-e] t cs
+                      [:lin-case clin [[[] tlin] [[] elin]]]) <-
      (exist [ct et csc cst cse cs1]
             (infer-expr cond-e ct csc clin)
             (expect-if-bool ct cond-e)
@@ -3772,24 +3831,26 @@ there are zero bind statements.
 ```
 Lambdas: `pat -> body` (invoke-once) and `pat ~> body` (invoke-many)
 ```clojure
-(all [pat body pat-t body-t cap-ts cs lin]
-     (infer-expr [:lambda_once pat body]
-                 [neutrino.builtin/fn-once pat-t body-t cap-ts]
-                 cs lin) <-
+(all [pat body pat-t body-t cap-ts cap-syms cs lin]
+     (infer-expr-impl [:lambda_once pat body]
+                      [neutrino.builtin/fn-once pat-t body-t cap-ts [:lam-once pat body cap-syms]]
+                      cs lin) <-
      (exist [caps pvars pat-cs body-cs body-lin]
             (collect-lambda-captures pat body caps)
             (extract-cap-types caps cap-ts)
+            (extract-cap-syms caps cap-syms)
             (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
             (vec-concat pat-cs body-cs cs)
             (= lin [:lin-lambda-once ? caps pvars body-lin])))
 
-(all [pat body pat-t body-t cap-ts cs lin]
-     (infer-expr [:lambda_many pat body]
-                 [neutrino.builtin/fn-many pat-t body-t cap-ts]
-                 cs lin) <-
+(all [pat body pat-t body-t cap-ts cap-syms cs lin]
+     (infer-expr-impl [:lambda_many pat body]
+                      [neutrino.builtin/fn-many pat-t body-t cap-ts [:lam-many pat body cap-syms]]
+                      cs lin) <-
      (exist [caps pvars pat-cs body-cs body-lin]
             (collect-lambda-captures pat body caps)
             (extract-cap-types caps cap-ts)
+            (extract-cap-syms caps cap-syms)
             (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
             (vec-concat pat-cs body-cs cs)
             (= lin [:lin-lambda-many ? caps pvars body-lin])))
@@ -3798,7 +3859,7 @@ Lambdas: `pat -> body` (invoke-once) and `pat ~> body` (invoke-many)
 `case scrut { pat1 => body1; pat2 => body2; ... }`
 ```clojure
 (all [scrut branches res-t cs slin branch-lins]
-     (infer-expr [:case_expr scrut & branches] res-t cs [:lin-case slin branch-lins]) <-
+     (infer-expr-impl [:case_expr scrut & branches] res-t cs [:lin-case slin branch-lins]) <-
      (exist [scrut-t scrut-cs is-ref inst-u inst-opts bcs]
             (infer-expr scrut scrut-t scrut-cs slin)
             (resolve-case-union branches scrut scrut-t is-ref inst-u inst-opts)
@@ -4486,6 +4547,77 @@ Invoke-many lambda `[:lin-lambda-many site caps pvars body-lin]`:
      (clear-readonly-vars vars))
 
 ```
+## D0 Compilation Hooks
+
+```clojure
+(all [fn-key pat-nodes body gvars ptypes ret _cs]
+     (register-d0-declared-fn fn-key pat-nodes body) =>
+     (assert! (fn-decl-template fn-key gvars ptypes ret _cs))
+     (fact (d0-meta fn-key [:user-fn gvars ptypes ret pat-nodes body])))
+
+(all [head-cs mkey mname arity ptypes ret extra]
+     (register-d0-class-method head-cs mkey mname arity ptypes ret extra) =>)
+(all [cpred gself gcparams _super mkey mname arity ptypes ret extra mname-str]
+     (register-d0-class-method [[cpred gself gcparams] & _super] mkey mname arity ptypes ret extra) =>
+     (assert! (symbol-name mname mname-str))
+     (fact (d0-meta mkey [:class-method cpred mname-str arity gself gcparams ptypes ret extra])))
+
+(all [head cpred mname-str arity dkey]
+     (d0-make-inst-dkey head cpred mname-str arity dkey ! "Invalid instance head" head))
+(all [ctor targs cpred mname-str arity dkey]
+     (d0-make-inst-dkey [ctor & targs] cpred mname-str arity dkey) <-
+     (exist [ctor-str ctor-arity]
+            (symbol-name ctor ctor-str)
+            (length targs ctor-arity)
+            (symbolize cpred [ctor-str ctor-arity mname-str arity] dkey)))
+
+(all [minfo cpred inst-gvars canon-head canon-aux canon-cs]
+     (register-d0-inst-methods minfo cpred inst-gvars canon-head canon-aux canon-cs) =>)
+(all [_cp mdefs methods ictx cpred inst-gvars canon-head canon-aux canon-cs]
+     (register-d0-inst-methods [:minfo _cp mdefs methods ictx] cpred inst-gvars canon-head canon-aux canon-cs) =>
+     (register-d0-inst-loop mdefs methods [cpred inst-gvars canon-head canon-aux canon-cs ictx]))
+
+(all [mdefs decls ctx] (register-d0-inst-loop mdefs decls ctx) =>)
+(all [mdef mdefs decl decls ctx pack]
+     (register-d0-inst-loop [mdef & mdefs] [decl & decls] ctx) =>
+     (assert! (d0-prepare-inst-method ctx mdef decl pack))
+     (emit-d0-inst-method pack)
+     (register-d0-inst-loop mdefs decls ctx))
+
+(all [ctx mdef decl pack] (d0-prepare-inst-method ctx mdef decl pack ! "Invalid inst method" mdef))
+(all [cpred inst-gvars canon-head canon-aux canon-cs self-v cparams _rh _ra _rcs
+      _dn mrest decl-name decl-arity decl-ptypes decl-ret _dmcs extra-vars pack]
+     (d0-prepare-inst-method [cpred inst-gvars canon-head canon-aux canon-cs [self-v cparams _rh _ra _rcs]]
+                             [:method_def _dn & mrest]
+                             [decl-name decl-arity decl-ptypes decl-ret _dmcs extra-vars]
+                             pack) <-
+     (exist [pat-nodes body mname-str dkey inst-rigids extra-rigids all-vars all-rigids
+             src-params dst-params m-ptypes m-ret]
+            (parse-def-rest mrest pat-nodes body)
+            (symbol-name decl-name mname-str)
+            (d0-make-inst-dkey canon-head cpred mname-str decl-arity dkey)
+            (gen-to-rigid-syms inst-gvars inst-rigids)
+            (gen-to-mrigid-syms extra-vars extra-rigids)
+            (vec-concat inst-gvars extra-vars all-vars)
+            (vec-concat inst-rigids extra-rigids all-rigids)
+            (vec-concat [self-v] cparams src-params)
+            (vec-concat [canon-head] canon-aux dst-params)
+            (replace-meta src-params
+                          [src-params decl-ptypes decl-ret]
+                          [dst-params m-ptypes m-ret])
+            (= pack [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body])))
+
+(all [pack] (emit-d0-inst-method pack) =>)
+(all [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body]
+     (emit-d0-inst-method [dkey all-vars canon-head canon-aux canon-cs all-rigids m-ptypes m-ret pat-nodes body]) =>
+     (with-meta [$dkey dkey $vars all-vars $head canon-head $aux canon-aux $cs canon-cs
+                 $rigids all-rigids $ptypes m-ptypes $ret m-ret $pats pat-nodes $body body]
+       (all $vars
+            (d0-inst-method $dkey $head $aux
+                            [:ok $rigids $vars $ptypes $ret $pats $body]) <-
+            (check-constraints $cs))))
+
+```
 ## Self-Tests
 Quick smoke tests validating core utilities and built-in type-class instances
 directly when running `y0_test/neutrino.y0`.
@@ -4504,7 +4636,7 @@ directly when running `y0_test/neutrino.y0`.
  (neutrino.cls/delete [neutrino.builtin/io] [] ! "Type" neutrino.fmt/io "is not an instance of class delete")
  (neutrino.cls/eq [neutrino.builtin/ref [neutrino.builtin/string]] [])
  (neutrino.cls/eq [neutrino.builtin/list [neutrino.builtin/int64]] [])
- (neutrino.cls/fn-once [neutrino.builtin/fn-once [neutrino.builtin/int64] [neutrino.builtin/int64] []]
+ (neutrino.cls/fn-once [neutrino.builtin/fn-once [neutrino.builtin/int64] [neutrino.builtin/int64] [] []]
                        [[neutrino.builtin/int64] [neutrino.builtin/int64]]))
 ```
 
