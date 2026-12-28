@@ -703,7 +703,7 @@ instance int64 : foo {
 }
 ```
 ```status
-ERROR: Instance int64 of class foo defines fewer methods than required by the class in instance int64 : foo { ... }
+ERROR: Instance int64 of class foo is missing method method2 with arity 2 in instance int64 : foo { ... }
 ```
 
 ```neutrino

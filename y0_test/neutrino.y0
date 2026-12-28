@@ -2274,8 +2274,20 @@
             (check-instance-methods mdefs rest-decls head-node cref ictx)))
 (all [decls head-node cref ictx]
      (check-instance-methods [] decls head-node cref ictx) <-
-     (= decls []
-        ! "Instance" head-node "of class" cref "defines fewer methods than required by the class"))
+     (check-no-missing-methods decls head-node cref))
+
+(all [decls head-node cref]
+     (check-no-missing-methods decls head-node cref ! "Invalid method decls" decls))
+(all [decl-name decl-arity _p _r _m _e rest-decls head-node cref]
+     (check-no-missing-methods [[decl-name decl-arity _p _r _m _e] & rest-decls] head-node cref) <-
+     (report-missing-method head-node cref decl-name decl-arity))
+(all [head-node cref]
+     (check-no-missing-methods [] head-node cref))
+
+(all [head-node cref decl-name decl-arity]
+     (report-missing-method head-node cref decl-name decl-arity
+                            ! "Instance" head-node "of class" cref
+                            "is missing method" decl-name "with arity" decl-arity))
 
 (all [mdef decl head-node cref ictx]
      (check-one-instance-method mdef decl head-node cref ictx
