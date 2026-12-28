@@ -3803,7 +3803,7 @@ there are zero bind statements.
 ```clojure
 (all [cond-e then-e else-e t cs clin tlin elin]
      (infer-expr-impl [:if_expr cond-e then-e else-e] t cs
-                      [:lin-case clin [[[] tlin] [[] elin]]]) <-
+                      [:lin-case clin [[then-e [] tlin] [else-e [] elin]]]) <-
      (exist [ct et csc cst cse cs1]
             (infer-expr cond-e ct csc clin)
             (expect-if-bool ct cond-e)
@@ -3958,11 +3958,12 @@ Walk `branches` and `inst-opts` in exact declaration order.
 ```clojure
 (all [bs opts ctx cs lins]
      (check-case-branches bs opts ctx cs lins ! "Invalid case branches" bs))
-(all [pat body bs opts ctx cs blin blins]
-     (check-case-branches [[:case_branch pat body] & bs] opts ctx cs [blin & blins]) <-
-     (exist [opt rest-opts cs1 cs2]
+(all [br bs opts ctx cs blin blins]
+     (check-case-branches [br & bs] opts ctx cs [blin & blins]) <-
+     (exist [pat body opt rest-opts cs1 cs2]
+            (= br [:case_branch pat body] ! "Expected case branch, found" br)
             (pop-case-opt ctx opts pat opt rest-opts)
-            (check-one-case-branch opt pat body ctx cs1 blin)
+            (check-one-case-branch opt br pat body ctx cs1 blin)
             (check-case-branches bs rest-opts ctx cs2 blins)
             (vec-concat cs1 cs2 cs)))
 (all [opts is-ref u-type res-t]
@@ -3984,14 +3985,14 @@ Walk `branches` and `inst-opts` in exact declaration order.
             (= :no :yes ! "Incomplete case expression for type" us ". Missing case:" opt-sym)))
 (all [u-type] (check-no-missing-cases [] u-type))
 
-(all [opt pat body ctx cs blin]
-     (check-one-case-branch opt pat body ctx cs blin ! "Invalid case branch" opt))
-(all [_k opt-sym opt-arity opt-fields pat body is-ref u-type res-t cs blin]
+(all [opt br-node pat body ctx cs blin]
+     (check-one-case-branch opt br-node pat body ctx cs blin ! "Invalid case branch" opt))
+(all [_k opt-sym opt-arity opt-fields br-node pat body is-ref u-type res-t cs blin]
      (check-one-case-branch [_k opt-sym opt-arity opt-fields]
-                            pat body [is-ref u-type res-t] cs blin) <-
+                            br-node pat body [is-ref u-type res-t] cs blin) <-
      (exist [sub-pats sub-ts]
             (extract-case-branch-pats pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts)
-            (check-case-branch-body sub-pats sub-ts body res-t cs blin)))
+            (check-case-branch-body br-node sub-pats sub-ts body res-t cs blin)))
 
 (all [pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts]
      (extract-case-branch-pats pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts) <-
@@ -4000,8 +4001,8 @@ Walk `branches` and `inst-opts` in exact declaration order.
             (match-case-opt-pat inner-pat opt-sym opt-arity u-type sub-pats)
             (maybe-wrap-ref-types is-ref opt-fields sub-ts)))
 
-(all [sub-pats sub-ts body res-t cs bvars body-lin]
-     (check-case-branch-body sub-pats sub-ts body res-t cs [bvars body-lin]) <-
+(all [br-node sub-pats sub-ts body res-t cs bvars body-lin]
+     (check-case-branch-body br-node sub-pats sub-ts body res-t cs [br-node bvars body-lin]) <-
      (exist [pat-cs body-t fbt frt body-cs]
             (check-fn-params sub-pats sub-ts bvars pat-cs body body-t body-cs body-lin)
             (fmt-type body-t fbt)
@@ -4208,15 +4209,36 @@ Remove entries for branch-local `bvars` from a branch's consumed list `c`.
 ```
 Verify every entry in `c1` is also consumed in `c2` (used to enforce that all
 branches of `case`/`if` consume the exact same set of outer linear variables).
+Reports missing variables at `missing-branch` (as arg 0 so error location and
+LSP squiggles point directly to the branch that failed to consume `v`).
 ```clojure
-(all [c1 c2] (check-consumed-subset c1 c2 ! "Invalid consumed list" c1))
-(all [v t _site rest c2]
-     (check-consumed-subset [[v t _site] & rest] c2) <-
+(all [c1 c2 missing-branch] (check-consumed-subset c1 c2 missing-branch ! "Invalid consumed list" c1))
+(all [v t used-site rest c2 missing-branch]
+     (check-consumed-subset [[v t used-site] & rest] c2 missing-branch) <-
      (exist [found]
             (lookup-consumed c2 v found)
-            (require-var-used found v t))
-     (check-consumed-subset rest c2))
-(all [c2] (check-consumed-subset [] c2))
+            (require-branch-var-used found missing-branch v t used-site))
+     (check-consumed-subset rest c2 missing-branch))
+(all [c2 missing-branch] (check-consumed-subset [] c2 missing-branch))
+
+(all [found missing-branch v t used-site]
+     (require-branch-var-used found missing-branch v t used-site ! "Invalid lookup result" found))
+(all [site missing-branch v t used-site]
+     (require-branch-var-used [:yes site] missing-branch v t used-site))
+(all [missing-branch v t used-site]
+     (require-branch-var-used :no missing-branch v t used-site) <-
+     (report-branch-var-unused missing-branch v t used-site))
+
+(all [missing-branch v t used-site]
+     (report-branch-var-unused missing-branch v t used-site) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (fail-branch-var-unused missing-branch v ts used-site)))
+
+(all [missing-branch v ts used-site]
+     (fail-branch-var-unused missing-branch v ts used-site
+                             ! "In branch" missing-branch ": variable" v "of non-basic type" ts
+                             "is not used; consumed in another branch at" used-site))
 
 (all [found v t] (require-var-used found v t ! "Invalid lookup result" found))
 (all [site v t] (require-var-used [:yes site] v t))
@@ -4445,10 +4467,10 @@ verify all branches consume the exact same set of outer linear variables.
             (lin-check-branches branches c-mid c-out)))
 
 (all [bs c-mid c-out] (lin-check-branches bs c-mid c-out ! "Invalid branches" bs))
-(all [bvars body-lin bs c-mid c-out]
-     (lin-check-branches [[bvars body-lin] & bs] c-mid c-out) <-
+(all [ref-site bvars body-lin bs c-mid c-out]
+     (lin-check-branches [[ref-site bvars body-lin] & bs] c-mid c-out) <-
      (lin-check-one-branch bvars body-lin c-mid c-out)
-     (lin-check-rest-branches bs c-mid c-out))
+     (lin-check-rest-branches bs c-mid ref-site c-out))
 (all [c-mid] (lin-check-branches [] c-mid c-mid))
 
 (all [bvars body-lin c-mid c-outer]
@@ -4462,15 +4484,15 @@ verify all branches consume the exact same set of outer linear variables.
                     (strip-bound-vars c-br bvars c-br-outer)))
             (vec-concat c-shadowed c-br-outer c-outer)))
 
-(all [bs c-mid c-ref] (lin-check-rest-branches bs c-mid c-ref ! "Invalid branches" bs))
-(all [bvars body-lin bs c-mid c-ref]
-     (lin-check-rest-branches [[bvars body-lin] & bs] c-mid c-ref) <-
+(all [bs c-mid ref-site c-ref] (lin-check-rest-branches bs c-mid ref-site c-ref ! "Invalid branches" bs))
+(all [br-site bvars body-lin bs c-mid ref-site c-ref]
+     (lin-check-rest-branches [[br-site bvars body-lin] & bs] c-mid ref-site c-ref) <-
      (exist [c-outer]
             (lin-check-one-branch bvars body-lin c-mid c-outer)
-            (check-consumed-subset c-ref c-outer)
-            (check-consumed-subset c-outer c-ref))
-     (lin-check-rest-branches bs c-mid c-ref))
-(all [c-mid c-ref] (lin-check-rest-branches [] c-mid c-ref))
+            (check-consumed-subset c-ref c-outer br-site)
+            (check-consumed-subset c-outer c-ref ref-site))
+     (lin-check-rest-branches bs c-mid ref-site c-ref))
+(all [c-mid ref-site c-ref] (lin-check-rest-branches [] c-mid ref-site c-ref))
 
 ```
 Direct bind-step linearity check `[:lin-bind site rhs-lin caps pvars body-lin]`:

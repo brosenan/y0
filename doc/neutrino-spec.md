@@ -454,7 +454,19 @@ declare maybe_use(bool, string) -> bool;
 fn maybe_use(c, s) = if c { s == "hi" } else { true };
 ```
 ```status
-ERROR: Variable s of non-basic type string is not used in this context in fn maybe_use(c, s) = if c { s == "hi" } else { true };
+ERROR: In branch true : variable s of non-basic type string is not used; consumed in another branch at s == "hi" in fn maybe_use(c, s) = if c { s == "hi" } else { true };
+```
+
+```neutrino
+union flag = on | off;
+declare use_on_only(flag, string) -> bool;
+fn use_on_only(fl, s) = case fl {
+    on => s == "hi";
+    off => true;
+};
+```
+```status
+ERROR: In branch off => true : variable s of non-basic type string is not used; consumed in another branch at s == "hi" in fn use_on_only(fl, s) = case fl { ... };
 ```
 
 ## 6. References, Borrowing, and Dereferencing
