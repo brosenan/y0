@@ -881,6 +881,14 @@ ERROR: Type fn-many-int64-int64 is not an instance of class (A -> R) in assert (
 ```
 
 ```neutrino
+declare bad_invoke_arg(P, T) -> bool where P : (T ~> bool), P : delete, T : delete;
+fn bad_invoke_arg(p, x) = &p[&x] del (p, x);
+```
+```status
+ERROR: Type mismatch invoking P with []: expected argument of type T , found ref-T in fn bad_invoke_arg(p, x) = &p[&x] del (p, x);
+```
+
+```neutrino
 declare bad_many(string) -> int64;
 fn bad_many(s) = (x ~> strlen(&(s + x)))!["a"];
 ```

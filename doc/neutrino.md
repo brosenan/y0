@@ -793,8 +793,9 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
             (= :no :yes ! "Type" ts "is not an instance of class (A -> R)")))
 (on-conflict [t _aux] (neutrino.cls/fn-once t _aux)
   ! "Conflicting instance for type" t "of class (A -> R) . Previous instance:" ?prev)
-(all [a r caps _lam]
-     (neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps _lam] [a r]))
+(all [a r caps _lam req-aux]
+     (neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps _lam] req-aux) <-
+     (unify-constraint-aux neutrino.cls/fn-once [neutrino.builtin/fn-once a r caps _lam] [a r] req-aux))
 
 (all [t aux]
      (neutrino.cls/fn-many t aux) <-
@@ -803,8 +804,9 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
             (= :no :yes ! "Type" ts "is not an instance of class (A ~> R)")))
 (on-conflict [t _aux] (neutrino.cls/fn-many t _aux)
   ! "Conflicting instance for type" t "of class (A ~> R) . Previous instance:" ?prev)
-(all [a r caps _lam]
-     (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] [a r]))
+(all [a r caps _lam req-aux]
+     (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] req-aux) <-
+     (unify-constraint-aux neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] [a r] req-aux))
 
 ```
 ### Class Registry (`class-info`)
@@ -1134,6 +1136,53 @@ constraints) as local facts inside a `frame`.
      (assume-one-constraint is-basic cpred t aux)
      (assume-constraints-stmt inst-super))
 
+```
+Unify expected vs actual class auxiliary type arguments with clear diagnostics.
+```clojure
+(all [cpred t expected actual]
+     (unify-constraint-aux cpred t expected actual) <-
+     (unify-aux-by-cls cpred t expected actual))
+
+(all [cpred t expected actual]
+     (unify-aux-by-cls cpred t expected actual) <-
+     (exist [ft fe fa]
+            (fmt-type t ft)
+            (fmt-type-list expected fe)
+            (fmt-type-list actual fa)
+            (= actual expected
+               ! "Type class" cpred "argument mismatch for" ft
+               ": expected" fe ", found" fa)))
+
+(all [t ea er aa ar]
+     (unify-aux-by-cls neutrino.cls/fn-once t [ea er] [aa ar]) <-
+     (exist [ft fea faa fer far]
+            (fmt-type t ft)
+            (fmt-type ea fea)
+            (fmt-type aa faa)
+            (= aa ea
+               ! "Type mismatch invoking" ft "with ![]: expected argument of type" fea
+               ", found" faa)
+            (fmt-type er fer)
+            (fmt-type ar far)
+            (= ar er
+               ! "Return type mismatch invoking" ft "with ![]: expected" fer
+               ", found" far)))
+
+(all [t ea er aa ar]
+     (unify-aux-by-cls neutrino.cls/fn-many t [ea er] [aa ar]) <-
+     (exist [ft fea faa fer far]
+            (fmt-type t ft)
+            (fmt-type ea fea)
+            (fmt-type aa faa)
+            (= aa ea
+               ! "Type mismatch invoking" ft "with []: expected argument of type" fea
+               ", found" faa)
+            (fmt-type er fer)
+            (fmt-type ar far)
+            (= ar er
+               ! "Return type mismatch invoking" ft "with []: expected" fer
+               ", found" far)))
+
 (all [is-basic cpred t aux] (assume-one-constraint is-basic cpred t aux) =>)
 (all [cpred t aux
       already-b]
@@ -1142,8 +1191,19 @@ constraints) as local facts inside a `frame`.
      (assume-basic-if-new already-b t))
 (all [cpred t aux]
      (assume-one-constraint :no cpred t aux) =>
-     (with-meta [$cpred cpred $t t $aux aux]
-       (fact ($cpred $t $aux))))
+     (assume-constraint-by-aux aux cpred t))
+
+(all [aux cpred t] (assume-constraint-by-aux aux cpred t) =>)
+(all [a as cpred t]
+     (assume-constraint-by-aux [a & as] cpred t) =>
+     (with-meta [$cpred cpred $t t $aux [a & as]]
+       (all [req-aux]
+            ($cpred $t req-aux) <-
+            (unify-constraint-aux $cpred $t $aux req-aux))))
+(all [cpred t]
+     (assume-constraint-by-aux [] cpred t) =>
+     (with-meta [$cpred cpred $t t]
+       (fact ($cpred $t []))))
 
 (all [already-b t] (assume-basic-if-new already-b t) =>)
 (all [t]
@@ -2436,25 +2496,80 @@ followed by `check-nonparam-seq` for non-parametric constraints.
      (emit-instance-nonparam nps ih))
 (all [p1 x1 y1 nps cpred inst-vars head aux]
      (emit-instance-param [[p1 x1 y1]] nps [cpred inst-vars head aux]) =>
-     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux $nps nps
-                 $p1 p1 $x1 x1 $y1 y1]
-       (all $vars ($cpred $head $aux) <- ($p1 $x1 $y1) (check-nonparam-seq $nps))))
+     (emit-instance-param-one aux [cpred inst-vars head p1 x1 y1 nps]))
 (all [g1 g2 rest nps cpred inst-vars head aux]
      (emit-instance-param [g1 g2 & rest] nps [cpred inst-vars head aux]) =>
-     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux
-                 $pcs [g1 g2 & rest] $nps nps]
-       (all $vars ($cpred $head $aux) <-
+     (emit-instance-param-many aux [cpred inst-vars head [g1 g2 & rest] nps]))
+
+(all [aux info] (emit-instance-param-one aux info) =>)
+(all [a as cpred inst-vars head p1 x1 y1 nps
+      all-vars]
+     (emit-instance-param-one [a & as] [cpred inst-vars head p1 x1 y1 nps]) =>
+     (assert! (vec-concat inst-vars [neutrino.gen/req-aux] all-vars))
+     (with-meta [$cpred cpred $vars all-vars $head head $aux [a & as] $nps nps
+                 $p1 p1 $x1 x1 $y1 y1]
+       (all $vars ($cpred $head neutrino.gen/req-aux) <-
+            (unify-constraint-aux $cpred $head $aux neutrino.gen/req-aux)
+            ($p1 $x1 $y1)
+            (check-nonparam-seq $nps))))
+(all [cpred inst-vars head p1 x1 y1 nps]
+     (emit-instance-param-one [] [cpred inst-vars head p1 x1 y1 nps]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $nps nps
+                 $p1 p1 $x1 x1 $y1 y1]
+       (all $vars ($cpred $head []) <- ($p1 $x1 $y1) (check-nonparam-seq $nps))))
+
+(all [aux info] (emit-instance-param-many aux info) =>)
+(all [a as cpred inst-vars head pcs nps
+      all-vars]
+     (emit-instance-param-many [a & as] [cpred inst-vars head pcs nps]) =>
+     (assert! (vec-concat inst-vars [neutrino.gen/req-aux] all-vars))
+     (with-meta [$cpred cpred $vars all-vars $head head $aux [a & as]
+                 $pcs pcs $nps nps]
+       (all $vars ($cpred $head neutrino.gen/req-aux) <-
+            (unify-constraint-aux $cpred $head $aux neutrino.gen/req-aux)
+            (check-param-seq $pcs)
+            (check-nonparam-seq $nps))))
+(all [cpred inst-vars head pcs nps]
+     (emit-instance-param-many [] [cpred inst-vars head pcs nps]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head
+                 $pcs pcs $nps nps]
+       (all $vars ($cpred $head []) <-
             (check-param-seq $pcs) (check-nonparam-seq $nps))))
 
 (all [nps ih] (emit-instance-nonparam nps ih) =>)
 (all [cpred inst-vars head aux]
      (emit-instance-nonparam [] [cpred inst-vars head aux]) =>
-     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux]
-       (all $vars ($cpred $head $aux))))
+     (emit-instance-nonparam-empty aux [cpred inst-vars head]))
 (all [c cs cpred inst-vars head aux]
      (emit-instance-nonparam [c & cs] [cpred inst-vars head aux]) =>
-     (with-meta [$cpred cpred $vars inst-vars $head head $aux aux $nps [c & cs]]
-       (all $vars ($cpred $head $aux) <- (check-nonparam-seq $nps))))
+     (emit-instance-nonparam-some aux [cpred inst-vars head [c & cs]]))
+
+(all [aux info] (emit-instance-nonparam-empty aux info) =>)
+(all [a as cpred inst-vars head
+      all-vars]
+     (emit-instance-nonparam-empty [a & as] [cpred inst-vars head]) =>
+     (assert! (vec-concat inst-vars [neutrino.gen/req-aux] all-vars))
+     (with-meta [$cpred cpred $vars all-vars $head head $aux [a & as]]
+       (all $vars ($cpred $head neutrino.gen/req-aux) <-
+            (unify-constraint-aux $cpred $head $aux neutrino.gen/req-aux))))
+(all [cpred inst-vars head]
+     (emit-instance-nonparam-empty [] [cpred inst-vars head]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head]
+       (all $vars ($cpred $head []))))
+
+(all [aux info] (emit-instance-nonparam-some aux info) =>)
+(all [a as cpred inst-vars head nps
+      all-vars]
+     (emit-instance-nonparam-some [a & as] [cpred inst-vars head nps]) =>
+     (assert! (vec-concat inst-vars [neutrino.gen/req-aux] all-vars))
+     (with-meta [$cpred cpred $vars all-vars $head head $aux [a & as] $nps nps]
+       (all $vars ($cpred $head neutrino.gen/req-aux) <-
+            (unify-constraint-aux $cpred $head $aux neutrino.gen/req-aux)
+            (check-nonparam-seq $nps))))
+(all [cpred inst-vars head nps]
+     (emit-instance-nonparam-some [] [cpred inst-vars head nps]) =>
+     (with-meta [$cpred cpred $vars inst-vars $head head $nps nps]
+       (all $vars ($cpred $head []) <- (check-nonparam-seq $nps))))
 
 ```
 Convert template symbols `neutrino.gen/<X>` into rigid symbols `neutrino.rigid/<X>`
