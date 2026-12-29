@@ -227,15 +227,15 @@ populate it with errors and move on, rather than return an error status.
 ```clojure
 (fact
  (let [apply-statements (fn [_stmts ps _vars]
-                          (swap! *error-target* conj ["A new error"])
+                          (swap! *error-target* conj {:err ["A new error"]})
                           (-> ps (assoc :new :baz) ok))
        m {:statements ["These" "are" "statements"]
-          :semantic-errs (atom [["Some previous error"]])}
+          :semantic-errs (atom [{:err ["Some previous error"]}])}
        ps {:foo :bar}
        eval-module (module-evaluator apply-statements)]
    (eval-module ps m) => {:foo :bar
                           :new :baz}
-   @(:semantic-errs m) => [["A new error"]]))
+   @(:semantic-errs m) => [{:err ["A new error"]}]))
 
 ```
 Second, we bind `*skip-recoverable-assertions*` to `true` unless the module
@@ -274,15 +274,15 @@ return the original `ps`.
 ```clojure
 (fact
  (let [apply-statements (fn [_stmts ps _vars]
-                          (swap! *error-target* conj ["Some recoverable error"])
+                          (swap! *error-target* conj {:err ["Some recoverable error"]})
                           {:err ["Non-recoverable error"]})
        m {:statements ["These" "are" "statements"]
-          :semantic-errs (atom [["Some previous error"]])}
+          :semantic-errs (atom [{:err ["Some previous error"]}])}
        ps {:foo :bar}
        eval-module (module-evaluator apply-statements)]
    (eval-module ps m) => {:foo :bar}
-   @(:semantic-errs m) => [["Non-recoverable error"] 
-                           ["Some recoverable error"]]))
+   @(:semantic-errs m) => [{:err ["Non-recoverable error"]}
+                           {:err ["Some recoverable error"]}]))
 
 ```
 ## Workspace Initialization

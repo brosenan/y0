@@ -1,0 +1,74 @@
+declare foo(int64) -> int64;
+fn foo(x) = x+2;
+
+assert foo(3) == 5;
+
+struct pair(A, B) = pair(A, B);
+
+declare first(pair(A, B)) -> A where B : delete;
+declare second(pair(A, B)) -> B where A : delete;
+
+fn first(pair(a, _)) = a;
+fn second(pair(_, b)) = b;
+
+class S : seq(T) {
+    empty(&S) -> bool;
+    next(S) -> maybe((T, S));
+}
+
+instance list(T) : seq(T) {
+    empty(l) = case l {
+        &[] => false;
+        &[_ | _] => true;
+    };
+    next(l) = case l {
+        [] => none;
+        [h | t] => just((h, t))
+    };
+}
+
+struct map(Seq, F) = map(Seq, F);
+instance map(Seq, F) : seq(T2) 
+    where Seq : seq(T1), F : (T1~>T2), F : delete {
+    empty(&map(s, f)) = empty(s);
+    next(map(s, f)) = case next(s) {
+        just((a, s)) => just((&f[a], map(s, f)));
+        none => none del f;
+    };
+}
+
+struct filter(Seq, P) = flt(Seq, P);
+instance filter(Seq, P) : seq(T) 
+    where Seq : seq(T), P : (&T~>bool), P : delete, T : delete {
+    empty(&flt(s, p)) = empty(s);
+    next(flt(s, p)) = case next(s) {
+        just((a, s)) => case &p[&a] {
+            true => just((a, flt(s, p)));
+            false => next(flt(s, p)) del a;
+        };
+        none => none del p;
+    };
+}
+
+struct until(Seq, P) = until(Seq, P);
+instance until(Seq, P) : seq(T)
+    where Seq : seq(T), P : (&T~>bool) {
+    empty(&until(s, p)) = false;
+    next(until(s, p)) = case next(s) {
+        just((a, s)) => case &p[&a] {
+            true => none;
+            false => just(a, until(s, p));
+        };
+        none => none;
+    };
+}
+
+struct nat = nat(int64);
+instance nat : seq(int64) {
+    empty(&nat(n)) = false;
+    next(nat(n)) = just((n, nat(n+1)));
+}
+
+fn range(from, to, step) =
+    nat(0) >>
+    map(n~>n*step + from);

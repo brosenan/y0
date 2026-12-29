@@ -79,7 +79,7 @@
       (if (ok? status)
         (:ok status)
         (do
-          (swap! semantic-errs conj (:err status))
+          (swap! semantic-errs conj status)
           ps)))))
 
 (defn create-workspace [{:keys [y0-path] :as ctx}]

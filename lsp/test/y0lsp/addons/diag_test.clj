@@ -40,7 +40,11 @@
             :end {:line 1 :character 2}}
     :severity 1
     :source "y0lsp"
-    :message "This is an explanation"}))
+    :message "This is an explanation"})
+ ;; Empty/nil explanations fall back to a non-empty message so LSP clients
+ ;; (such as VS Code) never reject the publishDiagnostics notification.
+ (:message (explanation-to-diagnostic nil)) => "Unknown error"
+ (:message (explanation-to-diagnostic [])) => "Unknown error")
 
 ;; ## The `diag` Addon
 
@@ -128,4 +132,24 @@
      (some #(and (= (:message %) "Invalid expression undef in int64 y = undef;")
                  (= (-> % :range :start :line) 3))
            diags) => truthy)
+   (shutdown)))
+
+;; Non-recoverable semantic errors (where `apply-statements` returns an `:err`
+;; status rather than only recording recoverable errors) must also be reported
+;; with their actual message — never as an empty `""` string, which causes
+;; VS Code to reject the entire `publishDiagnostics` notification.
+(fact
+ (let [ret (atom nil)
+       {:keys [notify on-notification shutdown]} (addon-test "docsync" "diag")]
+   (on-notification "textDocument/publishDiagnostics" (fn [params]
+                                                        (reset! ret params)))
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/unground.neut"
+             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0) >> map(n~>n*step + from);"}})
+   (let [diags (:diagnostics @ret)]
+     (seq diags) => truthy
+     (every? #(and (string? (:message %))
+                   (not (clojure.string/blank? (:message %))))
+             diags) => truthy)
    (shutdown)))
