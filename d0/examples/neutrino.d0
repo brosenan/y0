@@ -116,7 +116,7 @@
   (decltype SubstRunType)
   (declmethod eval-typed-expr [Node Node] (RunType concrete-t))
   (declmethod eval-ref-target [Node Node] (java "llvm.ptr"))
-  (declmethod eval-case-on [Node Node Node] (java "java.lang.Object"))
+  (declmethod eval-case-on [Node Node Node Node] (java "java.lang.Object"))
   (declmethod eval-bin-op-l [Node Node Node Node] (java "java.lang.Object"))
   (declmethod eval-un-op [Node Node Node] (java "java.lang.Object"))
   (declmethod eval-del-rhs [Node Node (java "java.lang.Object")] (java "java.lang.Object"))
@@ -196,7 +196,7 @@
 (deftrait d0-expr-t [raw-t]
   (declmethod eval-e [Node] (java "java.lang.Object"))
   (declmethod eval-ref-e [Node] (java "llvm.ptr"))
-  (declmethod eval-case-scrut [Node Node] (java "java.lang.Object"))
+  (declmethod eval-case-scrut [Node Node Node] (java "java.lang.Object"))
   (declmethod eval-bin-lhs [Node Node Node] (java "java.lang.Object"))
   (declmethod eval-un-arg [Node Node] (java "java.lang.Object"))
   (declmethod eval-del-arg [Node (java "java.lang.Object")] (java "java.lang.Object"))
@@ -345,13 +345,14 @@
   (declmethod bind-ref-field-head [Node Node (java "llvm.ptr") Node (java "java.lang.Object")] (java "java.lang.Object")))
 
 ;; Case expression dispatch (`d0-case-opts` in `neutrino_d0.y0`).
-(deftrait d0-case-opts [desc]
-  (declmethod dispatch-case [(java "java.lang.Object") Node Node] (java "java.lang.Object")))
+(deftrait d0-case-opts [desc ret-t]
+  (declmethod dispatch-case [(java "java.lang.Object") Node Node] (RunType ret-t)))
 
 (deftrait case-desc-dispatch []
   (declmethod exec-case-desc [(java "java.lang.Object") Node Node] (java "java.lang.Object")))
 
 (deftrait case-branch-list []
+  (declmethod exec-bool-branches [Bool Node] (java "java.lang.Object"))
   (declmethod exec-enum-branches [Int64 Node Node] (java "java.lang.Object"))
   (declmethod exec-data-branches [Int64 (java "llvm.ptr") Node Node Node] (java "java.lang.Object")))
 
@@ -1194,6 +1195,18 @@
   (defmethod exec-call-target [args tenv]
     (eval-2-op args (node :io-print) tenv)))
 
+(impl [] (call-target-dispatch) [:builtin-io-write]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :io-write) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-i64-to-str]
+  (defmethod exec-call-target [args tenv]
+    (call "llvm" "i64_to_str" (eval-arg-1 args tenv))))
+
+(impl [] (call-target-dispatch) [:builtin-f64-to-str]
+  (defmethod exec-call-target [args tenv]
+    (call "llvm" "f64_to_str" (eval-arg-1 args tenv))))
+
 (impl [] (call-target-dispatch) [:builtin-io-input]
   (defmethod exec-call-target [args tenv]
     (let [w (eval-arg-1 args tenv)
@@ -1274,6 +1287,12 @@
       (new (tuple Int64 (java "llvm.ptr"))
            w
            (call "llvm" "as_ptr" (new (tuple Int64 Int64) 0 0))))))
+(impl [] (builtin-2-kind) [:io-write]
+  (defmethod apply-builtin-2 [w s]
+    (let [_ (call "llvm" "write_str" s)]
+      (new (tuple Int64 (java "llvm.ptr"))
+           w
+           (call "llvm" "as_ptr" (new (tuple Int64 Int64) 0 0))))))
 (impl [t] (builtin-2-kind) [:eq-ref t]
   (defmethod apply-builtin-2 [a b] (ref-eq-vals t a b)))
 (impl [t1 f ret-t] (builtin-2-kind) [:let t1 f ret-t]
@@ -1284,9 +1303,17 @@
 ;; 8. Case Expression Dispatch
 ;; ============================================================================
 
-(impl [pair desc] (d0-case-opts desc) pair
+(impl [pair desc ret-t] (d0-case-opts desc ret-t) pair
   (defmethod dispatch-case [sv branches tenv]
     (exec-case-desc desc sv branches tenv)))
+
+(impl [] (case-desc-dispatch) [:case-bool-owned]
+  (defmethod exec-case-desc [sv branches tenv]
+    (exec-bool-branches branches sv tenv)))
+
+(impl [] (case-desc-dispatch) [:case-bool-ref]
+  (defmethod exec-case-desc [sv branches tenv]
+    (exec-bool-branches branches (call "llvm" "deref_bool" sv) tenv)))
 
 (impl [canon] (case-desc-dispatch) [:case-enum-owned canon]
   (defmethod exec-case-desc [sv branches tenv]
@@ -1301,12 +1328,18 @@
     (exec-data-branches branches (call "llvm" "load_tag" sv) sv is-ref opts tenv)))
 
 (impl [b] (case-branch-list) [b]
+  (defmethod exec-bool-branches [cond tenv]
+    (exec-last-enum-branch b tenv))
   (defmethod exec-enum-branches [tag slot tenv]
     (exec-last-enum-branch b tenv))
   (defmethod exec-data-branches [tag sv is-ref opts tenv]
     (dispatch-last-data-branch opts sv b is-ref tenv)))
 
 (impl [b bs] (case-branch-list) [b & bs]
+  (defmethod exec-bool-branches [cond tenv]
+    (if cond
+      (exec-last-enum-branch b tenv)
+      (exec-bool-branches bs cond tenv)))
   (defmethod exec-enum-branches [tag slot tenv]
     (exec-one-enum-branch b tag slot tenv (exec-enum-branches bs tag (node :s slot) tenv)))
   (defmethod exec-data-branches [tag sv is-ref opts tenv]
@@ -1498,8 +1531,8 @@
     (eval-typed-expr (node tenv raw-t) tenv e))
   (defmethod eval-ref-e [tenv]
     (eval-ref-target (node tenv raw-t) tenv e))
-  (defmethod eval-case-scrut [tenv branches]
-    (eval-case-on (node tenv raw-t) tenv e branches))
+  (defmethod eval-case-scrut [tenv branches ret-ct]
+    (eval-case-on (node tenv raw-t) tenv e branches ret-ct))
   (defmethod eval-bin-lhs [op-kw rhs tenv]
     (eval-bin-op-l (node tenv raw-t) op-kw e rhs tenv))
   (defmethod eval-un-arg [op-kw tenv]
@@ -1523,9 +1556,9 @@
     (eval-ast e tenv ct))
   (defmethod eval-ref-target [tenv target]
     (box-local ct (eval-ast target tenv ct)))
-  (defmethod eval-case-on [tenv scrut branches]
+  (defmethod eval-case-on [tenv scrut branches ret-ct]
     (let [sv (eval-e scrut tenv)]
-      (dispatch-case (node ct) sv branches tenv)))
+      (dispatch-case (node ct ret-ct) sv branches tenv)))
   (defmethod eval-bin-op-l [op-kw lhs rhs tenv]
     (let [va (eval-e lhs tenv)
           vb (eval-e rhs tenv)]
@@ -1776,7 +1809,7 @@
 ;; Case Expression
 (impl [scrut branches] (expr-eval) [:case_expr scrut & branches]
   (defmethod eval-ast [tenv ct]
-    (eval-case-scrut scrut tenv branches)))
+    (eval-case-scrut scrut tenv branches ct)))
 
 ;; Lambdas & Invocations
 (impl [pat body] (expr-eval) [:lambda_once pat body]

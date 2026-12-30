@@ -355,7 +355,49 @@
       (:out (:ok r-slab)) => "Name?\nHello, Neutrino!\n"
       (:err r-asan) => nil
       (:exit (:ok r-asan)) => 0
-      (:out (:ok r-asan)) => "Name?\nHello, Neutrino!\n")))
+      (:out (:ok r-asan)) => "Name?\nHello, Neutrino!\n"))
+
+  (fact "stdlib import io prints decimal and float values with zero leaks under ASan/LSan"
+    (let [code "import io;
+
+                class S : seq(T) {
+                    next(S) -> maybe((T, S));
+                }
+                struct nat = nat(int64);
+                instance nat : seq(int64) {
+                    next(nat(n)) = just((n, nat(n + 1)));
+                }
+                struct until(Seq, P) = until(Seq, P);
+                instance until(Seq, P) : seq(T)
+                    where Seq : seq(T), Seq : delete, T : delete, P : (&T ~> bool), P : delete {
+                    next(until(s, p)) = case s.next {
+                        just((a, s)) => case &p[&a] {
+                            true => none del a del p del s;
+                            false => just((a, until(s, p)));
+                        };
+                        none => none del p;
+                    };
+                }
+                declare fold(Seq, TF, F) -> TF
+                    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete;
+                fn fold(s, init, f) = case s.next {
+                    just((a, s)) => s.fold(&f[(init, a)], f);
+                    none => init del f;
+                };
+                declare main(io) -> io;
+                fn main(w) =
+                    nat(0).until(n ~> *n > 10)
+                    .fold(w, (w, n) ~> w.print_decimal(n).printnl)
+                    .print(\"pi=\").print_float(3.5).printnl;"
+          expected "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\npi=3.5\n"
+          r-slab (neut/compile-and-run-source code {:entry "run_main" :allocator :slab :opt "O2"})
+          r-asan (neut/compile-and-run-source code {:entry "run_main" :sanitize? true :opt "O1"})]
+      (:err r-slab) => nil
+      (:exit (:ok r-slab)) => 0
+      (:out (:ok r-slab)) => expected
+      (:err r-asan) => nil
+      (:exit (:ok r-asan)) => 0
+      (:out (:ok r-asan)) => expected)))
 
 (facts "Neutrino E2E (Flagship Benchmark 4 & Multi-Module): assoc_map ~> and import"
   (fact "custom ~> collection assoc_map(K, V) with m[k] syntax and zero leaks"

@@ -45,7 +45,8 @@
                        (.getAbsolutePath (io/file repo-root "y0_test"))
                        (.getAbsolutePath (io/file d0-dir "examples" "neutrino-lang"))]
                       extra-dirs)
-        neut-search-dirs (into (vec extra-dirs) [(.getAbsolutePath (io/file "."))])
+        neut-stdlib (.getAbsolutePath (io/file repo-root "d0" "examples" "neutrino-lang" "stdlib"))
+        neut-search-dirs (into (vec extra-dirs) [(.getAbsolutePath (io/file ".")) neut-stdlib])
         lmap (binding [*y0-path* y0-dirs]
                (language-map-from-config merged))]
     (update lmap "neutrino" assoc :resolve #(resolve-neutrino-module neut-search-dirs %))))

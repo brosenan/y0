@@ -440,6 +440,8 @@ block_comment = '/*' (#'[^/*]' | '/' !'*' | '*' !'/' | block_comment)* '*/'"
              :file-ext "neut"
              ;; Semantic definition module
              :y0-modules ["neutrino"]
+             ;; Standard library directories (resolved relative to y0-path in LSP)
+             :stdlib-dirs ["stdlib"]
              ;; Read files using Clojure's slurp
              :reader :slurp
              ;; Extract source text for diagnostics

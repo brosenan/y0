@@ -1,3 +1,5 @@
+import io;
+
 declare foo(int64) -> int64;
 fn foo(x) = x+2;
 
@@ -80,5 +82,8 @@ instance nat : seq(int64) {
 fn range(from: int64, to: int64, step) =
     nat(0)
     .map(n~>n*step + from)
-    .until(n~>n >= to);
+    .until(n~>*n >= to);
 
+declare main(io) -> io;
+fn main(w) =
+    range(0, 11, 1).fold(w, (w, n) ~> w.print_decimal(n).printnl);

@@ -1605,3 +1605,22 @@ assert let << {
 ```status
 Success
 ```
+
+### Number-to-String and Non-Newline I/O Primitives
+
+`int64_to_string`, `float64_to_string`, and `io_write` are built-in primitives:
+
+```neutrino
+assert int64_to_string(42) == "42";
+assert int64_to_string(-7) == "-7";
+assert float64_to_string(1.5) == "1.5";
+
+declare print_pair(io, int64, float64) -> io;
+fn print_pair(w, n, x) = let << {
+    (w1, _) = io_write(w, int64_to_string(n) + ":" + float64_to_string(x));
+    w1
+};
+```
+```status
+Success
+```

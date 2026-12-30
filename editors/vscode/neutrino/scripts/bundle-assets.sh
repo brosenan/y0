@@ -10,8 +10,9 @@ LANG_DIR="$EXT_DIR/lang"
 LSP_JAR="$REPO_ROOT/lsp/bin/y0lsp.jar"
 ROOT_LANG_CONF="$REPO_ROOT/lang-conf.edn"
 NEUTRINO_Y0="$REPO_ROOT/y0_test/neutrino.y0"
+NEUTRINO_STDLIB="$REPO_ROOT/d0/examples/neutrino-lang/stdlib"
 
-for required in "$LSP_JAR" "$ROOT_LANG_CONF" "$NEUTRINO_Y0"; do
+for required in "$LSP_JAR" "$ROOT_LANG_CONF" "$NEUTRINO_Y0" "$NEUTRINO_STDLIB"; do
   if [ ! -e "$required" ]; then
     echo "Error: Required artifact not found: $required" >&2
     echo "Run ./lsp/build.sh first if y0lsp.jar is missing." >&2
@@ -24,6 +25,7 @@ mkdir -p "$SERVER_DIR" "$LANG_DIR"
 
 cp "$LSP_JAR" "$SERVER_DIR/y0lsp.jar"
 cp "$NEUTRINO_Y0" "$LANG_DIR/neutrino.y0"
+cp -R "$NEUTRINO_STDLIB" "$LANG_DIR/stdlib"
 
 # Extract only the "neutrino" entry from the repository's lang-conf.edn so the
 # extension is self-contained without needing c0.y0, y0.y0, or y1.y0.

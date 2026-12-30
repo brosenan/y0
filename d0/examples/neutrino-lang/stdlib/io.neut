@@ -1,0 +1,25 @@
+// Standard I/O helpers for Neutrino.
+
+declare print(io, string) -> io;
+fn print(w, s) = let << {
+    (w1, _) = io_write(w, s);
+    w1
+};
+
+declare println(io, string) -> io;
+fn println(w, s) = let << {
+    (w1, _) = io_print(w, s);
+    w1
+};
+
+declare printnl(io) -> io;
+fn printnl(w) = println(w, "");
+
+declare print_decimal(io, int64) -> io;
+fn print_decimal(w, n) = print(w, int64_to_string(n));
+
+declare print_float(io, float64) -> io;
+fn print_float(w, x) = print(w, float64_to_string(x));
+
+declare read_line(io) -> (io, result(string));
+fn read_line(w) = io_input(w);

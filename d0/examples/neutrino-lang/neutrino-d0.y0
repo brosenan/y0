@@ -142,10 +142,11 @@
      (d0-number-opts rest cnt' rest-out))
 (all [cnt] (d0-number-opts [] cnt []))
 
-;; Query a concrete union's numbered option descriptors (for `case`).
-(all [pair out] (d0-case-opts pair out ! "Invalid d0-case-opts input" pair))
-(all [scrut-t out]
-     (d0-case-opts [scrut-t] out) <-
+;; Query a concrete union's numbered option descriptors (for `case`), carrying
+;; `ret-t` so recursive `dispatch-case` cycles get the exact `(RunType ret-t)`.
+(all [pair out ret-t] (d0-case-opts pair out ret-t ! "Invalid d0-case-opts input" pair))
+(all [scrut-t ret-t out]
+     (d0-case-opts [scrut-t ret-t] out ret-t) <-
      (d0-case-opts-type scrut-t out))
 
 (all [scrut-t out]
@@ -166,10 +167,19 @@
      (d0-case-opts-kind is-enum is-ref canon targs out ! "Invalid enum flag" is-enum))
 (all [is-ref canon targs out]
      (d0-case-opts-kind :yes is-ref canon targs out) <-
-     (d0-case-enum-desc is-ref canon out))
-(all [is-ref canon out] (d0-case-enum-desc is-ref canon out ! "Invalid ref flag" is-ref))
-(all [canon] (d0-case-enum-desc :no canon [:case-enum-owned canon]))
-(all [canon] (d0-case-enum-desc :yes canon [:case-enum-ref canon]))
+     (d0-case-enum-desc canon is-ref out))
+(all [canon is-ref out]
+     (d0-case-enum-desc canon is-ref out) <-
+     (d0-case-enum-generic is-ref canon out))
+(all [is-ref out]
+     (d0-case-enum-desc neutrino.builtin/bool is-ref out) <-
+     (d0-case-bool-desc is-ref out))
+(all [is-ref canon out] (d0-case-enum-generic is-ref canon out ! "Invalid ref flag" is-ref))
+(all [canon] (d0-case-enum-generic :no canon [:case-enum-owned canon]))
+(all [canon] (d0-case-enum-generic :yes canon [:case-enum-ref canon]))
+(all [is-ref out] (d0-case-bool-desc is-ref out ! "Invalid ref flag" is-ref))
+(fact (d0-case-bool-desc :no [:case-bool-owned]))
+(fact (d0-case-bool-desc :yes [:case-bool-ref]))
 (all [is-ref canon targs inst-opts]
      (d0-case-opts-kind :no is-ref canon targs [:case-data is-ref canon inst-opts]) <-
      (exist [gtparams opts raw-inst]
@@ -334,7 +344,10 @@
 (all [arg-ts ret-t] (d0-resolve-builtin "int64_minus" 2 arg-ts ret-t [:builtin-i64-minus]))
 (all [arg-ts ret-t] (d0-resolve-builtin "float64_minus" 2 arg-ts ret-t [:builtin-f64-minus]))
 (all [arg-ts ret-t] (d0-resolve-builtin "io_print" 2 arg-ts ret-t [:builtin-io-print]))
+(all [arg-ts ret-t] (d0-resolve-builtin "io_write" 2 arg-ts ret-t [:builtin-io-write]))
 (all [arg-ts ret-t] (d0-resolve-builtin "io_input" 1 arg-ts ret-t [:builtin-io-input]))
+(all [arg-ts ret-t] (d0-resolve-builtin "int64_to_string" 1 arg-ts ret-t [:builtin-i64-to-str]))
+(all [arg-ts ret-t] (d0-resolve-builtin "float64_to_string" 1 arg-ts ret-t [:builtin-f64-to-str]))
 (all [t ret-t] (d0-resolve-builtin "eq_ref" 2 [[neutrino.builtin/ref t] [neutrino.builtin/ref t]] ret-t [:builtin-eq-ref t]))
 (all [t1 f ret-t] (d0-resolve-builtin "let" 2 [t1 f] ret-t [:builtin-let t1 f ret-t]))
 

@@ -219,6 +219,27 @@ void neutrino_print_str(void *ptr) {
     neutrino_str_free(ptr);
 }
 
+void neutrino_write_str(void *ptr) {
+    NeutrinoStr *s = (NeutrinoStr *)ptr;
+    if (s->len > 0) {
+        fwrite(s->data, 1, (size_t)s->len, stdout);
+    }
+    fflush(stdout);
+    neutrino_str_free(ptr);
+}
+
+void *neutrino_i64_to_str(int64_t n) {
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "%lld", (long long)n);
+    return neutrino_str_lit(buf, (int64_t)(len > 0 ? len : 0));
+}
+
+void *neutrino_f64_to_str(double x) {
+    char buf[64];
+    int len = snprintf(buf, sizeof(buf), "%g", x);
+    return neutrino_str_lit(buf, (int64_t)(len > 0 ? len : 0));
+}
+
 void *neutrino_input_str(void) {
     size_t cap = 64;
     size_t len = 0;

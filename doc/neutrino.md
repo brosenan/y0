@@ -1745,8 +1745,12 @@ Built-in primitives & library functions
 (fact (builtin-fn-sig "float64_minus" 2 [[neutrino.builtin/float64] [neutrino.builtin/float64]] [neutrino.builtin/float64] []))
 (fact (builtin-fn-sig "io_print" 2 [[neutrino.builtin/io] [neutrino.builtin/string]]
                       [neutrino.builtin/tuple [neutrino.builtin/io] [neutrino.builtin/result [neutrino.builtin/void]]] []))
+(fact (builtin-fn-sig "io_write" 2 [[neutrino.builtin/io] [neutrino.builtin/string]]
+                      [neutrino.builtin/tuple [neutrino.builtin/io] [neutrino.builtin/result [neutrino.builtin/void]]] []))
 (fact (builtin-fn-sig "io_input" 1 [[neutrino.builtin/io]]
                       [neutrino.builtin/tuple [neutrino.builtin/io] [neutrino.builtin/result [neutrino.builtin/string]]] []))
+(fact (builtin-fn-sig "int64_to_string" 1 [[neutrino.builtin/int64]] [neutrino.builtin/string] []))
+(fact (builtin-fn-sig "float64_to_string" 1 [[neutrino.builtin/float64]] [neutrino.builtin/string] []))
 (all [t]
      (builtin-fn-sig "eq_ref" 2 [[neutrino.builtin/ref t] [neutrino.builtin/ref t]]
                      [neutrino.builtin/bool] [[neutrino.cls/ref_eq t []]]))
@@ -1923,7 +1927,7 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
 
 (all [name-ident rest name arity sinfo]
      [:struct_def name-ident & rest] =>
-     (assert (analyze-struct-def name-ident rest name arity sinfo))
+     (assert! (analyze-struct-def name-ident rest name arity sinfo))
      (register-struct-ctor sinfo))
 
 (all [arity sym] (maybe-register-struct-ctor0 arity sym) =>)
@@ -2087,7 +2091,7 @@ Auto-derive `basic_type` for enum-like unions (all options have 0 fields).
 
 (all [name-ident rest uinfo]
      [:union_def name-ident & rest] =>
-     (assert (analyze-union-def name-ident rest uinfo))
+     (assert! (analyze-union-def name-ident rest uinfo))
      (register-union-def uinfo))
 
 ```
@@ -2398,7 +2402,7 @@ Top-level `class_def` translation rule.
 ```clojure
 (all [self-node class-head rest cname-node cname cinfo]
      [:class_def self-node class-head & rest] =>
-     (assert (analyze-class-def self-node class-head rest cname-node cname cinfo))
+     (assert! (analyze-class-def self-node class-head rest cname-node cname cinfo))
      (register-class-def cname cname-node cinfo))
 
 (all [cps cname] (check-disjoint-tparams cps cname ! "Invalid cparams" cps))
@@ -2841,7 +2845,7 @@ can invoke themselves recursively!
 
 (all [head-node class-ref rest inst-info method-info]
      [:instance_def head-node class-ref & rest] =>
-     (assert
+     (assert!
       (analyze-instance-def head-node class-ref rest inst-info method-info))
      (emit-and-check-instance inst-info method-info head-node class-ref))
 
@@ -2905,7 +2909,7 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
 
 (all [fname-node rest dinfo]
      [:fn_decl fname-node & rest] =>
-     (assert (analyze-fn-decl fname-node rest dinfo))
+     (assert! (analyze-fn-decl fname-node rest dinfo))
      (register-fn-decl dinfo))
 
 ```

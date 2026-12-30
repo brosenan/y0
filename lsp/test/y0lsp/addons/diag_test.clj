@@ -147,13 +147,20 @@
    (notify "textDocument/didOpen"
            {:text-document
             {:uri "file:///path/to/unground.neut"
-             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0).map(n~>n*step + from);\ndeclare bad_decl(nope) -> int64;\ninstance int64 : bogus {}"}})
+             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0).map(n~>n*step + from);\nfn bad2(x) = x;"}})
    (let [diags (:diagnostics @ret)]
-     (count diags) => 3
+     (count diags) => 2
      (every? #(and (string? (:message %))
                    (not (clojure.string/blank? (:message %)))
                    (not (clojure.string/includes? (:message %) "non-ground")))
              diags) => truthy)
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/bad_decl.neut"
+             :text "declare bad_decl(nope) -> int64;"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 1
+     (some #(clojure.string/includes? (:message %) "Unknown type nope") diags) => truthy)
    ;; Built-in union `case` errors (wrong branch order or missing branch) must
    ;; anchor to the user's `case` branch / expression, never to `neutrino.y0`.
    (notify "textDocument/didOpen"

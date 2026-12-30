@@ -29,6 +29,9 @@
    ["llvm" "str_concat"]  {:kind :primitive :name 'd0.core/String}
    ["llvm" "str_free"]    {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "print_str"]   {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "write_str"]   {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "i64_to_str"]  {:kind :primitive :name 'd0.core/String}
+   ["llvm" "f64_to_str"]  {:kind :primitive :name 'd0.core/String}
    ["llvm" "input_str"]   {:kind :java :class "llvm.ptr"}
    ["llvm" "is_null"]     {:kind :primitive :name 'd0.core/Bool}
    ["llvm" "null_ptr"]    {:kind :java :class "llvm.ptr"}
@@ -145,6 +148,8 @@
                          "neutrino_str_lit" "neutrino_str_len"
                          "neutrino_str_eq" "neutrino_str_concat"
                          "neutrino_str_free" "neutrino_print_str"
+                         "neutrino_write_str" "neutrino_i64_to_str"
+                         "neutrino_f64_to_str"
                          "neutrino_input_str" "neutrino_assert_fail"
                          "printf"}
          :strings []        ;; [{:global "@.str.0" :bytes byte[] :len n}]
@@ -347,7 +352,7 @@
               ("as_ptr") (or (meta->ty (meta form) records) :ptr)
               ("sentinel" "field_addr" "box_i64" "box_f64" "box_bool" "box_ptr"
                "deref_ptr" "input_str" "null_ptr") :ptr
-              ("str_concat") :string
+              ("str_concat" "i64_to_str" "f64_to_str") :string
               ("str_eq" "deref_bool" "is_null") :bool
               ("deref_f64" "i64_to_f64") :f64
               :i64)
@@ -939,6 +944,32 @@
             (emit! fb (format "call void @neutrino_print_str(ptr %s)" (:val s-res)))
             {:val "0" :ty :i64 :terminated? false})))
 
+      "write_str"
+      (let [s-res (compile-expr (first arg-forms) ctx)]
+        (if (:terminated? s-res)
+          s-res
+          (do
+            (emit! fb (format "call void @neutrino_write_str(ptr %s)" (:val s-res)))
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "i64_to_str"
+      (let [n-res (compile-expr (first arg-forms) ctx)]
+        (if (:terminated? n-res)
+          n-res
+          (let [n' (coerce-val n-res :i64 fb)
+                r (fresh-reg! fb "i2s")]
+            (emit! fb (format "%s = call ptr @neutrino_i64_to_str(i64 %s)" r (:val n')))
+            {:val r :ty :string :terminated? false})))
+
+      "f64_to_str"
+      (let [x-res (compile-expr (first arg-forms) ctx)]
+        (if (:terminated? x-res)
+          x-res
+          (let [x' (coerce-val x-res :f64 fb)
+                r (fresh-reg! fb "f2s")]
+            (emit! fb (format "%s = call ptr @neutrino_f64_to_str(double %s)" r (:val x')))
+            {:val r :ty :string :terminated? false})))
+
       "input_str"
       (let [r (fresh-reg! fb "inp")]
         (emit! fb (format "%s = call ptr @neutrino_input_str()" r))
@@ -1237,6 +1268,9 @@
     "declare ptr @neutrino_str_concat(ptr, ptr)"
     "declare i64 @neutrino_str_free(ptr)"
     "declare void @neutrino_print_str(ptr)"
+    "declare void @neutrino_write_str(ptr)"
+    "declare ptr @neutrino_i64_to_str(i64)"
+    "declare ptr @neutrino_f64_to_str(double)"
     "declare ptr @neutrino_input_str()"
     "declare void @neutrino_assert_fail(i64) noreturn"]))
 
