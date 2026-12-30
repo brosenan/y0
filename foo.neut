@@ -63,6 +63,14 @@ instance until(Seq, P) : seq(T)
     };
 }
 
+declare fold(Seq, TF, F) -> TF
+    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete;
+fn fold(s, init, f) =
+    case s.next {
+        just((a, s)) => fold(s, &f[(init, a)], f);
+        none => init del f;
+};
+
 struct nat = nat(int64);
 instance nat : seq(int64) {
     empty(&nat(n)) = false;
@@ -70,6 +78,7 @@ instance nat : seq(int64) {
 }
 
 fn range(from: int64, to: int64, step) =
-    nat(0) >>
-    map(n~>n*step + from) >>
-    until(n~>n >= to);
+    nat(0)
+    .map(n~>n*step + from)
+    .until(n~>n >= to);
+

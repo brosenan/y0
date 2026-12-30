@@ -365,32 +365,33 @@ log_and = and_expr <'&&'> eq_expr
 eq = eq_expr <'=='> rel_expr
 neq = eq_expr <'!='> rel_expr
 
-<rel_expr> = lt | le | gt | ge | pipe_expr
-lt = rel_expr <'<'> pipe_expr
-le = rel_expr <'<='> pipe_expr
-gt = rel_expr <'>'> pipe_expr
-ge = rel_expr <'>='> pipe_expr
-
-<pipe_expr> = pipe | add_expr
-pipe = pipe_expr <'>>'> add_expr
+<rel_expr> = lt | le | gt | ge | add_expr
+lt = rel_expr <'<'> add_expr
+le = rel_expr <'<='> add_expr
+gt = rel_expr <'>'> add_expr
+ge = rel_expr <'>='> add_expr
 
 <add_expr> = add | sub | mul_expr
 add = add_expr <'+'> mul_expr
 sub = add_expr <'-'> mul_expr
 
-<mul_expr> = mul | div | apply_expr
-mul = mul_expr <'*'> apply_expr
-div = mul_expr <'/'> apply_expr
+<mul_expr> = mul | div | unary_expr
+mul = mul_expr <'*'> unary_expr
+div = mul_expr <'/'> unary_expr
 
-<apply_expr> = invoke_once | invoke_many | unary_expr
-invoke_once = apply_expr <'!['> expr <']'>
-invoke_many = apply_expr <'['> expr <']'>
-
-<unary_expr> = ref_expr | deref_expr | neg_expr | not_expr | atomic_expr
-ref_expr = <'&'> atomic_expr
+<unary_expr> = deref_expr | neg_expr | not_expr | apply_expr
 deref_expr = <'*'> unary_expr
 neg_expr = <'-'> unary_expr
 not_expr = <#'not(?![a-zA-Z_0-9])'> unary_expr
+
+<apply_expr> = invoke_once | invoke_many | pipe | ref_or_atomic
+invoke_once = apply_expr <'!['> expr <']'>
+invoke_many = apply_expr <'['> expr <']'>
+pipe = apply_expr <'.'> pipe_rhs
+<pipe_rhs> = call_expr | ident
+
+<ref_or_atomic> = ref_expr | atomic_expr
+ref_expr = <'&'> atomic_expr
 
 <atomic_expr> = case_expr | if_expr | bind_expr | call_expr
               | list_expr | tuple_expr | paren_expr | literal | ident

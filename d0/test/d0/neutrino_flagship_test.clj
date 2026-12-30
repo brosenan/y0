@@ -25,7 +25,7 @@
      :ok)))
 
 (facts "Neutrino E2E (Lambdas, Closures, Pipelines, Bind, Shadowing)"
-  (fact "once (->) and many (~>) lambdas, linear captures, currying, >> pipelines, and let <<"
+  (fact "once (->) and many (~>) lambdas, linear captures, currying, . pipelines, and let <<"
     (assert-neutrino-passes!
      "declare apply_once(F, A) -> B where F : (A -> B);
       fn apply_once(f, x) = f![x];
@@ -50,7 +50,9 @@
           res = apply_twice(&f, 5);
           res == 25 del f
       };
-      assert 3 >> inc >> mul_add(10, 2) == 42;") => :ok)
+      assert 3.inc.mul_add(10, 2) == 42;
+      assert 3.inc + 10 == 14;
+      assert -3.inc == -4;") => :ok)
 
   (fact "linear variable shadowing in case and ~> lambdas with zero leaks"
     (assert-neutrino-passes!
@@ -147,12 +149,12 @@
           none => default;
       };
 
-      assert [1, 2, 3] >> map(n ~> n + 2) >> nth(1) == just(4);
-      assert [1, 2, 3] >> filter(n ~> *n == 2) >> nth(0) == just(2);
-      assert [1, 2, 3, 4, 5] >> last == just(5);
-      assert [] >> last == none;
-      assert 0 >> map(n ~> n * 2) >> nth(10) == just(20);
-      assert [\"a\", \"bb\", \"ccc\"] >> map(s ~> s + \"!\") >> nth(2) == just(\"ccc!\");") => :ok))
+      assert [1, 2, 3].map(n ~> n + 2).nth(1) == just(4);
+      assert [1, 2, 3].filter(n ~> *n == 2).nth(0) == just(2);
+      assert [1, 2, 3, 4, 5].last == just(5);
+      assert [].last == none;
+      assert 0.map(n ~> n * 2).nth(10) == just(20);
+      assert [\"a\", \"bb\", \"ccc\"].map(s ~> s + \"!\").nth(2) == just(\"ccc!\");") => :ok))
 
 (facts "Neutrino E2E (Flagship Benchmark 2): Deep-Embedded Expression DSL"
   (fact "expr(T), lookup, maybe plus/minus, eval, depends_on, and solve_for with zero leaks"

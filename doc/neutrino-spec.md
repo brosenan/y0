@@ -5,7 +5,7 @@ This document specifies the static semantics of **Neutrino**, as defined in
 programming language featuring algebraic data types (`struct` and `union`),
 immutable borrowing (`&T`) and dereferencing (`*e`), type classes with
 **fully-parametric** instances, single-use (`->`) and multi-use (`~>`) lambdas,
-and syntactic sugar (`if`, `>>`, `<<`, list literals).
+and syntactic sugar (`if`, `.`, `<<`, list literals).
 
 Every example block below is checked against `y0_test/neutrino.y0` using the
 `neutrino` language configuration in `lang-conf.edn`.
@@ -400,7 +400,7 @@ assert case foo_opt {
 };
 ```
 ```status
-ERROR: Incomplete case expression for type foobar . Missing case: bar_opt in assert case foo_opt { ... };
+ERROR: Incomplete case expression case foo_opt { ... } for type foobar . Missing case: bar_opt in assert case foo_opt { ... };
 ```
 
 ```neutrino
@@ -843,7 +843,7 @@ assert greeting("hello")!["world"] == "hello, world";
 assert (s -> strlen(&s) del s)!["hello"] == 5;
 assert using_tuple![(1, 2, 3)] == 6;
 assert by_currying![1]![2]![3] == 6;
-assert (2, 3) >> update_first(n -> n - 1) >> update_second(n -> n + 1) == (1, 4);
+assert (2, 3).update_first(n -> n - 1).update_second(n -> n + 1) == (1, 4);
 assert map_list([1, 2, 3], n ~> n + 1) == [2, 3, 4];
 ```
 ```status
@@ -992,10 +992,10 @@ fn last_or(s, default) = case next(s) {
     none => default;
 };
 
-assert [1, 2, 3] >> map(n ~> n + 2) >> nth(1) == just(4);
-assert [1, 2, 3] >> filter(n ~> *n == 2) >> nth(0) == just(2);
-assert [1, 2, 3, 4, 5] >> last == just(5);
-assert [] >> last == none;
+assert [1, 2, 3].map(n ~> n + 2).nth(1) == just(4);
+assert [1, 2, 3].filter(n ~> *n == 2).nth(0) == just(2);
+assert [1, 2, 3, 4, 5].last == just(5);
+assert [].last == none;
 ```
 ```status
 Success
@@ -1544,7 +1544,7 @@ struct map_seq(Seq, F) = map_seq(Seq, F);
 struct nat = nat(int64);
 
 fn scale_shift(from: int64, step) =
-    nat(0) >>
+    nat(0).
     map_seq(n ~> n * step + from);
 
 assert let << {
@@ -1583,4 +1583,25 @@ fn bad_ann(x: nonexistent) = x;
 ```
 ```status
 ERROR: Unknown type nonexistent in fn bad_ann(x: nonexistent) = x;
+```
+
+### Dot Pipe Operator (`.`) Precedence and Interactions
+
+The `.` pipe operator has postfix precedence alongside `[]`/`![]`: tighter than `*`, `+`, `<`, `==`, `-`, `*` (deref), and `not`, while `&` binds tighter so `&s.f` desugars to `f(&s)`. Float literals (`1.5`) remain unambiguous with `.` piping (`1.5.f`, `3.inc`).
+
+```neutrino
+fn inc(n: int64) = n + 1;
+fn double_f(x: float64) = x * 2.0;
+fn is_zero(n: &int64) = *n == 0;
+
+assert 3.inc + 10 == 14;
+assert -3.inc == -4;
+assert 1.5.double_f == 3.0;
+assert let << {
+    x = 5;
+    not &x.is_zero
+};
+```
+```status
+Success
 ```

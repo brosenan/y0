@@ -181,7 +181,7 @@
         },
         {
           "name": "keyword.operator.pipe.neutrino",
-          "match": ">>|<<"
+          "match": "<<"
         },
         {
           "name": "keyword.operator.invoke.neutrino",

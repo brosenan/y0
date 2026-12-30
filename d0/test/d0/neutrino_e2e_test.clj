@@ -322,7 +322,7 @@
     "struct map_seq(Seq, F) = map_seq(Seq, F);
      struct nat = nat(int64);
      fn scale_shift(from: int64, step) =
-         nat(0) >> map_seq(n ~> n * step + from);
+         nat(0).map_seq(n ~> n * step + from);
      fn add_ann(x: int64, y) = x + y;
      assert add_ann(3, 4) == 7;
      assert let << {

@@ -1760,7 +1760,7 @@
   (defmethod construct-tuple [elems tenv]
     (new (FieldsTuple elem-ts) & (eval-typed-tuple elem-ts elems tenv))))
 
-;; Pipe `a >> f(b)`
+;; Pipe `a.f(b)`
 (impl [lhs rhs] (expr-eval) [:pipe lhs rhs]
   (defmethod eval-ast [tenv ct]
     (eval-pipe-node this tenv)))

@@ -15,7 +15,7 @@
 ;; functional, linearly-typed programming language with algebraic data types
 ;; (structs and unions), immutable borrowing (`&T`) and dereferencing (`*e`),
 ;; type classes with **fully-parametric** instances, single-use (`->`) and
-;; multi-use (`~>`) lambdas, and syntactic sugar (`if`, `>>`, `<<`, list
+;; multi-use (`~>`) lambdas, and syntactic sugar (`if`, `.`, `<<`, list
 ;; literals).
 
 ;; ## LSP Decoration Hooks
@@ -3576,7 +3576,7 @@
             (infer-expr-list elems ts cs lins)
             (= lin [:lin-step ? lins])))
 
-;; Pipeline syntactic sugar `a >> f(b)` and `a >> f`
+;; Pipeline syntactic sugar `a.f(b)` and `a.f`
 (all [lhs rhs t cs lin]
      (infer-expr-impl [:pipe lhs rhs] t cs lin) <-
      (exist [fn-id args]
@@ -3586,7 +3586,7 @@
 
 (all [rhs lhs fn-id args]
      (desugar-pipe-parts rhs lhs fn-id args
-                         ! "Right-hand side of >> pipe must be a function call or identifier, found" rhs))
+                         ! "Right-hand side of . pipe must be a function call or identifier, found" rhs))
 (all [inner lhs fn-id args]
      (desugar-pipe-parts [:expr inner] lhs fn-id args) <-
      (desugar-pipe-parts inner lhs fn-id args))
@@ -3747,7 +3747,7 @@
      (exist [scrut-t scrut-cs is-ref inst-u inst-opts bcs]
             (infer-expr scrut scrut-t scrut-cs slin)
             (resolve-case-union branches scrut scrut-t is-ref inst-u inst-opts)
-            (check-case-branches branches inst-opts [is-ref inst-u res-t] bcs branch-lins)
+            (check-case-branches branches inst-opts [is-ref inst-u res-t ?] bcs branch-lins)
             (vec-concat scrut-cs bcs cs)))
 
 (all [branches scrut scrut-t is-ref inst-u inst-opts]
@@ -3844,30 +3844,34 @@
             (check-one-case-branch opt br pat body ctx cs1 blin)
             (check-case-branches bs rest-opts ctx cs2 blins)
             (vec-concat cs1 cs2 cs)))
-(all [opts is-ref u-type res-t]
-     (check-case-branches [] opts [is-ref u-type res-t] [] []) <-
-     (check-no-missing-cases opts u-type))
+(all [opts is-ref u-type res-t case-node]
+     (check-case-branches [] opts [is-ref u-type res-t case-node] [] []) <-
+     (check-no-missing-cases opts u-type case-node))
 
 (all [ctx opts pat opt rest-opts]
      (pop-case-opt ctx opts pat opt rest-opts ! "Invalid case context" ctx))
-(all [is-ref u-type res-t opts pat opt rest-opts]
-     (pop-case-opt [is-ref u-type res-t] opts pat opt rest-opts) <-
-     (= opts [opt & rest-opts]
-        ! "Extra branch in case expression for type" u-type ":" pat))
+(all [is-ref u-type res-t case-node opts pat opt rest-opts]
+     (pop-case-opt [is-ref u-type res-t case-node] opts pat opt rest-opts) <-
+     (exist [fu]
+            (fmt-type u-type fu)
+            (= opts [opt & rest-opts]
+               ! "Extra branch in case expression for type" fu ":" pat)))
 
-(all [opts u-type] (check-no-missing-cases opts u-type ! "Invalid options" opts))
-(all [k opt-sym a fs rest u-type]
-     (check-no-missing-cases [[k opt-sym a fs] & rest] u-type) <-
-     (exist [us]
+(all [opts u-type case-node] (check-no-missing-cases opts u-type case-node ! "Invalid options" opts))
+(all [k opt-sym a fs rest u-type case-node]
+     (check-no-missing-cases [[k opt-sym a fs] & rest] u-type case-node) <-
+     (exist [us s2 fs2]
             (fmt-type u-type us)
-            (= :no :yes ! "Incomplete case expression for type" us ". Missing case:" opt-sym)))
-(all [u-type] (check-no-missing-cases [] u-type))
+            (symbol-name opt-sym s2)
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= :no :yes ! "Incomplete case expression" case-node "for type" us ". Missing case:" fs2)))
+(all [u-type case-node] (check-no-missing-cases [] u-type case-node))
 
 (all [opt br-node pat body ctx cs blin]
      (check-one-case-branch opt br-node pat body ctx cs blin ! "Invalid case branch" opt))
-(all [_k opt-sym opt-arity opt-fields br-node pat body is-ref u-type res-t cs blin]
+(all [_k opt-sym opt-arity opt-fields br-node pat body is-ref u-type res-t _case-node cs blin]
      (check-one-case-branch [_k opt-sym opt-arity opt-fields]
-                            br-node pat body [is-ref u-type res-t] cs blin) <-
+                            br-node pat body [is-ref u-type res-t _case-node] cs blin) <-
      (exist [sub-pats sub-ts]
             (extract-case-branch-pats pat opt-sym opt-arity opt-fields is-ref u-type sub-pats sub-ts)
             (check-case-branch-body br-node sub-pats sub-ts body res-t cs blin)))
@@ -3910,42 +3914,54 @@
 
 ;; Match `inner-pat` against expected union option `(opt-sym, opt-arity)`,
 ;; returning its `sub-pats`.
+;; Note: use metadata-free symbol `fs2` for `opt-sym` so diagnostics anchor to
+;; the offending branch pattern in the user's code rather than the union
+;; definition (or built-in `neutrino.y0` line).
 (all [pat opt-sym opt-arity u-type sub-pats]
-     (match-case-opt-pat pat opt-sym opt-arity u-type sub-pats
-                         ! "Expected case" opt-sym ", found" pat))
+     (match-case-opt-pat pat opt-sym opt-arity u-type sub-pats) <-
+     (exist [s2 fs2]
+            (symbol-name opt-sym s2)
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= :no :yes ! "Expected case" fs2 ", found" pat)))
 
 (all [opt-sym opt-arity u-type]
      (match-case-opt-pat [:list_empty_pat] opt-sym opt-arity u-type []) <-
-     (exist [eq]
+     (exist [eq s2 fs2]
             (eq-sym opt-sym neutrino.builtin/nil eq)
-            (= eq :yes ! "Expected case" opt-sym ", found []")))
+            (symbol-name opt-sym s2)
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= eq :yes ! "Expected case" fs2 ", found" ?)))
 
 (all [h t opt-sym opt-arity u-type]
      (match-case-opt-pat [:list_cons_pat h t] opt-sym opt-arity u-type [h t]) <-
-     (exist [eq]
+     (exist [eq s2 fs2]
             (eq-sym opt-sym neutrino.builtin/cons eq)
-            (= eq :yes ! "Expected case" opt-sym ", found" ?)))
+            (symbol-name opt-sym s2)
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= eq :yes ! "Expected case" fs2 ", found" ?)))
 
 (all [sym opt-sym opt-arity u-type]
      (match-case-opt-pat [:ident sym] opt-sym opt-arity u-type []) <-
-     (exist [s1 s2 fu]
+     (exist [s1 s2 fs2 fu]
             (symbol-name sym s1)
             (symbol-name opt-sym s2)
-            (= s1 s2 ! "Expected case" opt-sym ", found" sym)
-            (= opt-arity 0 ! "Expected" opt-sym "to have arity" opt-arity ", found 0")
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= s1 s2 ! "Expected case" fs2 ", found" sym)
+            (= opt-arity 0 ! "Expected" sym "to have arity" opt-arity ", found 0")
             (fmt-type u-type fu)
             (ctor-ref ? fu)))
 
 (all [id rest-ctor opt-sym opt-arity u-type sub-pats]
      (match-case-opt-pat [:ctor_pat id & rest-ctor] opt-sym opt-arity u-type sub-pats) <-
-     (exist [sym s1 s2 actual fu]
+     (exist [sym s1 s2 fs2 actual fu]
             (= id [:ident sym])
             (unwrap-opt-pat-list rest-ctor sub-pats)
             (symbol-name sym s1)
             (symbol-name opt-sym s2)
-            (= s1 s2 ! "Expected case" opt-sym ", found" sym)
+            (symbolize "neutrino.fmt" [s2] fs2)
+            (= s1 s2 ! "Expected case" fs2 ", found" sym)
             (length sub-pats actual)
-            (= actual opt-arity ! "Expected" opt-sym "to have arity" opt-arity ", found" actual)
+            (= actual opt-arity ! "Expected" sym "to have arity" opt-arity ", found" actual)
             (fmt-type u-type fu)
             (ctor-ref id fu)))
 
