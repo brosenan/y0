@@ -52,14 +52,14 @@ instance filter(Seq, P) : seq(T)
 
 struct until(Seq, P) = until(Seq, P);
 instance until(Seq, P) : seq(T)
-    where Seq : seq(T), P : (&T~>bool) {
+    where Seq : seq(T), Seq : delete, T : delete, P : (&T~>bool), P : delete {
     empty(&until(s, p)) = false;
     next(until(s, p)) = case next(s) {
         just((a, s)) => case &p[&a] {
-            true => none;
-            false => just(a, until(s, p));
+            true => none del a del p del s;
+            false => just((a, until(s, p)));
         };
-        none => none;
+        none => none del p;
     };
 }
 
@@ -69,6 +69,7 @@ instance nat : seq(int64) {
     next(nat(n)) = just((n, nat(n+1)));
 }
 
-fn range(from, to, step) =
+fn range(from: int64, to: int64, step) =
     nat(0) >>
-    map(n~>n*step + from);
+    map(n~>n*step + from) >>
+    until(n~>n >= to);

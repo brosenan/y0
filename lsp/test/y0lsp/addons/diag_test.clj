@@ -134,10 +134,11 @@
            diags) => truthy)
    (shutdown)))
 
-;; Non-recoverable semantic errors (where `apply-statements` returns an `:err`
-;; status rather than only recording recoverable errors) must also be reported
-;; with their actual message — never as an empty `""` string, which causes
-;; VS Code to reject the entire `publishDiagnostics` notification.
+;; Failing top-level definitions in Neutrino (e.g., an undeclared function with
+;; an uninferrable argument, a declaration referencing an unknown type, or a
+;; malformed instance) must report only their semantic diagnostic — never a
+;; cascading non-recoverable `$vars has non-ground value _` error — and every
+;; published diagnostic must have a non-empty message.
 (fact
  (let [ret (atom nil)
        {:keys [notify on-notification shutdown]} (addon-test "docsync" "diag")]
@@ -146,10 +147,11 @@
    (notify "textDocument/didOpen"
            {:text-document
             {:uri "file:///path/to/unground.neut"
-             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0) >> map(n~>n*step + from);"}})
+             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0) >> map(n~>n*step + from);\ndeclare bad_decl(nope) -> int64;\ninstance int64 : bogus {}"}})
    (let [diags (:diagnostics @ret)]
-     (seq diags) => truthy
+     (count diags) => 3
      (every? #(and (string? (:message %))
-                   (not (clojure.string/blank? (:message %))))
+                   (not (clojure.string/blank? (:message %)))
+                   (not (clojure.string/includes? (:message %) "non-ground")))
              diags) => truthy)
    (shutdown)))

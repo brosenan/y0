@@ -1042,6 +1042,12 @@
   (defmethod bind-one-ref-pat [pt ptr cont]
     (unwrap-ref-struct-pats rest pt ptr cont)))
 
+(impl [inner _t] (pat-binder) [:typed_pat inner _t]
+  (defmethod bind-one-pat [pt val cont]
+    (bind-one-pat inner pt val cont))
+  (defmethod bind-one-ref-pat [pt ptr cont]
+    (bind-one-ref-pat inner pt ptr cont)))
+
 (impl [inner] (pat-binder) [:ref_pat inner]
   (defmethod bind-one-pat [pt val cont]
     (bind-ref-pat-inner pt inner val cont))

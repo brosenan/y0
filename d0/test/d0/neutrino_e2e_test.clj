@@ -316,3 +316,16 @@
       assert to_str((0, \"hi\")) == \"(0,hi)\";
       assert to_str((0, \"mid\", 1)) == \"(0,mid,N)\";
       assert drop_weird(w_cons(\"a\", w_cons(1, w_cons(\"b\", w_nil)))) == 123;") => :ok))
+
+(fact "Optional parameter type annotations compile and execute natively"
+  (assert-neutrino-passes!
+    "struct map_seq(Seq, F) = map_seq(Seq, F);
+     struct nat = nat(int64);
+     fn scale_shift(from: int64, step) =
+         nat(0) >> map_seq(n ~> n * step + from);
+     fn add_ann(x: int64, y) = x + y;
+     assert add_ann(3, 4) == 7;
+     assert let << {
+         map_seq(nat(n), f) = scale_shift(10, 2);
+         &f[n + 3] == 16 del f
+     };") => :ok)

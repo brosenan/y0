@@ -252,7 +252,7 @@ dispatches type-class instances on each type constructor without key collisions:
 Built-in type constructors keyed by string name (module-independent fallback).
 ```clojure
 (all [s canon arity]
-     (builtin-type-ctor s canon arity ! "Unknown type" s))
+     (builtin-type-ctor s canon arity !))
 (fact (builtin-type-ctor "int64" neutrino.builtin/int64 0))
 (fact (builtin-type-ctor "float64" neutrino.builtin/float64 0))
 (fact (builtin-type-ctor "string" neutrino.builtin/string 0))
@@ -1718,7 +1718,7 @@ type variables with fresh logic variables.
 Built-in function lookup by `(string-name, arity)`.
 ```clojure
 (all [s arity params ret cs]
-     (builtin-fn-sig s arity params ret cs ! "Undefined function" s "with arity" arity))
+     (builtin-fn-sig s arity params ret cs !))
 
 ```
 Built-in constructors
@@ -1770,9 +1770,12 @@ Lookup function signature: user-defined (or imported) first, then built-in.
      (fn-sig key params ret cs))
 (all [key sym arity params ret cs]
      (lookup-fn-sig-dispatch :no key sym arity params ret cs) <-
-     (exist [s]
+     (exist [s expected-arity]
             (symbol-name sym s)
-            (builtin-fn-sig s arity params ret cs)))
+            (builtin-fn-sig s expected-arity params ret cs
+                            ! "Undefined function" sym "with arity" arity)
+            (= arity expected-arity
+               ! "Function" sym "expects" expected-arity "argument(s), got" arity)))
 
 ```
 Export helper for `fn-sig` (works cleanly across arity-overloaded functions).
@@ -1889,7 +1892,7 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
                     (resolve-def-fields raw-fields tparams name fields)))
             (= result-t [name & gtparams])
             (analyze-recursive-deletable name gtparams fields del-res)
-            (= sinfo [name ctor-sym gtparams field-arity fields ctor-key result-t del-res])))
+            (= sinfo [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res])))
 
 (all [name arity]
      (register-type-ctor name arity) =>
@@ -1897,9 +1900,14 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
      (export #{:global} [name' name]
              (fact (type-ctor name' name arity))))
 
-(all [sinfo] (register-struct-ctor sinfo) =>)
-(all [name ctor-sym gtparams field-arity fields ctor-key result-t del-res]
-     (register-struct-ctor [name ctor-sym gtparams field-arity fields ctor-key result-t del-res]) =>
+(all [sinfo k]
+     (register-struct-ctor sinfo) =>
+     (assert! (inspect sinfo k))
+     (register-struct-ctor-k k sinfo))
+(all [k sinfo] (register-struct-ctor-k k sinfo) =>)
+(all [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res]
+     (register-struct-ctor-k :vector [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res]) =>
+     (register-type-ctor name arity)
      (fact (has-user-struct-ctor ctor-key :yes))
      (fact (struct-ctor ctor-key name gtparams fields))
      (fact (d0-meta name [:struct gtparams fields]))
@@ -1916,7 +1924,6 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
 (all [name-ident rest name arity sinfo]
      [:struct_def name-ident & rest] =>
      (assert (analyze-struct-def name-ident rest name arity sinfo))
-     (register-type-ctor name arity)
      (register-struct-ctor sinfo))
 
 (all [arity sym] (maybe-register-struct-ctor0 arity sym) =>)
@@ -2046,16 +2053,17 @@ Auto-derive `basic_type` for enum-like unions (all options have 0 fields).
        (all $vars
             (basic-type-kind $head :yes))))
 
-(all [name-ident rest name gtparams arity opts all-zero del-res]
-     (analyze-union-def name-ident rest name gtparams arity opts all-zero del-res) <-
-     (exist [raw-tparams raw-opts tparams all-fields]
+(all [name-ident rest uinfo]
+     (analyze-union-def name-ident rest uinfo) <-
+     (exist [name raw-tparams raw-opts tparams gtparams arity opts all-fields all-zero del-res]
             (= name-ident [:ident name])
             (parse-union-rest rest name raw-tparams raw-opts)
             (validate-type-params raw-tparams name tparams)
             (tvar-template-syms tparams gtparams)
             (length tparams arity)
             (type-ref name-ident arity)
-            (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res)))
+            (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res)
+            (= uinfo [name gtparams arity opts all-zero del-res])))
 
 (all [name arity raw-opts tparams gtparams opts all-fields all-zero del-res]
      (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res) <-
@@ -2064,16 +2072,23 @@ Auto-derive `basic_type` for enum-like unions (all options have 0 fields).
              (resolve-union-opts raw-opts tparams name opts all-fields all-zero)))
      (analyze-recursive-deletable name gtparams all-fields del-res))
 
-(all [name-ident rest
-      name gtparams arity opts all-zero del-res]
-     [:union_def name-ident & rest] =>
-     (assert
-      (analyze-union-def name-ident rest name gtparams arity opts all-zero del-res))
+(all [uinfo k]
+     (register-union-def uinfo) =>
+     (assert! (inspect uinfo k))
+     (register-union-def-k k uinfo))
+(all [k uinfo] (register-union-def-k k uinfo) =>)
+(all [name gtparams arity opts all-zero del-res]
+     (register-union-def-k :vector [name gtparams arity opts all-zero del-res]) =>
      (register-type-ctor name arity)
      (fact (union-def name gtparams opts))
      (register-union-opts opts name gtparams [])
      (emit-auto-basic all-zero name gtparams)
      (emit-auto-delete del-res name gtparams))
+
+(all [name-ident rest uinfo]
+     [:union_def name-ident & rest] =>
+     (assert (analyze-union-def name-ident rest uinfo))
+     (register-union-def uinfo))
 
 ```
 ## Type Class Definitions (`class_def`)
@@ -2356,9 +2371,13 @@ Register each method of a class as a polymorphic `fn-sig` (and export if ident).
      (pack-class-info [cpred modes gself gcparams super-cs] fm sm
                       [cpred modes gself gcparams super-cs fm sm]))
 
-(all [cname cname-node cinfo] (register-class-def cname cname-node cinfo) =>)
+(all [cname cname-node cinfo k]
+     (register-class-def cname cname-node cinfo) =>
+     (assert! (inspect cinfo k))
+     (register-class-def-k k cname cname-node cinfo))
+(all [k cname cname-node cinfo] (register-class-def-k k cname cname-node cinfo) =>)
 (all [cname cname-node cpred modes gself gcparams super-cs full-methods stored-methods]
-     (register-class-def cname cname-node [cpred modes gself gcparams super-cs full-methods stored-methods]) =>
+     (register-class-def-k :vector cname cname-node [cpred modes gself gcparams super-cs full-methods stored-methods]) =>
      (fact (class-info cname cpred modes gself gcparams stored-methods :yes))
      (fact (class-super-cs cpred gself gcparams super-cs))
      (with-meta [$cpred cpred $cname cname]
@@ -2806,17 +2825,25 @@ Notice we register the instance rule BEFORE checking method bodies so
 recursive instances (like `list(T) : named_type`, `list(T) : eq`, `filter(S, F) : seq(T)`)
 can invoke themselves recursively!
 ```clojure
-(all [head-node class-ref rest
-      cpred inst-gvars canon-head canon-aux canon-cs method-info]
-     [:instance_def head-node class-ref & rest] =>
-     (assert
-      (analyze-instance-def head-node class-ref rest
-                            [cpred inst-gvars canon-head canon-aux canon-cs]
-                            method-info))
+(all [inst-info method-info head-node class-ref k]
+     (emit-and-check-instance inst-info method-info head-node class-ref) =>
+     (assert! (inspect inst-info k))
+     (emit-and-check-instance-k k inst-info method-info head-node class-ref))
+(all [k inst-info method-info head-node class-ref]
+     (emit-and-check-instance-k k inst-info method-info head-node class-ref) =>)
+(all [cpred inst-gvars canon-head canon-aux canon-cs method-info head-node class-ref]
+     (emit-and-check-instance-k :vector [cpred inst-gvars canon-head canon-aux canon-cs]
+                                method-info head-node class-ref) =>
      (emit-instance-rule cpred inst-gvars canon-head canon-aux canon-cs)
      (assert
       (check-instance-methods-packed method-info head-node class-ref))
      (register-d0-inst-methods method-info cpred inst-gvars canon-head canon-aux canon-cs))
+
+(all [head-node class-ref rest inst-info method-info]
+     [:instance_def head-node class-ref & rest] =>
+     (assert
+      (analyze-instance-def head-node class-ref rest inst-info method-info))
+     (emit-and-check-instance inst-info method-info head-node class-ref))
 
 ```
 ## Function Declarations (`fn_decl`) and Definitions (`fn_def`)
@@ -2829,16 +2856,17 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
 (on-conflict [fn-key _gv _ps _r _cs] (fn-decl-template fn-key _gv _ps _r _cs)
   ! "Conflicting declaration for function" fn-key ". Previous declaration:" ?prev)
 
-(all [fname-node rest fname arity fn-key gvars ptypes ret cs is-id]
-     (analyze-fn-decl fname-node rest fname arity fn-key gvars ptypes ret cs is-id) <-
-     (exist [pnodes ret-node where-cs]
+(all [fname-node rest dinfo]
+     (analyze-fn-decl fname-node rest dinfo) <-
+     (exist [fname arity fn-key gvars ptypes ret cs is-id pnodes ret-node where-cs]
             (fn-name-sym fname-node fname)
             (parse-decl-rest rest pnodes ret-node where-cs)
             (length pnodes arity)
             (make-fn-key fname arity fn-key)
             (is-ident-fn-name fname-node is-id)
             (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs)
-            (decorate-fn-ref fname-node ptypes ret)))
+            (decorate-fn-ref fname-node ptypes ret)
+            (= dinfo [fname arity fn-key gvars ptypes ret cs is-id])))
 
 (all [pnodes ret-node where-cs gvars ptypes ret cs]
      (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs) <-
@@ -2856,11 +2884,13 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
                     (resolve-type ret-node ret)
                     (resolve-constraints where-cs cs)))))
 
-(all [fname-node rest
-      fname arity fn-key gvars ptypes ret cs is-id]
-     [:fn_decl fname-node & rest] =>
-     (assert
-      (analyze-fn-decl fname-node rest fname arity fn-key gvars ptypes ret cs is-id))
+(all [dinfo k]
+     (register-fn-decl dinfo) =>
+     (assert! (inspect dinfo k))
+     (register-fn-decl-k k dinfo))
+(all [k dinfo] (register-fn-decl-k k dinfo) =>)
+(all [fname arity fn-key gvars ptypes ret cs is-id]
+     (register-fn-decl-k :vector [fname arity fn-key gvars ptypes ret cs is-id]) =>
      (fact (has-fn-sig fn-key :yes))
      (fact (fn-decl-template fn-key gvars ptypes ret cs))
      (maybe-register-sym-def-site is-id fname)
@@ -2872,6 +2902,11 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
        (all $vars
             (fn-sig $key $ptypes $ret $cs)))
      (maybe-export-method is-id fname arity))
+
+(all [fname-node rest dinfo]
+     [:fn_decl fname-node & rest] =>
+     (assert (analyze-fn-decl fname-node rest dinfo))
+     (register-fn-decl dinfo))
 
 ```
 Helper: check a function/method body against a known (rigidified) signature.
@@ -2945,27 +2980,39 @@ rigidify all type vars, assume its constraints, and check the body!
 ```
 Case 2: Undeclared function — infer parameter types and return type!
 ```clojure
-(all [fname-node pat-nodes body ptypes ret-t gen-vars]
-     (infer-undeclared-fn fname-node pat-nodes body ptypes ret-t gen-vars) <-
-     (exist [pvars pat-cs body-cs body-lin all-cs n-out]
+(all [fname-node pat-nodes body finfo]
+     (infer-undeclared-fn fname-node pat-nodes body finfo) <-
+     (exist [ptypes ret-t gen-vars pvars pat-cs body-cs body-lin all-cs n-out]
             (fresh-type-vec pat-nodes ptypes)
             (check-fn-params pat-nodes ptypes pvars pat-cs body ret-t body-cs body-lin)
             (vec-concat pat-cs body-cs all-cs)
             (check-params-ground pvars)
+            (check-ptypes-ground ptypes pat-nodes)
             (check-constraints all-cs)
             (lin-check-scope pvars body-lin)
             (decorate-fn-ref fname-node ptypes ret-t)
-            (generalize-type ret-t [] n-out [] gen-vars)))
+            (generalize-type ret-t [] n-out [] gen-vars)
+            (= finfo [ptypes ret-t gen-vars])))
 
-(all [fname-node fname fn-key arity is-id pat-nodes body ptypes ret-t gen-vars]
-     (handle-fn-def :no fname-node fname fn-key arity is-id pat-nodes body) =>
-     (assert (infer-undeclared-fn fname-node pat-nodes body ptypes ret-t gen-vars))
+(all [finfo fname fn-key arity is-id pat-nodes body k]
+     (register-inferred-fn finfo fname fn-key arity is-id pat-nodes body) =>
+     (assert! (inspect finfo k))
+     (register-inferred-fn-k k finfo fname fn-key arity is-id pat-nodes body))
+(all [k finfo fname fn-key arity is-id pat-nodes body]
+     (register-inferred-fn-k k finfo fname fn-key arity is-id pat-nodes body) =>)
+(all [ptypes ret-t gen-vars fname fn-key arity is-id pat-nodes body]
+     (register-inferred-fn-k :vector [ptypes ret-t gen-vars] fname fn-key arity is-id pat-nodes body) =>
      (fact (has-fn-sig fn-key :yes))
      (fact (d0-meta fn-key [:user-fn gen-vars ptypes ret-t pat-nodes body]))
      (maybe-register-sym-def-site is-id fname)
      (with-meta [$vars gen-vars $key fn-key $ptypes ptypes $ret ret-t]
        (all $vars (fn-sig $key $ptypes $ret [])))
      (maybe-export-method is-id fname arity))
+
+(all [fname-node fname fn-key arity is-id pat-nodes body finfo]
+     (handle-fn-def :no fname-node fname fn-key arity is-id pat-nodes body) =>
+     (assert (infer-undeclared-fn fname-node pat-nodes body finfo))
+     (register-inferred-fn finfo fname fn-key arity is-id pat-nodes body))
 
 (all [xs ts] (fresh-type-vec xs ts ! "Invalid pattern list" xs))
 (all [x xs t ts]
@@ -2982,6 +3029,17 @@ Verify every parameter variable in an undeclared function has a ground type.
      (check-ground-type t def-node)
      (check-params-ground rest))
 (fact (check-params-ground []))
+
+```
+Also verify every full parameter type in `ptypes` is ground (catches
+unannotated wildcards `_` inside undeclared `fn` parameter patterns).
+```clojure
+(all [ts ps] (check-ptypes-ground ts ps ! "Invalid parameter types" ts))
+(all [t ts p ps]
+     (check-ptypes-ground [t & ts] [p & ps]) <-
+     (check-ground-type t p)
+     (check-ptypes-ground ts ps))
+(fact (check-ptypes-ground [] []))
 
 ```
 ## Top-Level `assert` and `import` Statements
@@ -3048,6 +3106,19 @@ Check a single pattern `p` against `expected-t`, then continue with `ps` / `ts`.
 (all [p t ps ts vars-in vars-out cs-in cs-out]
      (check-one-pat-collect p t ps ts vars-in vars-out cs-in cs-out
                             ! "Invalid pattern" p))
+
+```
+Type-annotated pattern `pat : type`: resolve `type`, unify with expected `t`,
+then check the inner pattern.
+```clojure
+(all [inner type-node t ps ts vars-in vars-out cs-in cs-out]
+     (check-one-pat-collect [:typed_pat inner type-node] t ps ts vars-in vars-out cs-in cs-out) <-
+     (exist [ann-t ft fa]
+            (resolve-type type-node ann-t)
+            (fmt-type t ft)
+            (fmt-type ann-t fa)
+            (= t ann-t ! "Type mismatch in pattern" inner ": expected" ft ", annotated as" fa)
+            (check-one-pat-collect inner t ps ts vars-in vars-out cs-in cs-out)))
 
 ```
 Literals are NEVER valid l-value patterns in Neutrino!
@@ -3315,6 +3386,9 @@ literals, and 0-arity constructors).
      (exist [c0]
             (is-ctor0 sym c0)
             (extract-ident-pat-var c0 sym acc out)))
+(all [inner _t acc out]
+     (extract-pat-vars [:typed_pat inner _t] acc out) <-
+     (extract-pat-vars inner acc out))
 (all [inner acc out]
      (extract-pat-vars [:ref_pat inner] acc out) <-
      (extract-pat-vars inner acc out))

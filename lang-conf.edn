@@ -335,7 +335,9 @@ paren_type = <'('> type <')'>
 
 (* Patterns *)
 pat_list = pattern (<','> pattern)*
-<pattern> = ref_pat | non_ref_pat
+<pattern> = typed_pat | untyped_pat
+typed_pat = untyped_pat <':'> type
+<untyped_pat> = ref_pat | non_ref_pat
 ref_pat = <'&'> ref_inner_pat
 <ref_inner_pat> = ctor_pat | tuple_pat | list_empty_pat | list_cons_pat | ident
 <non_ref_pat> = wildcard | ctor_pat | tuple_pat | list_empty_pat | list_cons_pat | ident | literal
@@ -394,7 +396,7 @@ not_expr = <#'not(?![a-zA-Z_0-9])'> unary_expr
               | list_expr | tuple_expr | paren_expr | literal | ident
 
 case_expr = <'case'> expr <'{'> case_branch (<';'> case_branch)* <';'>? <'}'>
-case_branch = pattern <'=>'> expr
+case_branch = untyped_pat <'=>'> expr
 
 if_expr = <'if'> expr <'{'> expr <'}'> <'else'> <'{'> expr <'}'>
 

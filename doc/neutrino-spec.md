@@ -1523,3 +1523,64 @@ assert bright(swatch(99)) == 99;
 ```status
 Success
 ```
+
+### Built-in Function Arity Mismatch Diagnostics
+
+Calling a built-in function or constructor (such as `just`) with the wrong number of arguments reports an explicit arity error anchored to the callee:
+
+```neutrino
+fn bad_just(a, b) = just(a, b);
+```
+```status
+ERROR: Function just expects 1 argument(s), got 2 in fn bad_just(a, b) = just(a, b);
+```
+
+### Optional Type Annotations on Patterns (`pat : type`)
+
+An undeclared `fn` (as well as lambda parameters, `let <<` bindings, and nested patterns) may optionally annotate any pattern with `: type` so input types can be fixed while still inferring the remaining parameters and the return type (useful when the return type involves anonymous closure types):
+
+```neutrino
+struct map_seq(Seq, F) = map_seq(Seq, F);
+struct nat = nat(int64);
+
+fn scale_shift(from: int64, step) =
+    nat(0) >>
+    map_seq(n ~> n * step + from);
+
+assert let << {
+    map_seq(nat(n), f) = scale_shift(10, 2);
+    &f[n + 3] == 16 del f
+};
+
+fn add_annotated(x: int64, y) = x + y;
+assert add_annotated(3, 4) == 7;
+
+fn first_ref((a: &int64, _: &int64)) = *a;
+assert let << {
+    x = 42;
+    y = 99;
+    first_ref((&x, &y)) == 42
+};
+```
+```status
+Success
+```
+
+Annotating a pattern with a type that conflicts with an explicit `declare` reports a type mismatch:
+
+```neutrino
+declare expects_str(string) -> int64;
+fn expects_str(s: int64) = s;
+```
+```status
+ERROR: Type mismatch in pattern s : expected string , annotated as int64 in fn expects_str(s: int64) = s;
+```
+
+Annotating a pattern with an unknown type reports an error:
+
+```neutrino
+fn bad_ann(x: nonexistent) = x;
+```
+```status
+ERROR: Unknown type nonexistent in fn bad_ann(x: nonexistent) = x;
+```
