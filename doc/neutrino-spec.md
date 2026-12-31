@@ -1658,3 +1658,17 @@ declare missing_fn(int64, int64) -> int64;
 ```status
 ERROR: Declared function missing_fn with arity 2 has no definition in declare missing_fn(int64, int64) -> int64;
 ```
+
+### Localized Lambda Parameter and Body Type-Mismatch Diagnostics
+
+When a lambda literal's inferred parameter or return type conflicts with the function type expected by a constraint, the diagnostic anchors directly to the lambda parameter or body:
+
+```neutrino
+declare apply_ref_pred(&int64, P) -> bool where P : (&int64 ~> bool), P : delete;
+fn apply_ref_pred(x, p) = &p[x] del p;
+fn take_val(n: int64) = n == 0;
+fn bad_lam(x: &int64) = apply_ref_pred(x, n ~> take_val(n));
+```
+```status
+ERROR: Type mismatch in lambda parameter n : inferred int64 , expected ref-int64 in fn bad_lam(x: &int64) = apply_ref_pred(x, n ~> take_val(n));
+```

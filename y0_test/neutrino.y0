@@ -1044,8 +1044,22 @@
                ! "Type class" cpred "argument mismatch for" ft
                ": expected" fe ", found" fa)))
 
+(all [pat body ea er aa ar]
+     (unify-lambda-aux pat body ea er aa ar) <-
+     (exist [fea faa fer far]
+            (fmt-type ea fea)
+            (fmt-type aa faa)
+            (= aa ea
+               ! "Type mismatch in lambda parameter" pat ": inferred" fea
+               ", expected" faa)
+            (fmt-type er fer)
+            (fmt-type ar far)
+            (= ar er
+               ! "Type mismatch in lambda body" body ": inferred" fer
+               ", expected" far)))
+
 (all [t ea er aa ar]
-     (unify-aux-by-cls neutrino.cls/fn-once t [ea er] [aa ar]) <-
+     (unify-fn-once-generic t ea er aa ar) <-
      (exist [ft fea faa fer far]
             (fmt-type t ft)
             (fmt-type ea fea)
@@ -1060,7 +1074,7 @@
                ", found" far)))
 
 (all [t ea er aa ar]
-     (unify-aux-by-cls neutrino.cls/fn-many t [ea er] [aa ar]) <-
+     (unify-fn-many-generic t ea er aa ar) <-
      (exist [ft fea faa fer far]
             (fmt-type t ft)
             (fmt-type ea fea)
@@ -1073,6 +1087,42 @@
             (= ar er
                ! "Return type mismatch invoking" ft "with []: expected" fer
                ", found" far)))
+
+(all [lam t ea er aa ar]
+     (unify-fn-once-lam lam t ea er aa ar) <-
+     (unify-fn-once-generic t ea er aa ar))
+(all [pat body _caps t ea er aa ar]
+     (unify-fn-once-lam [:lam-once pat body _caps] t ea er aa ar) <-
+     (unify-lambda-aux pat body ea er aa ar))
+
+(all [lam t ea er aa ar]
+     (unify-fn-many-lam lam t ea er aa ar) <-
+     (unify-fn-many-generic t ea er aa ar))
+(all [pat body _caps t ea er aa ar]
+     (unify-fn-many-lam [:lam-many pat body _caps] t ea er aa ar) <-
+     (unify-lambda-aux pat body ea er aa ar))
+
+(all [t ea er aa ar]
+     (unify-fn-once-aux t ea er aa ar) <-
+     (unify-fn-once-generic t ea er aa ar))
+(all [a r caps lam ea er aa ar]
+     (unify-fn-once-aux [neutrino.builtin/fn-once a r caps lam] ea er aa ar) <-
+     (unify-fn-once-lam lam [neutrino.builtin/fn-once a r caps lam] ea er aa ar))
+
+(all [t ea er aa ar]
+     (unify-fn-many-aux t ea er aa ar) <-
+     (unify-fn-many-generic t ea er aa ar))
+(all [a r caps lam ea er aa ar]
+     (unify-fn-many-aux [neutrino.builtin/fn-many a r caps lam] ea er aa ar) <-
+     (unify-fn-many-lam lam [neutrino.builtin/fn-many a r caps lam] ea er aa ar))
+
+(all [t ea er aa ar]
+     (unify-aux-by-cls neutrino.cls/fn-once t [ea er] [aa ar]) <-
+     (unify-fn-once-aux t ea er aa ar))
+
+(all [t ea er aa ar]
+     (unify-aux-by-cls neutrino.cls/fn-many t [ea er] [aa ar]) <-
+     (unify-fn-many-aux t ea er aa ar))
 
 (all [is-basic cpred t aux] (assume-one-constraint is-basic cpred t aux) =>)
 (all [cpred t aux

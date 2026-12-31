@@ -185,4 +185,15 @@
      (some #(and (clojure.string/starts-with? (:message %) "Declared function missing_fn with arity 2 has no definition")
                  (= (-> % :range :start :line) 1))
            diags) => truthy)
+   ;; Lambda parameter mismatch must anchor directly to the lambda parameter `n`
+   ;; rather than the entire enclosing `fn` definition.
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/lam_loc.neut"
+             :text "declare use_ref_pred(&int64, P) -> bool where P : (&int64 ~> bool), P : delete;\nfn use_ref_pred(x, p) = &p[x] del p;\nfn take_val(n: int64) = n == 0;\nfn caller(x: &int64) =\n  use_ref_pred(\n    x,\n    n ~> take_val(n)\n  );"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 1
+     (some #(and (clojure.string/starts-with? (:message %) "Type mismatch in lambda parameter n : inferred int64 , expected ref-int64")
+                 (= (-> % :range :start :line) 6))
+           diags) => truthy)
    (shutdown)))
