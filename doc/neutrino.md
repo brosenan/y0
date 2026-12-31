@@ -185,6 +185,7 @@ Map operator strings to clean, EDN-safe canonical operator symbols.
 (fact (op-str-to-sym "-" neutrino.op/minus))
 (fact (op-str-to-sym "*" neutrino.op/times))
 (fact (op-str-to-sym "/" neutrino.op/div))
+(fact (op-str-to-sym "%" neutrino.op/mod))
 (fact (op-str-to-sym "del" neutrino.op/del))
 (fact (op-str-to-sym "![]" neutrino.op/invoke-once))
 (fact (op-str-to-sym "[]" neutrino.op/invoke-many))
@@ -783,6 +784,13 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
 (fact (neutrino.cls/div [neutrino.builtin/int64] []))
 (fact (neutrino.cls/div [neutrino.builtin/float64] []))
 
+(all [t aux]
+     (neutrino.cls/mod t aux ! "Type" t "is not an instance of class mod"))
+(on-conflict [t _aux] (neutrino.cls/mod t _aux)
+  ! "Conflicting instance for type" t "of class mod . Previous instance:" ?prev)
+(fact (neutrino.cls/mod [neutrino.builtin/int64] []))
+(fact (neutrino.cls/mod [neutrino.builtin/float64] []))
+
 ```
 ### `(A -> R)` (`fn_once_class`) and `(A ~> R)` (`fn_many_class`)
 ```clojure
@@ -869,6 +877,11 @@ Each class records:
 (fact (builtin-class-info "div" neutrino.cls/div []
                           neutrino.gen/T []
                           [[neutrino.op/div 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
+                          :yes))
+
+(fact (builtin-class-info "mod" neutrino.cls/mod []
+                          neutrino.gen/T []
+                          [[neutrino.op/mod 2 [neutrino.gen/T neutrino.gen/T] neutrino.gen/T [] []]]
                           :yes))
 
 ```
@@ -2888,6 +2901,44 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
                     (resolve-type ret-node ret)
                     (resolve-constraints where-cs cs)))))
 
+```
+Module-level completeness checks: every top-level `declare` in a module
+registers a check that runs at `[:module_end mod]` and verifies a matching
+`fn` definition was supplied in the same module.
+```clojure
+(all [mod] (module-ended mod :no))
+(on-conflict [mod _v] (module-ended mod _v)
+  ! "Internal error: duplicate module-ended entry for" mod)
+(all [fn-key] (fn-decl-checked fn-key :no))
+(on-conflict [fn-key _v] (fn-decl-checked fn-key _v)
+  ! "Internal error: duplicate fn-decl-checked entry for" fn-key)
+
+(all [mod]
+     [:module_end mod] =>
+     (run-module-end-checks mod)
+     (fact (module-ended mod :yes)))
+
+(all [mod] (run-module-end-checks mod) =>)
+
+(all [mod fn-key fname arity ended checked]
+     (check-decl-at-module-end mod fn-key fname arity) =>
+     (assert!
+      (exist []
+             (module-ended mod ended)
+             (fn-decl-checked fn-key checked)))
+     (check-fn-decl-if-active ended checked fn-key fname arity))
+
+(all [fn-key fname arity]
+     (require-fn-defined fn-key fname arity) <-
+     (fn-defined fn-key ! "Declared function" fname "with arity" arity "has no definition"))
+
+(all [ended checked fn-key fname arity]
+     (check-fn-decl-if-active ended checked fn-key fname arity) =>)
+(all [fn-key fname arity]
+     (check-fn-decl-if-active :no :no fn-key fname arity) =>
+     (fact (fn-decl-checked fn-key :yes))
+     (assert (require-fn-defined fn-key fname arity)))
+
 (all [dinfo k]
      (register-fn-decl dinfo) =>
      (assert! (inspect dinfo k))
@@ -2905,6 +2956,10 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
                  $cs cs]
        (all $vars
             (fn-sig $key $ptypes $ret $cs)))
+     (with-meta [$key fn-key $fname fname $arity arity]
+       (all [mod]
+            (run-module-end-checks mod) =>
+            (check-decl-at-module-end mod $key $fname $arity)))
      (maybe-export-method is-id fname arity))
 
 (all [fname-node rest dinfo]
@@ -3494,6 +3549,7 @@ Binary & unary expressions in free-var collector
 (all [a b acc out] (collect-free [:sub a b] acc out) <- (collect-free-bin a b acc out))
 (all [a b acc out] (collect-free [:mul a b] acc out) <- (collect-free-bin a b acc out))
 (all [a b acc out] (collect-free [:div a b] acc out) <- (collect-free-bin a b acc out))
+(all [a b acc out] (collect-free [:mod a b] acc out) <- (collect-free-bin a b acc out))
 (all [a b acc out] (collect-free [:invoke_once a b] acc out) <- (collect-free-bin a b acc out))
 (all [a b acc out] (collect-free [:invoke_many a b] acc out) <- (collect-free-bin a b acc out))
 (all [a b acc out] (collect-free [:list_cons a b] acc out) <- (collect-free-bin a b acc out))
@@ -3819,6 +3875,7 @@ Arithmetic operators (`+`, `-`, `*`, `/`)
 (all [a b ta cs lin] (infer-expr-impl [:sub a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/minus ta cs lin))
 (all [a b ta cs lin] (infer-expr-impl [:mul a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/times ta cs lin))
 (all [a b ta cs lin] (infer-expr-impl [:div a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/div ta cs lin))
+(all [a b ta cs lin] (infer-expr-impl [:mod a b] ta cs lin) <- (infer-arith-op ? a b neutrino.cls/mod ta cs lin))
 
 ```
 Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)

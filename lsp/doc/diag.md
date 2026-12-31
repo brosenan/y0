@@ -160,13 +160,44 @@ published diagnostic must have a non-empty message.
    (notify "textDocument/didOpen"
            {:text-document
             {:uri "file:///path/to/unground.neut"
-             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0).map(n~>n*step + from);\ndeclare bad_decl(nope) -> int64;\ninstance int64 : bogus {}"}})
+             :text "struct nat = nat(int64);\nfn range(from, to, step) = nat(0).map(n~>n*step + from);\nfn bad2(x) = x;"}})
    (let [diags (:diagnostics @ret)]
-     (count diags) => 3
+     (count diags) => 2
      (every? #(and (string? (:message %))
                    (not (clojure.string/blank? (:message %)))
                    (not (clojure.string/includes? (:message %) "non-ground")))
              diags) => truthy)
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/bad_decl.neut"
+             :text "declare bad_decl(nope) -> int64;"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 1
+     (some #(clojure.string/includes? (:message %) "Unknown type nope") diags) => truthy)
+   ;; Built-in union `case` errors (wrong branch order or missing branch) must
+   ;; anchor to the user's `case` branch / expression, never to `neutrino.y0`.
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/case_loc.neut"
+             :text "fn f(m: maybe(int64)) =\n  case m {\n    none => 0;\n  };\nfn g(m: maybe(int64)) =\n  case m {\n    just(x) => x;\n  };"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 2
+     (some #(and (clojure.string/starts-with? (:message %) "Expected case just , found none")
+                 (= (-> % :range :start :line) 2))
+           diags) => truthy
+     (some #(and (clojure.string/includes? (:message %) "Missing case: none")
+                 (= (-> % :range :start :line) 5))
+           diags) => truthy)
+   ;; Missing `fn` definition for a `declare` must be reported at the `declare` line.
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/missing_def.neut"
+             :text "fn ok_fn(x: int64) = x + 1;\ndeclare missing_fn(int64, int64) -> int64;\nfn other(y: int64) = y * 2;"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 1
+     (some #(and (clojure.string/starts-with? (:message %) "Declared function missing_fn with arity 2 has no definition")
+                 (= (-> % :range :start :line) 1))
+           diags) => truthy)
    (shutdown)))
 ```
 

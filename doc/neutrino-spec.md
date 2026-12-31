@@ -1624,3 +1624,37 @@ fn print_pair(w, n, x) = let << {
 ```status
 Success
 ```
+
+### Modulo Operator (`%`) and `mod` Type Class
+
+`%` has multiplicative precedence alongside `*` and `/` and is backed by the built-in `mod` type class (with built-in instances for `int64` and `float64`, and user-definable instances via `(%)(a, b)`):
+
+```neutrino
+assert 17 % 5 == 2;
+assert 10 % 2 == 0;
+assert 1 + 17 % 5 == 3;
+assert 5.5 % 2.0 == 1.5;
+
+struct wrap_i(T) = wrap_i(T);
+instance wrap_i(T) : mod where T : mod {
+    (%)(wrap_i(a), wrap_i(b)) = wrap_i(a % b);
+}
+assert let << {
+    wrap_i(r) = wrap_i(17) % wrap_i(5);
+    r == 2
+};
+```
+```status
+Success
+```
+
+### Module-Level Declaration Completeness Checks
+
+Every top-level `declare` in a module must have a matching `fn` definition before the end of the module; missing definitions are caught statically and point to the declaration:
+
+```neutrino
+declare missing_fn(int64, int64) -> int64;
+```
+```status
+ERROR: Declared function missing_fn with arity 2 has no definition in declare missing_fn(int64, int64) -> int64;
+```

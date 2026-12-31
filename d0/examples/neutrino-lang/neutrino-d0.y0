@@ -364,6 +364,7 @@
 (fact (d0-op-class-info :minus neutrino.cls/minus "minus" 2))
 (fact (d0-op-class-info :times neutrino.cls/times "times" 2))
 (fact (d0-op-class-info :div neutrino.cls/div "div" 2))
+(fact (d0-op-class-info :mod neutrino.cls/mod "mod" 2))
 (fact (d0-op-class-info :eq neutrino.cls/eq "eq" 2))
 (fact (d0-op-class-info :ref-eq neutrino.cls/ref_eq "eq_ref" 2))
 (fact (d0-op-class-info :lt neutrino.cls/ord "lt" 2))

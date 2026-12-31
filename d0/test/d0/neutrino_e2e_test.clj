@@ -31,6 +31,10 @@
      "assert 1 + 2 * 3 == 7;
       assert (10 - 3) * 4 == 28;
       assert 20 / 4 == 5;
+      assert 17 % 5 == 2;
+      assert 10 % 2 == 0;
+      assert 1 + 17 % 5 == 3;
+      assert 5.5 % 2.0 == 1.5;
       assert -5 + 8 == 3;
       assert 1.5 + 2.25 == 3.75;
       assert 2.0 * 3.5 == 7.0;

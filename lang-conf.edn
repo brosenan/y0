@@ -285,7 +285,8 @@
  "neutrino" {;; Use an Instaparser
              :parser :insta
              ;; The approved Neutrino grammar with layout (whitespace and comments)
-             :grammar "compilation_unit = import_stmt* top_level*
+             :grammar "compilation_unit = import_stmt* top_level* module_end
+module_end = #'$'
 
 import_stmt = <'import'> dep <';'>
 dep = #'[a-z][a-z_0-9]*([.][a-z][a-z_0-9]*)*'
@@ -321,7 +322,7 @@ named_class = ident (<'('> type_list <')'>)?
 
 <fn_name> = ident | op_name
 op_name = <'('> op_sym <')'>
-op_sym = '==' | '!=' | '<=' | '>=' | '<' | '>' | '+' | '-' | '*' | '/' | 'del' | '![]' | '[]'
+op_sym = '==' | '!=' | '<=' | '>=' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | 'del' | '![]' | '[]'
 
 (* Types *)
 type_list = type (<','> type)*
@@ -375,9 +376,10 @@ ge = rel_expr <'>='> add_expr
 add = add_expr <'+'> mul_expr
 sub = add_expr <'-'> mul_expr
 
-<mul_expr> = mul | div | unary_expr
+<mul_expr> = mul | div | mod | unary_expr
 mul = mul_expr <'*'> unary_expr
 div = mul_expr <'/'> unary_expr
+mod = mul_expr <'%'> unary_expr
 
 <unary_expr> = deref_expr | neg_expr | not_expr | apply_expr
 deref_expr = <'*'> unary_expr
@@ -430,8 +432,8 @@ string = #'\\\"([^\\\"\\\\\\\\]|\\\\\\\\.)*\\\"'
 layout = (#'\\s+' | line_comment | block_comment)+
 line_comment = '//' #'[^\\n]*'
 block_comment = '/*' (#'[^/*]' | '/' !'*' | '*' !'/' | block_comment)* '*/'"
-             ;; Both lowercase identifiers and uppercase type variables are symbolized
-             :identifier-kws #{:ident :type_var}
+             ;; Lowercase identifiers, uppercase type variables, and module_end are symbolized
+             :identifier-kws #{:ident :type_var :module_end}
              ;; Module dependency keyword
              :dependency-kw :dep
              ;; Prefix-list resolver with dot-separated module paths

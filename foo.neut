@@ -40,6 +40,9 @@ instance map(Seq, F) : seq(T2)
 }
 
 struct filter(Seq, P) = flt(Seq, P);
+declare filter(Seq, P) -> filter(Seq, P)
+    where Seq : seq(T), P : (&T~>bool), P : delete, T : delete;
+fn filter(s, p) = flt(s, p);
 instance filter(Seq, P) : seq(T) 
     where Seq : seq(T), P : (&T~>bool), P : delete, T : delete {
     empty(&flt(s, p)) = empty(s);
@@ -52,11 +55,16 @@ instance filter(Seq, P) : seq(T)
     };
 }
 
-struct until(Seq, P) = until(Seq, P);
+struct until(Seq, P) = mk_until(Seq, P);
+
+declare until(Seq, P) -> until(Seq, P)
+    where Seq : seq(T), Seq : delete, T : delete, P : (&T~>bool), P : delete;
+fn until(s, p) = mk_until(s, p);
+
 instance until(Seq, P) : seq(T)
     where Seq : seq(T), Seq : delete, T : delete, P : (&T~>bool), P : delete {
-    empty(&until(s, p)) = false;
-    next(until(s, p)) = case next(s) {
+    empty(&mk_until(s, p)) = false;
+    next(mk_until(s, p)) = case next(s) {
         just((a, s)) => case &p[&a] {
             true => none del a del p del s;
             false => just((a, until(s, p)));
@@ -84,6 +92,29 @@ fn range(from: int64, to: int64, step) =
     .map(n~>n*step + from)
     .until(n~>*n >= to);
 
+declare any(Seq, P) -> bool
+    where Seq : seq(T), P : (T ~> bool), P : delete;
+fn any(s, p) = fold(s.map(p), false, ((a, b) ~> a || b));
+
+declare int_sqrt_est(int64, int64, int64) -> int64;
+fn int_sqrt_est(n, lower, upper) =
+    case upper - lower <= 1 {
+        true => lower;
+        false => let << {
+            mid = (lower + upper) / 2;
+            case mid*mid >= n {
+                true => int_sqrt_est(n, lower, mid);
+                false => int_sqrt_est(n, mid, upper);
+            };
+        };
+    };
+
+fn int_sqrt(n: int64) = int_sqrt_est(n, 0, n);
+
+fn is_prime(n: int64) = not range(2, int_sqrt(n), 1).any(k ~> n%k == 0);
+
 declare main(io) -> io;
 fn main(w) =
-    range(0, 11, 1).fold(w, (w, n) ~> w.print_decimal(n).printnl);
+    range(0, 1000000, 1)
+    .filter(n ~> is_prime(*n))
+    .fold(w, (w, n) ~> w.print_decimal(n).printnl);

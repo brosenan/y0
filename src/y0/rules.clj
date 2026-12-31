@@ -261,18 +261,26 @@
                      status))))))))
 
 (defn- apply-with-meta-block [ps statement vars]
-  (let-s [[_with-meta bindings statement] (ok statement)
-          metavars (loop [metavars {}
-                          [mvar val & bindings] bindings]
-                     (if (nil? mvar)
-                       (ok metavars)
-                       (let [val (replace-vars val vars)]
-                         (if (ground? val)
-                           (recur (assoc metavars mvar val)
-                                  bindings)
-                           {:err [mvar "has non-ground value" val]}))))
-          statement (-> statement (replace-vars metavars) reify-term ok)]
-    (apply-statement statement ps vars)))
+  (let [outer-origin (-> statement meta :origin)
+        outer-def (-> statement meta :def)]
+    (let-s [[_with-meta bindings statement] (ok statement)
+            metavars (loop [metavars {}
+                            [mvar val & bindings] bindings]
+                       (if (nil? mvar)
+                         (ok metavars)
+                         (let [val (replace-vars val vars)]
+                           (if (ground? val)
+                             (recur (assoc metavars mvar val)
+                                    bindings)
+                             {:err [mvar "has non-ground value" val]}))))
+            statement (ok (let [s (-> statement (replace-vars metavars) reify-term)]
+                            (if (and (instance? clojure.lang.IObj s)
+                                     (or outer-origin outer-def))
+                              (vary-meta s #(cond-> %
+                                              (and outer-origin (nil? (:origin %))) (assoc :origin outer-origin)
+                                              (and outer-def (nil? (:def %))) (assoc :def outer-def)))
+                              s)))]
+      (apply-statement statement ps vars))))
 
 (defn- symname [sym]
   (if (symbol? sym)
@@ -396,24 +404,28 @@
     (sequential? node) (recur (second node))
     :else nil))
 
-(defn- add-translation-rule [ps bindings head terms vars]
-  (let [vars' (new-vars vars bindings)
-        head' (replace-vars head vars')
-        body (fn [statement ps]
-               (let [definition (or (find-definition statement)
-                                    (-> statement meta :origin))
-                     terms (map (fn [x]
-                                  (vary-meta
-                                   x #(-> %
-                                          (assoc :origin (origin-of statement))
-                                          (assoc :def definition)))) terms)
-                     vars (new-vars vars bindings)
-                     head (replace-vars head vars)]
-                 (if (unify statement head)
-                   (apply-statements terms ps (assoc vars `? (subject-var statement)))
-                   (ok ps))))]
-    (->s (store-translation-rule ps head' body)
-         (apply-rule-to-statements head' body))))
+(defn- add-translation-rule
+  ([ps bindings head terms vars]
+   (add-translation-rule ps bindings head terms vars nil))
+  ([ps bindings head terms vars rule-origin]
+   (let [vars' (new-vars vars bindings)
+         head' (replace-vars head vars')
+         body (fn [statement ps]
+                (let [definition (or (find-definition statement)
+                                     (-> statement meta :origin))
+                      origin (or rule-origin (origin-of statement))
+                      terms (map (fn [x]
+                                   (vary-meta
+                                    x #(-> %
+                                           (assoc :origin origin)
+                                           (assoc :def definition)))) terms)
+                      vars (new-vars vars bindings)
+                      head (replace-vars head vars)]
+                  (if (unify statement head)
+                    (apply-statements terms ps (assoc vars `? (subject-var statement)))
+                    (ok ps))))]
+     (->s (store-translation-rule ps head' body)
+          (apply-rule-to-statements head' body)))))
 
 (defn add-rule [ps rule vars]
   (let [[_all bindings head op & terms] rule]
@@ -421,7 +433,7 @@
       (or (nil? op) (= op `<-)) (add-deduction-rule ps bindings head terms vars
                                                     (-> rule meta :def)
                                                     (-> rule meta :origin))
-      (= op `=>) (add-translation-rule ps bindings head terms vars)
+      (= op `=>) (add-translation-rule ps bindings head terms vars (-> rule meta :origin))
       :else {:err ["Invalid rule operator" op]})))
 
 ;; This function does two things: it adds an entry for the matched predicate in

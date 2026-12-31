@@ -943,6 +943,8 @@
   (defmethod exec-builtin-op [t a b] (* a b)))
 (impl [] (builtin-op-dispatch) :div
   (defmethod exec-builtin-op [t a b] (/ a b)))
+(impl [] (builtin-op-dispatch) :mod
+  (defmethod exec-builtin-op [t a b] (rem a b)))
 (impl [] (builtin-op-dispatch) :lt
   (defmethod exec-builtin-op [t a b] (exec-builtin-lt t a b)))
 (impl [] (builtin-op-dispatch) :le
@@ -1718,6 +1720,10 @@
 (impl [a b] (expr-eval) [:div a b]
   (defmethod eval-ast [tenv ct]
     (eval-bin-lhs a :div b tenv)))
+
+(impl [a b] (expr-eval) [:mod a b]
+  (defmethod eval-ast [tenv ct]
+    (eval-bin-lhs a :mod b tenv)))
 
 (impl [a b] (expr-eval) [:lt a b]
   (defmethod eval-ast [tenv ct]

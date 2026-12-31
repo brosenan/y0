@@ -175,4 +175,14 @@
      (some #(and (clojure.string/includes? (:message %) "Missing case: none")
                  (= (-> % :range :start :line) 5))
            diags) => truthy)
+   ;; Missing `fn` definition for a `declare` must be reported at the `declare` line.
+   (notify "textDocument/didOpen"
+           {:text-document
+            {:uri "file:///path/to/missing_def.neut"
+             :text "fn ok_fn(x: int64) = x + 1;\ndeclare missing_fn(int64, int64) -> int64;\nfn other(y: int64) = y * 2;"}})
+   (let [diags (:diagnostics @ret)]
+     (count diags) => 1
+     (some #(and (clojure.string/starts-with? (:message %) "Declared function missing_fn with arity 2 has no definition")
+                 (= (-> % :range :start :line) 1))
+           diags) => truthy)
    (shutdown)))

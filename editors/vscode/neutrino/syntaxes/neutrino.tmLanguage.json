@@ -115,7 +115,7 @@
         },
         {
           "name": "support.class.builtin.neutrino",
-          "match": "\\b(basic_type|delete|eq|ref_eq|ord|plus|minus|times|div)\\b"
+          "match": "\\b(basic_type|delete|eq|ref_eq|ord|plus|minus|times|div|mod)\\b"
         }
       ]
     },
@@ -201,7 +201,7 @@
         },
         {
           "name": "keyword.operator.arithmetic.neutrino",
-          "match": "[+\\-*/&|]"
+          "match": "[+\\-*/%&|]"
         }
       ]
     },
