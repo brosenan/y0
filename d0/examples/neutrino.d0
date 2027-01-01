@@ -29,7 +29,12 @@
   (declmethod bind-ref-struct-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod bind-tuple-pat [Node (RunType this) (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod bind-ref-tuple-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod build-lambda-val [Node] (RunType this)))
+  (declmethod build-lambda-val [Node] (RunType this))
+  (declmethod arr-elem-size [] Int64)
+  (declmethod arr-load [(java "llvm.ptr") Int64] (RunType this))
+  (declmethod arr-store [(java "llvm.ptr") Int64 (RunType this)] Int64)
+  (declmethod arr-get-ref [(java "llvm.ptr") Int64] (java "llvm.ptr"))
+  (declmethod arr-free-elems [(java "llvm.ptr") Int64] Int64))
 
 ;; Shape-level type mapping and value operations.
 (deftrait shape-ops []
@@ -44,7 +49,22 @@
   (declmethod shape-bind-ref-struct [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod shape-bind-tuple [Node (ShapeRunType this) (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod shape-bind-ref-tuple [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod shape-build-lambda [Node] (ShapeRunType this)))
+  (declmethod shape-build-lambda [Node] (ShapeRunType this))
+  (declmethod shape-arr-size [] Int64)
+  (declmethod shape-arr-load [(java "llvm.ptr") Int64] (ShapeRunType this))
+  (declmethod shape-arr-store [(java "llvm.ptr") Int64 (ShapeRunType this)] Int64)
+  (declmethod shape-arr-ref [(java "llvm.ptr") Int64] (java "llvm.ptr"))
+  (declmethod shape-arr-free-elems [Node (java "llvm.ptr") Int64] Int64))
+
+;; Tail-recursive cyclic loops for linear array operations (outlined to `recur`).
+(deftrait array-elem-loops []
+  (declmethod arr-del-from [(java "llvm.ptr") Int64 Int64] Int64)
+  (declmethod arr-fill-loop [(java "llvm.ptr") Int64 Int64 (RunType this)] (java "llvm.ptr"))
+  (declmethod arr-eq-loop [(java "llvm.ptr") (java "llvm.ptr") Int64 Int64] Bool)
+  (declmethod arr-ref-eq-loop [(java "llvm.ptr") (java "llvm.ptr") Int64 Int64] Bool))
+
+(deftrait array-init-runner []
+  (declmethod arr-init-loop [(java "llvm.ptr") Int64 Int64 (java "llvm.ptr")] (java "llvm.ptr")))
 
 ;; Fold a vector of concrete Neutrino types into a D0 `(tuple ...)`.
 (deftrait fields-tuple []
@@ -69,7 +89,11 @@
   (declmethod bind-opt-ref-struct-pat [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
   (declmethod pack-opt-caps [Node] (OptFieldsTuple this))
   (declmethod unpack-owned-caps [Node (OptFieldsTuple this) (java "java.lang.Object")] (java "java.lang.Object"))
-  (declmethod unpack-ref-caps [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object")))
+  (declmethod unpack-ref-caps [Node (java "llvm.ptr") (java "java.lang.Object")] (java "java.lang.Object"))
+  (declmethod arr-load-opt [(java "llvm.ptr") Int64] (OptFieldsTuple this))
+  (declmethod arr-store-opt [(java "llvm.ptr") Int64 (OptFieldsTuple this)] Int64)
+  (declmethod arr-ref-opt [(java "llvm.ptr") Int64] (java "llvm.ptr"))
+  (declmethod arr-free-elems-opt [Node (java "llvm.ptr") Int64] Int64))
 
 ;; Tagged union variant record: `(tuple Int64 & (FieldsTuple fs))` (tag at slot 0).
 (deftrait variant-tuple []
@@ -263,13 +287,17 @@
 (deftrait call-target-dispatch []
   (declmethod exec-call-target [Node Node] (java "java.lang.Object")))
 
-;; Helper to evaluate 1-arg or 2-arg built-in call arguments.
+;; Helper to evaluate 1-arg, 2-arg, or 3-arg built-in call arguments.
 (deftrait builtin-args-eval []
   (declmethod eval-arg-1 [Node] (java "java.lang.Object"))
-  (declmethod eval-2-op [Node Node] (java "java.lang.Object")))
+  (declmethod eval-2-op [Node Node] (java "java.lang.Object"))
+  (declmethod eval-3-op [Node Node] (java "java.lang.Object")))
 
 (deftrait builtin-2-kind []
   (declmethod apply-builtin-2 [(java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
+
+(deftrait builtin-3-kind []
+  (declmethod apply-builtin-3 [(java "java.lang.Object") (java "java.lang.Object") (java "java.lang.Object")] (java "java.lang.Object")))
 
 ;; Operator resolution (`d0-resolve-op` in `neutrino_d0.y0`).
 (deftrait d0-resolve-op [target]
@@ -502,7 +530,17 @@
   (defmethod bind-ref-tuple-pat [pats ptr cont]
     (shape-bind-ref-tuple shape pats ptr cont))
   (defmethod build-lambda-val [tenv]
-    (shape-build-lambda shape tenv)))
+    (shape-build-lambda shape tenv))
+  (defmethod arr-elem-size []
+    (shape-arr-size shape))
+  (defmethod arr-load [arr idx]
+    (shape-arr-load shape arr idx))
+  (defmethod arr-store [arr idx val]
+    (shape-arr-store shape arr idx val))
+  (defmethod arr-get-ref [arr idx]
+    (shape-arr-ref shape arr idx))
+  (defmethod arr-free-elems [arr n]
+    (shape-arr-free-elems shape t arr n)))
 
 ;; Primitives
 (impl [] (shape-ops) [:prim-int64]
@@ -517,7 +555,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0))
+  (defmethod shape-build-lambda [tenv] 0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_i64" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_i64" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 (impl [] (shape-ops) [:prim-float64]
   (deftype ShapeRunType Float64)
@@ -531,7 +574,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0.0))
+  (defmethod shape-build-lambda [tenv] 0.0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_f64" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_f64" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 (impl [] (shape-ops) [:prim-bool]
   (deftype ShapeRunType Bool)
@@ -545,7 +593,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] false))
+  (defmethod shape-build-lambda [tenv] false)
+  (defmethod shape-arr-size [] 1)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_bool" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_bool" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_1" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 (impl [] (shape-ops) [:prim-string]
   (deftype ShapeRunType String)
@@ -563,7 +616,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] ""))
+  (defmethod shape-build-lambda [tenv] "")
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "as_ptr" (call "llvm" "arr_load_ptr" arr idx)))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_ptr" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-del-from t arr n 0)))
 
 (impl [] (shape-ops) [:prim-void]
   (deftype ShapeRunType Int64)
@@ -577,7 +635,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0))
+  (defmethod shape-build-lambda [tenv] 0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_i64" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_i64" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 (impl [] (shape-ops) [:prim-io]
   (deftype ShapeRunType Int64)
@@ -591,7 +654,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0))
+  (defmethod shape-build-lambda [tenv] 0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_i64" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_i64" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 ;; Reference `&T`
 (impl [inner] (shape-ops) [:ref inner]
@@ -606,7 +674,53 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr")))
+  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr"))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_ptr" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
+
+;; Linear Array `array(T)`
+(impl [elem-t] (shape-ops) [:array elem-t]
+  (deftype ShapeRunType (java "llvm.ptr"))
+  (defmethod shape-box [v] v)
+  (defmethod shape-deref [p] p)
+  (defmethod shape-ref-field [rec slot] (call "llvm" "as_ptr" (get rec (slot-num slot))))
+  (defmethod shape-delete [t v]
+    (let [n (call "llvm" "arr_len" v)
+          _1 (arr-free-elems elem-t v n)
+          _2 (call "llvm" "arr_free" v (arr-elem-size elem-t))]
+      0))
+  (defmethod shape-eq [t a b]
+    (let [na (call "llvm" "arr_len" a)
+          nb (call "llvm" "arr_len" b)]
+      (if (= na nb)
+        (let [ok (arr-eq-loop elem-t a b na 0)
+              _1 (call "llvm" "arr_free" a (arr-elem-size elem-t))
+              _2 (call "llvm" "arr_free" b (arr-elem-size elem-t))]
+          ok)
+        (let [_1 (arr-free-elems elem-t a na)
+              _2 (call "llvm" "arr_free" a (arr-elem-size elem-t))
+              _3 (arr-free-elems elem-t b nb)
+              _4 (call "llvm" "arr_free" b (arr-elem-size elem-t))]
+          false))))
+  (defmethod shape-ref-eq [t a b]
+    (let [na (call "llvm" "arr_len" a)
+          nb (call "llvm" "arr_len" b)]
+      (if (= na nb)
+        (arr-ref-eq-loop elem-t a b na 0)
+        false)))
+  (defmethod shape-bind-struct [pats v cont] cont)
+  (defmethod shape-bind-ref-struct [pats p cont] cont)
+  (defmethod shape-bind-tuple [pats v cont] cont)
+  (defmethod shape-bind-ref-tuple [pats p cont] cont)
+  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr"))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_ptr" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-del-from t arr n 0)))
 
 ;; Tuple `(T0, T1, ...)`
 (impl [elems] (shape-ops) [:tuple elems]
@@ -634,7 +748,12 @@
   (defmethod shape-bind-ref-tuple [pats p cont]
     (let [narrowed (narrow-as-tuple elems p)]
       (bind-ref-fields pats elems narrowed (node) cont)))
-  (defmethod shape-build-lambda [tenv] (narrow-as-tuple elems (call "llvm" "null_ptr"))))
+  (defmethod shape-build-lambda [tenv] (narrow-as-tuple elems (call "llvm" "null_ptr")))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (narrow-as-tuple elems (call "llvm" "arr_load_ptr" arr idx)))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_ptr" arr idx (call "llvm" "as_ptr" v)))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-del-from t arr n 0)))
 
 ;; Struct `struct foo = foo(T0, ...)`
 (impl [fs] (shape-ops) [:struct fs]
@@ -651,7 +770,12 @@
     (bind-opt-ref-struct-pat fs pats p cont))
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0))
+  (defmethod shape-build-lambda [tenv] 0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (arr-load-opt fs arr idx))
+  (defmethod shape-arr-store [arr idx v] (arr-store-opt fs arr idx v))
+  (defmethod shape-arr-ref [arr idx] (arr-ref-opt fs arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-free-elems-opt fs t arr n)))
 
 ;; Enum union (all 0-arity options, unboxed `Int64` tag!)
 (impl [canon] (shape-ops) [:enum-union canon]
@@ -666,7 +790,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] 0))
+  (defmethod shape-build-lambda [tenv] 0)
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_i64" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_i64" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] 0))
 
 ;; Data union (tagged `ptr` with global sentinels for 0-arity options)
 (impl [canon opts] (shape-ops) [:data-union canon opts]
@@ -694,7 +823,12 @@
   (defmethod shape-bind-ref-struct [pats p cont] cont)
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
-  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr")))
+  (defmethod shape-build-lambda [tenv] (call "llvm" "null_ptr"))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-store [arr idx v] (call "llvm" "arr_store_ptr" arr idx v))
+  (defmethod shape-arr-ref [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-del-from t arr n 0)))
 
 ;; Closures (`->` and `~>`)
 (impl [arg-t ret-t cap-ts clos] (shape-ops) [:lam-once arg-t ret-t cap-ts clos]
@@ -710,7 +844,12 @@
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
   (defmethod shape-build-lambda [tenv]
-    (build-clos-record clos cap-ts tenv)))
+    (build-clos-record clos cap-ts tenv))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (arr-load-opt cap-ts arr idx))
+  (defmethod shape-arr-store [arr idx v] (arr-store-opt cap-ts arr idx v))
+  (defmethod shape-arr-ref [arr idx] (arr-ref-opt cap-ts arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-free-elems-opt cap-ts t arr n)))
 
 (impl [arg-t ret-t cap-ts clos] (shape-ops) [:lam-many arg-t ret-t cap-ts clos]
   (deftype ShapeRunType (OptFieldsTuple cap-ts))
@@ -725,7 +864,47 @@
   (defmethod shape-bind-tuple [pats v cont] cont)
   (defmethod shape-bind-ref-tuple [pats p cont] cont)
   (defmethod shape-build-lambda [tenv]
-    (build-clos-record clos cap-ts tenv)))
+    (build-clos-record clos cap-ts tenv))
+  (defmethod shape-arr-size [] 8)
+  (defmethod shape-arr-load [arr idx] (arr-load-opt cap-ts arr idx))
+  (defmethod shape-arr-store [arr idx v] (arr-store-opt cap-ts arr idx v))
+  (defmethod shape-arr-ref [arr idx] (arr-ref-opt cap-ts arr idx))
+  (defmethod shape-arr-free-elems [t arr n] (arr-free-elems-opt cap-ts t arr n)))
+
+;; Cyclic array loop implementations (automatically lowered to `recur`!)
+(impl [elem-t] (array-elem-loops) elem-t
+  (defmethod arr-del-from [arr n i]
+    (if (< i n)
+      (let [_ (delete-val elem-t (arr-load elem-t arr i))]
+        (arr-del-from elem-t arr n (+ i 1)))
+      0))
+  (defmethod arr-fill-loop [arr n i val]
+    (if (< i n)
+      (let [_ (arr-store elem-t arr i val)]
+        (arr-fill-loop elem-t arr n (+ i 1) val))
+      arr))
+  (defmethod arr-eq-loop [a b n i]
+    (if (< i n)
+      (if (eq-vals elem-t (arr-load elem-t a i) (arr-load elem-t b i))
+        (arr-eq-loop elem-t a b n (+ i 1))
+        (let [_1 (arr-del-from elem-t a n (+ i 1))
+              _2 (arr-del-from elem-t b n (+ i 1))]
+          false))
+      true))
+  (defmethod arr-ref-eq-loop [a b n i]
+    (if (< i n)
+      (if (ref-eq-vals elem-t (arr-get-ref elem-t a i) (arr-get-ref elem-t b i))
+        (arr-ref-eq-loop elem-t a b n (+ i 1))
+        false)
+      true)))
+
+(impl [elem-t idx-t f-t] (array-init-runner) [elem-t idx-t f-t]
+  (defmethod arr-init-loop [arr n i f-ptr]
+    (if (< i n)
+      (let [v (exec-resolved-invoke (node :many f-t idx-t elem-t) f-ptr i)
+            _ (arr-store elem-t arr i v)]
+        (arr-init-loop this arr n (+ i 1) f-ptr))
+      arr)))
 
 ;; ============================================================================
 ;; 4. FieldsTuple, OptFieldsTuple, VariantTuple & Union Auto-Delete / Auto-Eq
@@ -786,7 +965,11 @@
   (defmethod bind-opt-ref-struct-pat [pats p cont] cont)
   (defmethod pack-opt-caps [cap-syms] 0)
   (defmethod unpack-owned-caps [cap-syms v cont] cont)
-  (defmethod unpack-ref-caps [cap-syms p cont] cont))
+  (defmethod unpack-ref-caps [cap-syms p cont] cont)
+  (defmethod arr-load-opt [arr idx] (call "llvm" "arr_load_i64" arr idx))
+  (defmethod arr-store-opt [arr idx v] (call "llvm" "arr_store_i64" arr idx v))
+  (defmethod arr-ref-opt [arr idx] (call "llvm" "arr_addr_8" arr idx))
+  (defmethod arr-free-elems-opt [t arr n] 0))
 
 (impl [ft fts] (opt-fields-tuple) [ft & fts]
   (deftype OptFieldsTuple (tuple (RunType ft) & (FieldsTuple fts)))
@@ -815,7 +998,11 @@
     (bind-cap-syms-owned cap-syms v (node) cont))
   (defmethod unpack-ref-caps [cap-syms p cont]
     (let [nv (narrow-as-tuple this p)]
-      (bind-cap-syms-ref cap-syms nv (node) cont))))
+      (bind-cap-syms-ref cap-syms nv (node) cont)))
+  (defmethod arr-load-opt [arr idx] (narrow-as-tuple this (call "llvm" "arr_load_ptr" arr idx)))
+  (defmethod arr-store-opt [arr idx v] (call "llvm" "arr_store_ptr" arr idx (call "llvm" "as_ptr" v)))
+  (defmethod arr-ref-opt [arr idx] (call "llvm" "arr_load_ptr" arr idx))
+  (defmethod arr-free-elems-opt [t arr n] (arr-del-from t arr n 0)))
 
 (impl [fs] (variant-tuple) fs
   (deftype VariantTuple (tuple Int64 & (FieldsTuple fs)))
@@ -1229,6 +1416,34 @@
   (defmethod exec-call-target [args tenv]
     (eval-2-op args (node :let t1 f ret-t) tenv)))
 
+(impl [elem-t idx-t f-t] (call-target-dispatch) [:builtin-array elem-t idx-t f-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :array elem-t idx-t f-t) tenv)))
+
+(impl [elem-t] (call-target-dispatch) [:builtin-array-fill elem-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :array-fill elem-t) tenv)))
+
+(impl [] (call-target-dispatch) [:builtin-array-len]
+  (defmethod exec-call-target [args tenv]
+    (call "llvm" "arr_len" (eval-arg-1 args tenv))))
+
+(impl [elem-t] (call-target-dispatch) [:builtin-array-get elem-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-2-op args (node :array-get elem-t) tenv)))
+
+(impl [elem-t] (call-target-dispatch) [:builtin-array-set elem-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-3-op args (node :array-set elem-t) tenv)))
+
+(impl [elem-t] (call-target-dispatch) [:builtin-array-swap elem-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-3-op args (node :array-swap elem-t) tenv)))
+
+(impl [elem-t f-t] (call-target-dispatch) [:builtin-array-update elem-t f-t]
+  (defmethod exec-call-target [args tenv]
+    (eval-3-op args (node :array-update elem-t f-t) tenv)))
+
 (impl [field-ts] (call-target-dispatch) [:struct-ctor field-ts]
   (defmethod exec-call-target [args tenv]
     (construct-struct field-ts args tenv)))
@@ -1261,17 +1476,28 @@
     (eval-and-bind-args args pats pat-ts tenv
       (run-fn-body (node dkey callee-tenv ret-t) body callee-tenv))))
 
-;; 1-arg / 2-arg built-in argument evaluation helpers
+;; 1-arg / 2-arg / 3-arg built-in argument evaluation helpers
 (impl [a] (builtin-args-eval) [a]
   (defmethod eval-arg-1 [tenv] (eval-e a tenv))
-  (defmethod eval-2-op [kind tenv] 0))
+  (defmethod eval-2-op [kind tenv] 0)
+  (defmethod eval-3-op [kind tenv] 0))
 
 (impl [a b] (builtin-args-eval) [a b]
   (defmethod eval-arg-1 [tenv] (eval-e a tenv))
   (defmethod eval-2-op [kind tenv]
     (let [va (eval-e a tenv)
           vb (eval-e b tenv)]
-      (apply-builtin-2 kind va vb))))
+      (apply-builtin-2 kind va vb)))
+  (defmethod eval-3-op [kind tenv] 0))
+
+(impl [a b c] (builtin-args-eval) [a b c]
+  (defmethod eval-arg-1 [tenv] (eval-e a tenv))
+  (defmethod eval-2-op [kind tenv] 0)
+  (defmethod eval-3-op [kind tenv]
+    (let [va (eval-e a tenv)
+          vb (eval-e b tenv)
+          vc (eval-e c tenv)]
+      (apply-builtin-3 kind va vb vc))))
 
 (impl [] (builtin-2-kind) [:strcat]
   (defmethod apply-builtin-2 [a b] (call "llvm" "str_concat" a b)))
@@ -1300,6 +1526,42 @@
 (impl [t1 f ret-t] (builtin-2-kind) [:let t1 f ret-t]
   (defmethod apply-builtin-2 [v lam]
     (exec-resolved-invoke (node :once f t1 ret-t) lam v)))
+(impl [elem-t idx-t f-t] (builtin-2-kind) [:array elem-t idx-t f-t]
+  (defmethod apply-builtin-2 [n f-val]
+    (let [arr (call "llvm" "arr_alloc" n (arr-elem-size elem-t))
+          f-ptr (box-local f-t f-val)
+          res (arr-init-loop (node elem-t idx-t f-t) arr n 0 f-ptr)
+          _ (delete-val f-t f-val)]
+      res)))
+(impl [elem-t] (builtin-2-kind) [:array-fill elem-t]
+  (defmethod apply-builtin-2 [n val]
+    (let [arr (call "llvm" "arr_alloc" n (arr-elem-size elem-t))]
+      (arr-fill-loop elem-t arr n 0 val))))
+(impl [elem-t] (builtin-2-kind) [:array-get elem-t]
+  (defmethod apply-builtin-2 [arr idx]
+    (let [_ (call "llvm" "arr_check_bounds" arr idx)]
+      (arr-get-ref elem-t arr idx))))
+
+(impl [elem-t] (builtin-3-kind) [:array-set elem-t]
+  (defmethod apply-builtin-3 [arr idx val]
+    (let [_1 (call "llvm" "arr_check_bounds" arr idx)
+          old (arr-load elem-t arr idx)
+          _2 (delete-val elem-t old)
+          _3 (arr-store elem-t arr idx val)]
+      arr)))
+(impl [elem-t] (builtin-3-kind) [:array-swap elem-t]
+  (defmethod apply-builtin-3 [arr idx val]
+    (let [_1 (call "llvm" "arr_check_bounds" arr idx)
+          old (arr-load elem-t arr idx)
+          _2 (arr-store elem-t arr idx val)]
+      (new (tuple (java "llvm.ptr") (RunType elem-t)) arr old))))
+(impl [elem-t f-t] (builtin-3-kind) [:array-update elem-t f-t]
+  (defmethod apply-builtin-3 [arr idx f-val]
+    (let [_1 (call "llvm" "arr_check_bounds" arr idx)
+          old (arr-load elem-t arr idx)
+          nv (exec-resolved-invoke (node :once f-t elem-t elem-t) f-val old)
+          _2 (arr-store elem-t arr idx nv)]
+      arr)))
 
 ;; ============================================================================
 ;; 8. Case Expression Dispatch
@@ -1427,6 +1689,11 @@
 (impl [a r cap-ts clos] (invoke-target-dispatch) [:invoke-lam-many a r cap-ts clos]
   (defmethod run-invoke-target [f-val arg-val]
     (call-clos-many clos a r cap-ts f-val arg-val)))
+
+(impl [elem-t] (invoke-target-dispatch) [:invoke-array-get elem-t]
+  (defmethod run-invoke-target [arr-ptr idx]
+    (let [_ (call "llvm" "arr_check_bounds" arr-ptr idx)]
+      (arr-get-ref elem-t arr-ptr idx))))
 
 (impl [dkey callee-tenv pats pat-ts body ret-t] (invoke-target-dispatch)
       [:class-method dkey callee-tenv pats pat-ts body ret-t]

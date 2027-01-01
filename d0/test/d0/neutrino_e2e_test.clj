@@ -333,3 +333,145 @@
          map_seq(nat(n), f) = scale_shift(10, 2);
          &f[n + 3] == 16 del f
      };") => :ok)
+
+(facts "Neutrino E2E (Arrays): linear arrays, safe returned refs, and bounds traps"
+  (fact "primitive arrays (int64, float64, bool), empty arrays, get/set/swap/update, eq/ref_eq"
+    (assert-neutrino-passes!
+     "declare first_elem(&array(T)) -> &T;
+      fn first_elem(a) = a[0];
+
+      assert let << {
+          a = array(5, i ~> i * 10);
+          r = first_elem(&a);
+          v0 = *r;
+          a2 = a.array_set(0, v0 + *&a[3]);
+          a3 = a2.array_update(4, x -> x + 7);
+          (a4, old1) = a3.array_swap(1, 99);
+          ok = (&a4.array_len == 5)
+               && (*&a4[0] == 30)
+               && (old1 == 10)
+               && (*&a4[1] == 99)
+               && (*&a4[2] == 20)
+               && (*&a4[4] == 47);
+          ok del a4
+      };
+
+      assert let << {
+          empty_a = array(0, i ~> i);
+          (&empty_a.array_len == 0) del empty_a
+      };
+
+      assert let << {
+          fs = array_fill(3, 1.5);
+          fs2 = fs.array_set(1, 2.25);
+          (*&fs2[0] + *&fs2[1] + *&fs2[2] == 5.25) del fs2
+      };
+
+      assert let << {
+          b1 = array_fill(4, true).array_set(2, false);
+          b2 = array(4, i ~> i != 2);
+          b3 = array_fill(4, true);
+          eq1 = &b1 == &b2;
+          eq2 = not (&b1 == &b3);
+          eq3 = b1 == b2;
+          (eq1 && eq2 && eq3) del b3
+      };") => :ok)
+
+  (fact "linear heap elements (string, list, struct, 2D nested array) are leak-free under ASan/LSan"
+    (assert-neutrino-passes!
+     "struct entry = entry(string, int64);
+      declare entry_len(&entry) -> int64;
+      fn entry_len(&entry(s, n)) = strlen(s) + *n;
+
+      // array(string): init, borrow, overwrite (frees old string), swap, early-mismatch eq, delete
+      assert let << {
+          s1 = array(3, i ~> if i == 0 { \"alpha\" } else { if i == 1 { \"beta\" } else { \"gamma\" } });
+          s2 = array(3, i ~> if i == 0 { \"alpha\" } else { if i == 1 { \"DIFFERENT\" } else { \"gamma\" } });
+          len0 = strlen(&s1[0]);
+          s1b = s1.array_set(1, \"BETA\");
+          (s1c, old2) = s1b.array_swap(2, \"GAMMA\");
+          not_same = not (s1c == s2);
+          (len0 == 5 && old2 == \"gamma\" && not_same)
+      };
+
+      // array(list(int64)) with in-place array_update (bucket append, zero copying)
+      assert let << {
+          buckets = array(3, _ ~> []);
+          b1 = buckets.array_update(1, xs -> [10 | xs]);
+          b2 = b1.array_update(1, xs -> [20 | xs]);
+          b3 = b2.array_update(0, xs -> [5 | xs]);
+          (b3, list1) = b3.array_swap(1, []);
+          (list1 == [20, 10]) del b3
+      };
+
+      // array(struct)
+      assert let << {
+          es = array(2, i ~> entry(\"hi\", i + 10));
+          sum = entry_len(&es[0]) + entry_len(&es[1]);
+          (sum == 25) del es
+      };
+
+      // 2D matrix: array(array(int64)) with transitive borrow &mat[r][c]
+      assert let << {
+          mat = array(3, r ~> array(4, c ~> r * 10 + c));
+          row2 = &mat[2];
+          v23 = *row2[3];
+          mat2 = mat.array_update(1, row -> row.array_set(2, 999));
+          row1 = &mat2[1];
+          v12 = *row1[2];
+          (v23 == 23 && v12 == 999) del mat2
+      };") => :ok)
+
+  (fact "Sieve of Eratosthenes with array_fill(n, true) counts 168 primes below 1000"
+    (assert-neutrino-passes!
+     "declare mark_multiples(array(bool), int64, int64, int64) -> array(bool);
+      fn mark_multiples(sieve, p, k, n) =
+          if k >= n {
+              sieve
+          } else {
+              mark_multiples(sieve.array_set(k, false), p, k + p, n)
+          };
+
+      declare sieve_loop(array(bool), int64, int64) -> array(bool);
+      fn sieve_loop(sieve, p, n) =
+          if p * p >= n {
+              sieve
+          } else {
+              if *&sieve[p] {
+                  sieve_loop(mark_multiples(sieve, p, p * p, n), p + 1, n)
+              } else {
+                  sieve_loop(sieve, p + 1, n)
+              }
+          };
+
+      declare count_true(&array(bool), int64, int64, int64) -> int64;
+      fn count_true(sieve, i, n, acc) =
+          if i >= n {
+              acc
+          } else {
+              count_true(sieve, i + 1, n, if *sieve[i] { acc + 1 } else { acc })
+          };
+
+      assert let << {
+          n = 1000;
+          sieve = array_fill(n, true).array_set(0, false).array_set(1, false).sieve_loop(2, n);
+          cnt = count_true(&sieve, 0, n, 0);
+          (cnt == 168) del sieve
+      };") => :ok)
+
+  (fact "out-of-bounds index and negative length abort with non-zero exit code"
+    (let [r1 (neut/compile-and-run-source
+               "assert let << { a = array_fill(3, 0); (*&a[3] == 0) del a };"
+               {:sanitize? false :opt "O1"})
+          r2 (neut/compile-and-run-source
+               "assert let << { a = array_fill(3, 0); (*&a[-1] == 0) del a };"
+               {:sanitize? false :opt "O1"})
+          r3 (neut/compile-and-run-source
+               "assert let << { a = array_fill(-1, 0); (&a.array_len == 0) del a };"
+               {:sanitize? false :opt "O1"})]
+      (:ok r1) => truthy
+      (not= 0 (:exit (:ok r1))) => true
+      (:ok r2) => truthy
+      (not= 0 (:exit (:ok r2))) => true
+      (:ok r3) => truthy
+      (not= 0 (:exit (:ok r3))) => true)))

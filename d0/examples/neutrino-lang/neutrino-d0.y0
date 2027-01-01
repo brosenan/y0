@@ -103,6 +103,7 @@
 (fact (d0-type-shape [neutrino.builtin/void] [:prim-void]))
 (fact (d0-type-shape [neutrino.builtin/io] [:prim-io]))
 (all [inner] (d0-type-shape [neutrino.builtin/ref inner] [:ref inner]))
+(all [elem-t] (d0-type-shape [neutrino.builtin/array elem-t] [:array elem-t]))
 (all [elems] (d0-type-shape [neutrino.builtin/tuple & elems] [:tuple elems]))
 (all [a r cap-ts clos]
      (d0-type-shape [neutrino.builtin/fn-once a r cap-ts clos]
@@ -350,6 +351,26 @@
 (all [arg-ts ret-t] (d0-resolve-builtin "float64_to_string" 1 arg-ts ret-t [:builtin-f64-to-str]))
 (all [t ret-t] (d0-resolve-builtin "eq_ref" 2 [[neutrino.builtin/ref t] [neutrino.builtin/ref t]] ret-t [:builtin-eq-ref t]))
 (all [t1 f ret-t] (d0-resolve-builtin "let" 2 [t1 f] ret-t [:builtin-let t1 f ret-t]))
+(all [idx-t f elem-t]
+     (d0-resolve-builtin "array" 2 [idx-t f] [neutrino.builtin/array elem-t]
+                         [:builtin-array elem-t idx-t f]))
+(all [idx-t elem-t]
+     (d0-resolve-builtin "array_fill" 2 [idx-t elem-t] [neutrino.builtin/array elem-t]
+                         [:builtin-array-fill elem-t]))
+(all [arg-ts ret-t]
+     (d0-resolve-builtin "array_len" 1 arg-ts ret-t [:builtin-array-len]))
+(all [arr-ref idx-t elem-t]
+     (d0-resolve-builtin "array_get" 2 [arr-ref idx-t] [neutrino.builtin/ref elem-t]
+                         [:builtin-array-get elem-t]))
+(all [arr-t idx-t elem-t]
+     (d0-resolve-builtin "array_set" 3 [arr-t idx-t elem-t] [neutrino.builtin/array elem-t]
+                         [:builtin-array-set elem-t]))
+(all [arr-t idx-t elem-t ret-t]
+     (d0-resolve-builtin "array_swap" 3 [arr-t idx-t elem-t] ret-t
+                         [:builtin-array-swap elem-t]))
+(all [arr-t idx-t f elem-t]
+     (d0-resolve-builtin "array_update" 3 [arr-t idx-t f] [neutrino.builtin/array elem-t]
+                         [:builtin-array-update elem-t f]))
 
 ;; Resolve operator (checking user instance override first, then built-in).
 (all [input target] (d0-resolve-op input target ! "Cannot resolve operator" input))
@@ -420,6 +441,9 @@
 (all [a r cap-ts clos arg-t ret-t]
      (d0-resolve-invoke-many [neutrino.builtin/fn-many a r cap-ts clos] arg-t ret-t
                              [:invoke-lam-many a r cap-ts clos]))
+(all [elem-t arg-t ret-t]
+     (d0-resolve-invoke-many [neutrino.builtin/array elem-t] arg-t ret-t
+                             [:invoke-array-get elem-t]))
 
 ;; Extract ordered list of `[:assert_stmt expr]` from a compilation unit.
 (all [unit asserts] (d0-unit-asserts unit asserts ! "Expected compilation_unit, got" unit))

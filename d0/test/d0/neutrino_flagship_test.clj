@@ -114,7 +114,7 @@
 
       struct map(S, F) = map(S, F);
 
-      instance map(S, F) : seq(T2) where S : seq(T1), F : (T1 ~> T2), F : delete {
+      instance map(S, F) : seq(T2) where S : seq(T1), F : (T1 ~> T2), F : delete, T2 : owned {
           empty(&map(s, _)) = empty(s);
           next(map(s, f)) = case next(s) {
               just((head, tail)) => just((&f[head], map(tail, f)));
@@ -379,7 +379,7 @@
                     };
                 }
                 declare fold(Seq, TF, F) -> TF
-                    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete;
+                    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete, TF : owned;
                 fn fold(s, init, f) = case s.next {
                     just((a, s)) => s.fold(&f[(init, a)], f);
                     none => init del f;
