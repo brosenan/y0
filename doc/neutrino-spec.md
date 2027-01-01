@@ -832,7 +832,7 @@ fn update_first((x, y), f) = (f![x], y);
 declare update_second((T1, T2), F) -> (T1, T2) where F : (T2 -> T2);
 fn update_second((x, y), f) = (x, f![y]);
 
-declare map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2), F : delete;
+declare map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2), F : delete, T2 : owned;
 fn map_list(l, f) = case l {
     [] => [] del f;
     [x | xs] => [&f[x] | map_list(xs, f)];
@@ -862,7 +862,7 @@ ERROR: Variable s of non-basic type string is not used in this context in assert
 ```
 
 ```neutrino
-declare map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2), F : delete;
+declare map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2), F : delete, T2 : owned;
 fn map_list(l, f) = case l {
     [] => [] del f;
     [x | xs] => [&f[x] | map_list(xs, f)];
@@ -957,7 +957,7 @@ fn nth(s, idx) = if idx == 0 {
 
 struct map(S, F) = map(S, F);
 
-instance map(S, F) : seq(T2) where S : seq(T1), F : (T1 ~> T2), F : delete {
+instance map(S, F) : seq(T2) where S : seq(T1), F : (T1 ~> T2), F : delete, T2 : owned {
     empty(&map(s, _)) = empty(s);
     next(map(s, f)) = case next(s) {
         just((head, tail)) => just((&f[head], map(tail, f)));
@@ -1671,4 +1671,178 @@ fn bad_lam(x: &int64) = apply_ref_pred(x, n ~> take_val(n));
 ```
 ```status
 ERROR: Type mismatch in lambda parameter n : inferred int64 , expected ref-int64 in fn bad_lam(x: &int64) = apply_ref_pred(x, n ~> take_val(n));
+```
+
+## 13. Safe Returned References, Borrow Origins, and `owned`
+
+A function whose return type structurally contains a reference (`&T`, `maybe(&T)`,
+a struct with a reference field, etc.) may only do so if its **first parameter**
+is reference-bearing, and the returned reference must originate from that first
+parameter. Call sites track borrow origins forward, enabling non-lexical reuse
+after a reference's last use while rejecting dangling references and aliasing
+clashes.
+
+```neutrino
+struct box_pair(A, B) = bpair(A, B);
+
+declare get_first(&box_pair(A, B)) -> &A;
+fn get_first(&bpair(a, _)) = a;
+
+declare get_first_with_key(&box_pair(A, B), &string) -> &A;
+fn get_first_with_key(&bpair(a, _), k) =
+    if strlen(k) > 0 { a } else { a };
+
+declare consume_box(box_pair(string, int64)) -> int64;
+fn consume_box(bpair(s, n)) = strlen(&s) + n del s;
+
+// Valid: transitive borrow, deleting arg 1 while keeping arg 0's borrow live,
+// and consuming owner after last use of the derived reference (non-lexical).
+assert let << {
+    p = bpair("hello", 7);
+    k = "key";
+    r = get_first_with_key(&p, &k);
+    n = strlen(r) del k;
+    m = consume_box(p);
+    n + m == 17
+};
+
+// Valid: safe higher-order helper with explicit `R : owned`.
+declare with_local_owned(F) -> R where F : (&int64 -> R), R : owned;
+fn with_local_owned(f) = let << {
+    x = 42;
+    f![&x]
+};
+assert with_local_owned(r -> *r + 1) == 43;
+```
+```status
+Success
+```
+
+Returning a reference from a function with no parameters or a non-reference
+first parameter is rejected at declaration time:
+
+```neutrino
+declare no_params_ref() -> &int64;
+```
+```status
+ERROR: Function no_params_ref returns a reference type ref-int64 and must take a reference as its first parameter in declare no_params_ref() -> &int64;
+```
+
+```neutrino
+declare bad_first_param(int64, &int64) -> &int64;
+```
+```status
+ERROR: Function bad_first_param returns a reference type ref-int64 , so its first parameter must be a reference, found int64 in declare bad_first_param(int64, &int64) -> &int64;
+```
+
+Returning a reference originating from a parameter other than the first is
+rejected in the function body:
+
+```neutrino
+declare pick_second(&int64, &int64) -> &int64;
+fn pick_second(a, b) = b;
+```
+```status
+ERROR: Returned reference in b must originate from the first parameter, not another parameter in fn pick_second(a, b) = b;
+```
+
+Returning a reference to a local variable—or taking `&r` of a reference
+parameter's own stack slot—is rejected:
+
+```neutrino
+declare leak_local(&int64) -> &int64;
+fn leak_local(_) = let << { x = 42; &x };
+```
+```status
+ERROR: Cannot return reference to local variable x in fn leak_local(_) = let << { x = 42; &x };
+```
+
+```neutrino
+declare leak_param_slot(&int64) -> &(&int64);
+fn leak_param_slot(r) = &r;
+```
+```status
+ERROR: Cannot return reference to local variable r in fn leak_param_slot(r) = &r;
+```
+
+Using a derived reference after its owner has been consumed is rejected:
+
+```neutrino
+struct box_pair(A, B) = bpair(A, B);
+declare get_first(&box_pair(A, B)) -> &A;
+fn get_first(&bpair(a, _)) = a;
+declare consume_box(box_pair(string, int64)) -> int64;
+fn consume_box(bpair(s, n)) = strlen(&s) + n del s;
+
+fn bad_uaf(p: box_pair(string, int64)) = let << { r = get_first(&p); n = consume_box(p); strlen(r) + n };
+```
+```status
+ERROR: Reference r cannot be used after p was consumed; previous use: consume_box(p) in fn bad_uaf(p: box_pair(string, int64)) = let << { r = get_first(&p); n = consume_box(p); strlen(r) + n };
+```
+
+Consuming an owner while passing a derived reference to it in the same step
+(including `r del p`) is rejected:
+
+```neutrino
+struct box_pair(A, B) = bpair(A, B);
+declare get_first(&box_pair(A, B)) -> &A;
+fn get_first(&bpair(a, _)) = a;
+declare take_both(box_pair(string, int64), &string) -> int64;
+fn take_both(p, r) = strlen(r) del p;
+
+fn bad_alias(p: box_pair(string, int64)) = take_both(p, get_first(&p));
+```
+```status
+ERROR: Attempt to both consume and lend variable p in a single step in fn bad_alias(p: box_pair(string, int64)) = take_both(p, get_first(&p));
+```
+
+Closures capturing a borrowed reference inherit its borrow origin and cannot
+be used after the owner is consumed:
+
+```neutrino
+struct box_pair(A, B) = bpair(A, B);
+declare get_first(&box_pair(A, B)) -> &A;
+fn get_first(&bpair(a, _)) = a;
+declare consume_box(box_pair(string, int64)) -> int64;
+fn consume_box(bpair(s, n)) = strlen(&s) + n del s;
+
+fn bad_closure_uaf(p: box_pair(string, int64)) = let << { r = get_first(&p); f = n: int64 ~> strlen(r) + n; n = consume_box(p); &f[0] + n };
+```
+```status
+ERROR: Reference f cannot be used after p was consumed; previous use: consume_box(p) in fn bad_closure_uaf(p: box_pair(string, int64)) = let << { r = get_first(&p); f = n: int64 ~> strlen(r) + n; n = consume_box(p); &f[0] + n };
+```
+
+Higher-order smuggling of a local reference via an unconstrained rigid return
+type variable is rejected:
+
+```neutrino
+declare with_local_bad(F) -> R where F : (&int64 -> R);
+fn with_local_bad(f) = let << { x = 42; f![&x] };
+```
+```status
+ERROR: Cannot return reference to local variable x in fn with_local_bad(f) = let << { x = 42; f![&x] };
+```
+
+And passing a ref-returning `~>` collection to a function requiring `T2 : owned`
+(such as `map_list`) is rejected at the call site:
+
+```neutrino
+declare lookup_ref(&list((K, V)), &K) -> maybe(&V) where K : ref_eq;
+fn lookup_ref(entries, key) = case entries {
+    &[] => none;
+    &[&(k, v) | rest] => if k == key { just(v) } else { lookup_ref(rest, key) };
+};
+struct assoc_map(K, V) = assoc_map(list((K, V)));
+instance assoc_map(K, V) : (&K ~> maybe(&V)) where K : ref_eq {
+    ([])(&assoc_map(entries), key) = lookup_ref(entries, key);
+}
+declare map_list(list(T1), F) -> list(T2) where F : (T1 ~> T2), F : delete, T2 : owned;
+fn map_list(l, f) = case l {
+    [] => [] del f;
+    [x | xs] => [&f[x] | map_list(xs, f)];
+};
+fn bad_map_assoc() = let << { m = assoc_map([("a", 1)]); k = "a"; res = map_list([&k], m); res del k };
+```
+```status
+ERROR: Type maybe-ref-int64 is not an instance of class owned in fn bad_map_assoc() = let << { m = assoc_map([("a", 1)]); k = "a"; res = map_list([&k], m); res del k };
 ```
