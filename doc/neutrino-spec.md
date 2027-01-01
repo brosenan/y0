@@ -1846,3 +1846,93 @@ fn bad_map_assoc() = let << { m = assoc_map([("a", 1)]); k = "a"; res = map_list
 ```status
 ERROR: Type maybe-ref-int64 is not an instance of class owned in fn bad_map_assoc() = let << { m = assoc_map([("a", 1)]); k = "a"; res = map_list([&k], m); res del k };
 ```
+
+## 14. Linear Arrays (`array(T)`)
+
+`array(T)` is a built-in linear, contiguous heap-allocated array type with
+built-in instances for `delete` (when `T : delete`), `(int64 ~> &T)` (enabling
+`&arr[i]`), `ref_eq` (when `T : ref_eq`), and `eq` (when `T : eq, T : delete`).
+Element types are inferred directly from the initializer (`array(n, i ~> ...)`
+or `array_fill(n, val)`).
+
+```neutrino
+// Type inference, indexing (&arr[i] and array_get), in-place mutation,
+// chaining, non-lexical borrow reuse, swap, update, eq, ref_eq, and delete.
+assert let << {
+    a = array(4, i ~> i * 10);
+    r = array_get(&a, 2);
+    v = *r;
+    a2 = a.array_set(0, v + *&a[1]);
+    a3 = a2.array_update(3, x -> x + 1);
+    (a4, old) = a3.array_swap(1, 99);
+    ok = (&a4.array_len == 4) && (*&a4[0] == 30) && (old == 10) && (*&a4[1] == 99) && (*&a4[3] == 31);
+    ok del a4
+};
+
+// array_fill for basic_type elements, eq and ref_eq:
+assert let << {
+    b1 = array_fill(3, true);
+    b2 = array_fill(3, true);
+    same_ref = &b1 == &b2;
+    same_val = b1 == b2;
+    same_ref && same_val
+};
+
+// Linear element types (string, list, nested array):
+assert let << {
+    names = array(2, i ~> if i == 0 { "alice" } else { "bob" });
+    n0 = strlen(&names[0]);
+    names2 = names.array_set(0, "carol");
+    n1 = strlen(&names2[0]);
+    (n0 + n1 == 10) del names2
+};
+
+// Non-deletable linear element types work with array_swap and array_update:
+declare touch_io_array(array(io)) -> array(io);
+fn touch_io_array(arr) = let << {
+    arr2 = arr.array_update(0, w -> w);
+    arr2
+};
+```
+```status
+Success
+```
+
+Linearity, `basic_type`, `delete`, `owned`, and borrow-origin safety are all
+enforced on `array(T)`:
+
+```neutrino
+fn leak_array() = let << { a = array_fill(4, 0); 1 };
+```
+```status
+ERROR: Variable a of non-basic type array-int64 is not used in this context in fn leak_array() = let << { a = array_fill(4, 0); 1 };
+```
+
+```neutrino
+fn bad_fill_string() = array_fill(3, "hi");
+```
+```status
+ERROR: Type string is not an instance of class basic_type in fn bad_fill_string() = array_fill(3, "hi");
+```
+
+```neutrino
+declare bad_set_io(array(io), io) -> array(io);
+fn bad_set_io(a, w) = array_set(a, 0, w);
+```
+```status
+ERROR: Type io is not an instance of class delete in fn bad_set_io(a, w) = array_set(a, 0, w);
+```
+
+```neutrino
+fn bad_array_uaf() = let << { a = array(3, i ~> i); r = &a[0]; a2 = array_set(a, 0, 99); *r del a2 };
+```
+```status
+ERROR: Reference r cannot be used after a was consumed; previous use: array_set(a, 0, 99) in fn bad_array_uaf() = let << { a = array(3, i ~> i); r = &a[0]; a2 = array_set(a, 0, 99); *r del a2 };
+```
+
+```neutrino
+fn bad_array_from_array() = let << { a = array(3, i ~> i); array(3, a) };
+```
+```status
+ERROR: Type ref-int64 is not an instance of class owned in fn bad_array_from_array() = let << { a = array(3, i ~> i); array(3, a) };
+```

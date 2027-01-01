@@ -213,6 +213,7 @@
 (fact (builtin-type-ctor "list" neutrino.builtin/list 1))
 (fact (builtin-type-ctor "maybe" neutrino.builtin/maybe 1))
 (fact (builtin-type-ctor "result" neutrino.builtin/result 1))
+(fact (builtin-type-ctor "array" neutrino.builtin/array 1))
 
 ;; User-defined (and imported) type constructors.
 (all [sym canon arity]
@@ -618,6 +619,9 @@
 (all [t]
      (neutrino.cls/delete [neutrino.builtin/result t] []) <-
      (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/delete [neutrino.builtin/array t] []) <-
+     (check-opt neutrino.cls/delete t))
 (all [a r caps _lam]
      (neutrino.cls/delete [neutrino.builtin/fn-once a r caps _lam] []) <-
      (all-cls-delete caps))
@@ -643,6 +647,9 @@
 (fact (neutrino.cls/ref_eq [neutrino.builtin/string] []))
 (fact (neutrino.cls/ref_eq [neutrino.builtin/bool] []))
 (fact (neutrino.cls/ref_eq [neutrino.builtin/void] []))
+(all [t]
+     (neutrino.cls/ref_eq [neutrino.builtin/array t] []) <-
+     (check-opt neutrino.cls/ref_eq t))
 
 ;; ### `eq`
 ;;
@@ -673,6 +680,10 @@
      (check-opt neutrino.cls/delete t))
 (all [t]
      (neutrino.cls/eq [neutrino.builtin/result t] []) <-
+     (check-opt neutrino.cls/eq t)
+     (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/array t] []) <-
      (check-opt neutrino.cls/eq t)
      (check-opt neutrino.cls/delete t))
 
@@ -752,6 +763,10 @@
 (all [a r caps _lam req-aux]
      (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] req-aux) <-
      (unify-constraint-aux neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] [a r] req-aux))
+(all [t req-aux]
+     (neutrino.cls/fn-many [neutrino.builtin/array t] req-aux) <-
+     (unify-constraint-aux neutrino.cls/fn-many [neutrino.builtin/array t]
+                           [[neutrino.builtin/int64] [neutrino.builtin/ref t]] req-aux))
 
 ;; ### Class Registry (`class-info`)
 ;;
@@ -1448,6 +1463,7 @@
 (fact (type-deletable-info neutrino.builtin/list [:yes [0]]))
 (fact (type-deletable-info neutrino.builtin/maybe [:yes [0]]))
 (fact (type-deletable-info neutrino.builtin/result [:yes [0]]))
+(fact (type-deletable-info neutrino.builtin/array [:yes [0]]))
 
 ;; Given a list of field types (using `neutrino.gen/<name>` template symbols for
 ;; the type's own parameters), compute `res = [:yes req-vars]` or `:no`.
@@ -1663,6 +1679,7 @@
 (fact (type-ref-info neutrino.builtin/list [:params [0]]))
 (fact (type-ref-info neutrino.builtin/maybe [:params [0]]))
 (fact (type-ref-info neutrino.builtin/result [:params [0]]))
+(fact (type-ref-info neutrino.builtin/array [:params [0]]))
 
 ;; Analyze a list of template field types to compute `:always` or `[:vars vs]`.
 (all [fields res]
@@ -1840,6 +1857,7 @@
   ! "Duplicate fn-ref-policy for" fn-key)
 
 (all [s arity] (builtin-fn-ref-policy s arity :union))
+(fact (builtin-fn-ref-policy "array_get" 2 :arg0))
 
 (all [sym arity policy]
      (lookup-fn-ref-policy sym arity policy) <-
@@ -1980,6 +1998,35 @@
                      [neutrino.builtin/bool] [[neutrino.cls/ref_eq t []]]))
 (all [t1 t2 f]
      (builtin-fn-sig "let" 2 [t1 f] t2 [[neutrino.cls/fn-once f [t1 t2]]]))
+
+;; Built-in linear array primitives
+(all [t f]
+     (builtin-fn-sig "array" 2 [[neutrino.builtin/int64] f]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/fn-many f [[neutrino.builtin/int64] t]]
+                      [neutrino.cls/delete f []]
+                      [neutrino.cls/owned t []]]))
+(all [t]
+     (builtin-fn-sig "array_fill" 2 [[neutrino.builtin/int64] t]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/basic_type t []]]))
+(all [t]
+     (builtin-fn-sig "array_len" 1 [[neutrino.builtin/ref [neutrino.builtin/array t]]]
+                     [neutrino.builtin/int64] []))
+(all [t]
+     (builtin-fn-sig "array_get" 2 [[neutrino.builtin/ref [neutrino.builtin/array t]] [neutrino.builtin/int64]]
+                     [neutrino.builtin/ref t] []))
+(all [t]
+     (builtin-fn-sig "array_set" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] t]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/delete t []]]))
+(all [t]
+     (builtin-fn-sig "array_swap" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] t]
+                     [neutrino.builtin/tuple [neutrino.builtin/array t] t] []))
+(all [t f]
+     (builtin-fn-sig "array_update" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] f]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/fn-once f [t t]]]))
 
 ;; Lookup function signature: user-defined (or imported) first, then built-in.
 (all [sym arity params ret cs]
