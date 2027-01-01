@@ -281,3 +281,37 @@ void neutrino_assert_fail(int64_t idx) {
     fprintf(stderr, "Neutrino assertion #%lld failed!\n", (long long)idx);
     exit(1);
 }
+
+/* =========================================================================
+ * Length-prefixed contiguous linear arrays: [ int64_t len | T data[len] ]
+ * ========================================================================= */
+
+void *neutrino_arr_alloc(int64_t len, int64_t elem_size) {
+    if (len < 0) {
+        fprintf(stderr, "Neutrino array allocation failed: negative length %lld\n",
+                (long long)len);
+        exit(1);
+    }
+    if (elem_size > 0 && (uint64_t)len > (UINT64_MAX - (uint64_t)sizeof(int64_t)) / (uint64_t)elem_size) {
+        fprintf(stderr, "Neutrino array allocation overflow (length %lld)\n",
+                (long long)len);
+        exit(1);
+    }
+    int64_t total = (int64_t)sizeof(int64_t) + len * elem_size;
+    void *p = neutrino_alloc(total);
+    *(int64_t *)p = len;
+    return p;
+}
+
+void neutrino_arr_free(void *ptr, int64_t elem_size) {
+    if (!ptr) return;
+    int64_t len = *(int64_t *)ptr;
+    int64_t total = (int64_t)sizeof(int64_t) + len * elem_size;
+    neutrino_free(ptr, total);
+}
+
+void neutrino_arr_oob(int64_t idx, int64_t len) {
+    fprintf(stderr, "Neutrino array index out of bounds: index %lld, length %lld\n",
+            (long long)idx, (long long)len);
+    exit(1);
+}

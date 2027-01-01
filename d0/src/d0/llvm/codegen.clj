@@ -38,7 +38,21 @@
    ["llvm" "assert_true"] {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "noop"]        {:kind :primitive :name 'd0.core/Int64}
    ["llvm" "i64_to_f64"]  {:kind :primitive :name 'd0.core/Float64}
-   ["llvm" "f64_to_i64"]  {:kind :primitive :name 'd0.core/Int64}})
+   ["llvm" "f64_to_i64"]  {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_alloc"]        {:kind :java :class "llvm.ptr"}
+   ["llvm" "arr_free"]         {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_len"]          {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_check_bounds"] {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_addr_8"]       {:kind :java :class "llvm.ptr"}
+   ["llvm" "arr_addr_1"]       {:kind :java :class "llvm.ptr"}
+   ["llvm" "arr_load_i64"]     {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_load_f64"]     {:kind :primitive :name 'd0.core/Float64}
+   ["llvm" "arr_load_bool"]    {:kind :primitive :name 'd0.core/Bool}
+   ["llvm" "arr_load_ptr"]     {:kind :java :class "llvm.ptr"}
+   ["llvm" "arr_store_i64"]    {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_store_f64"]    {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_store_bool"]   {:kind :primitive :name 'd0.core/Int64}
+   ["llvm" "arr_store_ptr"]    {:kind :primitive :name 'd0.core/Int64}})
 
 ;; ============================================================================
 ;; Type representation & LLVM type mapping
@@ -151,7 +165,8 @@
                          "neutrino_write_str" "neutrino_i64_to_str"
                          "neutrino_f64_to_str"
                          "neutrino_input_str" "neutrino_assert_fail"
-                         "printf"}
+                         "neutrino_arr_alloc" "neutrino_arr_free"
+                         "neutrino_arr_oob" "printf"}
          :strings []        ;; [{:global "@.str.0" :bytes byte[] :len n}]
          :string-map {}     ;; str -> {:global :len}
          :sentinels #{}     ;; #{tag-long ...}
@@ -351,10 +366,11 @@
             (case hn
               ("as_ptr") (or (meta->ty (meta form) records) :ptr)
               ("sentinel" "field_addr" "box_i64" "box_f64" "box_bool" "box_ptr"
-               "deref_ptr" "input_str" "null_ptr") :ptr
+               "deref_ptr" "input_str" "null_ptr"
+               "arr_alloc" "arr_addr_8" "arr_addr_1" "arr_load_ptr") :ptr
               ("str_concat" "i64_to_str" "f64_to_str") :string
-              ("str_eq" "deref_bool" "is_null") :bool
-              ("deref_f64" "i64_to_f64") :f64
+              ("str_eq" "deref_bool" "is_null" "arr_load_bool") :bool
+              ("deref_f64" "i64_to_f64" "arr_load_f64") :f64
               :i64)
             (field-access-form? form)
             (let [target-ty (or (meta->ty {:d0/type (:d0/target-type (meta form))} records)
@@ -1011,6 +1027,210 @@
           v-res
           (coerce-val v-res :i64 fb)))
 
+      "arr_alloc"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[len esz] args
+                len' (coerce-val len :i64 fb)
+                esz' (coerce-val esz :i64 fb)
+                r (fresh-reg! fb "arr")]
+            (emit! fb (format "%s = call ptr @neutrino_arr_alloc(i64 %s, i64 %s)"
+                              r (:val len') (:val esz')))
+            {:val r :ty :ptr :terminated? false})))
+
+      "arr_free"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr esz] args
+                esz' (coerce-val esz :i64 fb)]
+            (emit! fb (format "call void @neutrino_arr_free(ptr %s, i64 %s)"
+                              (:val arr) (:val esz')))
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "arr_len"
+      (let [a-res (compile-expr (first arg-forms) ctx)]
+        (if (:terminated? a-res)
+          a-res
+          (let [r (fresh-reg! fb "alen")]
+            (emit! fb (format "%s = load i64, ptr %s" r (:val a-res)))
+            {:val r :ty :i64 :terminated? false})))
+
+      "arr_check_bounds"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                len (fresh-reg! fb "alen")
+                inb (fresh-reg! fb "inb")
+                ok-lbl (fresh-lbl! fb "arr_ok")
+                oob-lbl (fresh-lbl! fb "arr_oob")]
+            (emit! fb (format "%s = load i64, ptr %s" len (:val arr)))
+            (emit! fb (format "%s = icmp ult i64 %s, %s" inb (:val idx') len))
+            (emit! fb (format "br i1 %s, label %%%s, label %%%s" inb ok-lbl oob-lbl))
+            (emit-label! fb oob-lbl)
+            (emit! fb (format "call void @neutrino_arr_oob(i64 %s, i64 %s)" (:val idx') len))
+            (emit! fb "unreachable")
+            (emit-label! fb ok-lbl)
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "arr_addr_8"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            {:val ep :ty :ptr :terminated? false})))
+
+      "arr_addr_1"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")]
+            (emit! fb (format "%s = add i64 %s, 8" off (:val idx')))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            {:val ep :ty :ptr :terminated? false})))
+
+      "arr_load_i64"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")
+                r (fresh-reg! fb "ali")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "%s = load i64, ptr %s" r ep))
+            {:val r :ty :i64 :terminated? false})))
+
+      "arr_load_f64"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")
+                r (fresh-reg! fb "alf")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "%s = load double, ptr %s" r ep))
+            {:val r :ty :f64 :terminated? false})))
+
+      "arr_load_bool"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                idx' (coerce-val idx :i64 fb)
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")
+                b8 (fresh-reg! fb "alb8")
+                r (fresh-reg! fb "alb")]
+            (emit! fb (format "%s = add i64 %s, 8" off (:val idx')))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "%s = load i8, ptr %s" b8 ep))
+            (emit! fb (format "%s = icmp ne i8 %s, 0" r b8))
+            {:val r :ty :bool :terminated? false})))
+
+      "arr_load_ptr"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx] args
+                recs (:records @mod-state)
+                idx' (coerce-val idx :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")
+                r (fresh-reg! fb "alp")
+                target-ty (or (meta->ty (meta form) recs) :ptr)]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "%s = load ptr, ptr %s" r ep))
+            {:val r :ty target-ty :terminated? false})))
+
+      "arr_store_i64"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx v] args
+                idx' (coerce-val idx :i64 fb)
+                v' (coerce-val v :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "store i64 %s, ptr %s" (:val v') ep))
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "arr_store_f64"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx v] args
+                idx' (coerce-val idx :i64 fb)
+                v' (coerce-val v :f64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "store double %s, ptr %s" (:val v') ep))
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "arr_store_bool"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx v] args
+                idx' (coerce-val idx :i64 fb)
+                v' (coerce-val v :bool fb)
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")
+                b8 (fresh-reg! fb "asb8")]
+            (emit! fb (format "%s = add i64 %s, 8" off (:val idx')))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "%s = zext i1 %s to i8" b8 (:val v')))
+            (emit! fb (format "store i8 %s, ptr %s" b8 ep))
+            {:val "0" :ty :i64 :terminated? false})))
+
+      "arr_store_ptr"
+      (let [{:keys [args terminated?]} (compile-args arg-forms ctx)]
+        (if terminated?
+          {:val nil :ty nil :terminated? true}
+          (let [[arr idx v] args
+                idx' (coerce-val idx :i64 fb)
+                scaled (fresh-reg! fb "asc")
+                off (fresh-reg! fb "aoff")
+                ep (fresh-reg! fb "aep")]
+            (emit! fb (format "%s = shl i64 %s, 3" scaled (:val idx')))
+            (emit! fb (format "%s = add i64 %s, 8" off scaled))
+            (emit! fb (format "%s = getelementptr inbounds i8, ptr %s, i64 %s" ep (:val arr) off))
+            (emit! fb (format "store ptr %s, ptr %s" (:val v) ep))
+            {:val "0" :ty :i64 :terminated? false})))
+
       (throw (ex-info (str "Unknown llvm intrinsic: llvm/" op) {:form form})))))
 
 (defn- compile-fn-call [fn-sym arg-forms ctx]
@@ -1272,7 +1492,10 @@
     "declare ptr @neutrino_i64_to_str(i64)"
     "declare ptr @neutrino_f64_to_str(double)"
     "declare ptr @neutrino_input_str()"
-    "declare void @neutrino_assert_fail(i64) noreturn"]))
+    "declare void @neutrino_assert_fail(i64) noreturn"
+    "declare ptr @neutrino_arr_alloc(i64, i64)"
+    "declare void @neutrino_arr_free(ptr, i64)"
+    "declare void @neutrino_arr_oob(i64, i64) noreturn"]))
 
 (defn compile-forms
   "Compile a sequence of Clojure top-level forms (`defrecord`, `declare`, `defn`)
