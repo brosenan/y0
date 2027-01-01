@@ -31,7 +31,7 @@ instance list(T) : seq(T) {
 
 struct map(Seq, F) = map(Seq, F);
 instance map(Seq, F) : seq(T2) 
-    where Seq : seq(T1), F : (T1~>T2), F : delete {
+    where Seq : seq(T1), F : (T1~>T2), F : delete, T2 : owned {
     empty(&map(s, f)) = empty(s);
     next(map(s, f)) = case next(s) {
         just((a, s)) => just((&f[a], map(s, f)));
@@ -74,7 +74,7 @@ instance until(Seq, P) : seq(T)
 }
 
 declare fold(Seq, TF, F) -> TF
-    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete;
+    where Seq : seq(T), F : ((TF, T) ~> TF), F : delete, TF : owned;
 fn fold(s, init, f) =
     case s.next {
         just((a, s)) => fold(s, &f[(init, a)], f);
