@@ -111,11 +111,11 @@
         },
         {
           "name": "support.type.builtin.neutrino",
-          "match": "\\b(list|maybe|result)\\b"
+          "match": "\\b(list|maybe|result|array)\\b"
         },
         {
           "name": "support.class.builtin.neutrino",
-          "match": "\\b(basic_type|delete|eq|ref_eq|ord|plus|minus|times|div|mod)\\b"
+          "match": "\\b(basic_type|owned|delete|eq|ref_eq|ord|plus|minus|times|div|mod)\\b"
         }
       ]
     },

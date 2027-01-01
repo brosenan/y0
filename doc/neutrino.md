@@ -4,6 +4,7 @@
   * [Canonical Types and Type Resolution](#canonical-types-and-type-resolution)
   * [Built-in-Type-Classes-and Instances](#built-in-type-classes-and-instances)
     * [`basic_type`](#`basic_type`)
+    * [`owned` (reference-free-types)](#`owned`-(reference-free-types))
     * [`delete`](#`delete`)
     * [`ref_eq`](#`ref_eq`)
     * [`eq`](#`eq`)
@@ -15,6 +16,7 @@
     * [Left-to-Right-Type-Variable-Flow-Validation](#left-to-right-type-variable-flow-validation)
   * [Structs, Unions, and Built-in-Algebraic-Data-Types](#structs,-unions,-and-built-in-algebraic-data-types)
     * [Coinductive `delete` Auto-Derivation](#coinductive-`delete`-auto-derivation)
+    * [Coinductive Reference-Containment-Analysis-(`type-ref-info`-/-`type-ref-status`)](#coinductive-reference-containment-analysis-(`type-ref-info`-/-`type-ref-status`))
   * [Function Signatures and Built-in-Functions](#function-signatures-and-built-in-functions)
   * [Top-Level-`struct`-and-`union` Definitions](#top-level-`struct`-and-`union`-definitions)
     * [Union Definitions](#union-definitions)
@@ -26,6 +28,7 @@
   * [Lambda Free-Variable-Capture-Analysis](#lambda-free-variable-capture-analysis)
   * [Expressions & Type Inference (`infer-expr`)](#expressions-&-type-inference-(`infer-expr`))
   * [Linear Type and Borrow Checker](#linear-type-and-borrow-checker)
+    * [Borrow-Origin-Environment-&-Helpers](#borrow-origin-environment-&-helpers)
   * [D0 Compilation Hooks](#d0-compilation-hooks)
   * [Self-Tests](#self-tests)
 ```clojure
@@ -38,7 +41,8 @@
   (:declare neutrino.mrigid)
   (:declare neutrino.gen)
   (:declare neutrino.pat)
-  (:declare neutrino.fmt))
+  (:declare neutrino.fmt)
+  (:declare neutrino.origin))
 
 ```
 # Neutrino Static Semantics in $y_0$
@@ -263,6 +267,7 @@ Built-in type constructors keyed by string name (module-independent fallback).
 (fact (builtin-type-ctor "list" neutrino.builtin/list 1))
 (fact (builtin-type-ctor "maybe" neutrino.builtin/maybe 1))
 (fact (builtin-type-ctor "result" neutrino.builtin/result 1))
+(fact (builtin-type-ctor "array" neutrino.builtin/array 1))
 
 ```
 User-defined (and imported) type constructors.
@@ -644,6 +649,38 @@ Class predicate for `basic_type` (cannot be instantiated by user `instance`).
             (= :no :yes ! "Type" ts "is not an instance of class basic_type")))
 
 ```
+### `owned` (reference-free types)
+Built-in non-instantiable class satisfied by every type guaranteed not to
+contain a borrowed reference (`type-ref-status` = `:no-ref`). Required when
+a polymorphic function destroys a `~>` callable while returning its generic
+result type `T2` (preventing dangling references into the destroyed callable).
+```clojure
+(all [t] (assumed-owned t :no))
+(on-conflict [t _res] (assumed-owned t _res)
+  ! "Duplicate assumed-owned for" t)
+
+(all [t aux]
+     (neutrino.cls/owned t aux) <-
+     (exist [st]
+            (type-ref-status t st)
+            (require-owned-type st t)))
+(on-conflict [t _aux] (neutrino.cls/owned t _aux)
+  ! "Cannot define custom instance for built-in class owned")
+
+(all [st t] (require-owned-type st t ! "Invalid ref status" st))
+(all [t] (require-owned-type :no-ref t))
+(all [t]
+     (require-owned-type :concrete-ref t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class owned")))
+(all [t]
+     (require-owned-type :poly-ref t) <-
+     (exist [ts]
+            (fmt-type t ts)
+            (= :no :yes ! "Type" ts "is not an instance of class owned")))
+
+```
 ### `delete`
 ```clojure
 (all [t aux]
@@ -672,6 +709,9 @@ Class predicate for `basic_type` (cannot be instantiated by user `instance`).
 (all [t]
      (neutrino.cls/delete [neutrino.builtin/result t] []) <-
      (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/delete [neutrino.builtin/array t] []) <-
+     (check-opt neutrino.cls/delete t))
 (all [a r caps _lam]
      (neutrino.cls/delete [neutrino.builtin/fn-once a r caps _lam] []) <-
      (all-cls-delete caps))
@@ -699,6 +739,9 @@ Class predicate for `basic_type` (cannot be instantiated by user `instance`).
 (fact (neutrino.cls/ref_eq [neutrino.builtin/string] []))
 (fact (neutrino.cls/ref_eq [neutrino.builtin/bool] []))
 (fact (neutrino.cls/ref_eq [neutrino.builtin/void] []))
+(all [t]
+     (neutrino.cls/ref_eq [neutrino.builtin/array t] []) <-
+     (check-opt neutrino.cls/ref_eq t))
 
 ```
 ### `eq`
@@ -730,6 +773,10 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
      (check-opt neutrino.cls/delete t))
 (all [t]
      (neutrino.cls/eq [neutrino.builtin/result t] []) <-
+     (check-opt neutrino.cls/eq t)
+     (check-opt neutrino.cls/delete t))
+(all [t]
+     (neutrino.cls/eq [neutrino.builtin/array t] []) <-
      (check-opt neutrino.cls/eq t)
      (check-opt neutrino.cls/delete t))
 
@@ -815,6 +862,10 @@ so `&string == &string` works out of the box without non-parametric `&string` sp
 (all [a r caps _lam req-aux]
      (neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] req-aux) <-
      (unify-constraint-aux neutrino.cls/fn-many [neutrino.builtin/fn-many a r caps _lam] [a r] req-aux))
+(all [t req-aux]
+     (neutrino.cls/fn-many [neutrino.builtin/array t] req-aux) <-
+     (unify-constraint-aux neutrino.cls/fn-many [neutrino.builtin/array t]
+                           [[neutrino.builtin/int64] [neutrino.builtin/ref t]] req-aux))
 
 ```
 ### Class Registry (`class-info`)
@@ -834,6 +885,9 @@ Each class records:
                          ! "Type class" s "does not exist"))
 
 (fact (builtin-class-info "basic_type" neutrino.cls/basic_type []
+                          neutrino.gen/T [] [] :no))
+
+(fact (builtin-class-info "owned" neutrino.cls/owned []
                           neutrino.gen/T [] [] :no))
 
 (fact (builtin-class-info "delete" neutrino.cls/delete []
@@ -1139,14 +1193,15 @@ constraints) as local facts inside a `frame`.
 
 (all [already akey cpred t aux] (assume-if-new already akey cpred t aux) =>)
 (all [akey cpred t aux
-      is-basic inst-super]
+      is-basic is-owned inst-super]
      (assume-if-new :no akey cpred t aux) =>
      (fact (assumed-cls akey :yes))
      (assert!
       (exist []
              (eq-sym cpred neutrino.cls/basic_type is-basic)
+             (eq-sym cpred neutrino.cls/owned is-owned)
              (inst-super-constraints cpred t aux inst-super)))
-     (assume-one-constraint is-basic cpred t aux)
+     (assume-one-constraint is-basic is-owned cpred t aux)
      (assume-constraints-stmt inst-super))
 
 ```
@@ -1246,15 +1301,30 @@ Unify expected vs actual class auxiliary type arguments with clear diagnostics.
      (unify-aux-by-cls neutrino.cls/fn-many t [ea er] [aa ar]) <-
      (unify-fn-many-aux t ea er aa ar))
 
-(all [is-basic cpred t aux] (assume-one-constraint is-basic cpred t aux) =>)
-(all [cpred t aux
+(all [is-basic is-owned cpred t aux] (assume-one-constraint is-basic is-owned cpred t aux) =>)
+(all [is-owned cpred t aux
       already-b]
-     (assume-one-constraint :yes cpred t aux) =>
+     (assume-one-constraint :yes is-owned cpred t aux) =>
      (assert! (basic-type-kind t already-b))
      (assume-basic-if-new already-b t))
+(all [is-owned cpred t aux]
+     (assume-one-constraint :no is-owned cpred t aux) =>
+     (assume-nonbasic-constraint is-owned cpred t aux))
+
+(all [is-owned cpred t aux] (assume-nonbasic-constraint is-owned cpred t aux) =>)
+(all [cpred t aux
+      already-o]
+     (assume-nonbasic-constraint :yes cpred t aux) =>
+     (assert! (assumed-owned t already-o))
+     (assume-owned-if-new already-o t))
 (all [cpred t aux]
-     (assume-one-constraint :no cpred t aux) =>
+     (assume-nonbasic-constraint :no cpred t aux) =>
      (assume-constraint-by-aux aux cpred t))
+
+(all [already-o t] (assume-owned-if-new already-o t) =>)
+(all [t]
+     (assume-owned-if-new :no t) =>
+     (fact (assumed-owned t :yes)))
 
 (all [aux cpred t] (assume-constraint-by-aux aux cpred t) =>)
 (all [a as cpred t]
@@ -1541,6 +1611,7 @@ require `delete` (excluding phantom parameters and parameters under `&T`).
 (fact (type-deletable-info neutrino.builtin/list [:yes [0]]))
 (fact (type-deletable-info neutrino.builtin/maybe [:yes [0]]))
 (fact (type-deletable-info neutrino.builtin/result [:yes [0]]))
+(fact (type-deletable-info neutrino.builtin/array [:yes [0]]))
 
 ```
 Given a list of field types (using `neutrino.gen/<name>` template symbols for
@@ -1758,6 +1829,304 @@ Emit `neutrino.cls/delete` instance and `type-deletable-info` if deletable.
      (emit-instance-rule neutrino.cls/delete tparams head [] del-cs))
 
 ```
+### Coinductive Reference-Containment Analysis (`type-ref-info` / `type-ref-status`)
+Classifies canonical types into:
+- `:concrete-ref` — structurally contains `&` (directly, in a struct/union/
+  tuple/array field, or in a closure's capture list)
+- `:poly-ref`     — contains a type variable symbol that could be instantiated
+  with a reference-bearing type (and does not structurally contain `&`)
+- `:no-ref`       — guaranteed reference-free
+
+```clojure
+(all [canon] (type-ref-info canon :never))
+(on-conflict [canon _res] (type-ref-info canon _res)
+  ! "Duplicate type-ref-info for" canon)
+(fact (type-ref-info neutrino.builtin/int64 :never))
+(fact (type-ref-info neutrino.builtin/float64 :never))
+(fact (type-ref-info neutrino.builtin/string :never))
+(fact (type-ref-info neutrino.builtin/bool :never))
+(fact (type-ref-info neutrino.builtin/void :never))
+(fact (type-ref-info neutrino.builtin/io :never))
+(fact (type-ref-info neutrino.builtin/list [:params [0]]))
+(fact (type-ref-info neutrino.builtin/maybe [:params [0]]))
+(fact (type-ref-info neutrino.builtin/result [:params [0]]))
+(fact (type-ref-info neutrino.builtin/array [:params [0]]))
+
+```
+Analyze a list of template field types to compute `:always` or `[:vars vs]`.
+```clojure
+(all [fields res]
+     (analyze-fields-ref fields res) <-
+     (analyze-fields-ref-loop fields [] res))
+
+(all [fields acc res] (analyze-fields-ref-loop fields acc res ! "Invalid fields" fields))
+(all [f fs acc res]
+     (analyze-fields-ref-loop [f & fs] acc res) <-
+     (exist [r1]
+            (analyze-type-ref f acc r1)
+            (analyze-fields-ref-cont r1 fs res)))
+(all [acc] (analyze-fields-ref-loop [] acc [:vars acc]))
+
+(all [r1 fs res] (analyze-fields-ref-cont r1 fs res ! "Invalid ref result" r1))
+(all [fs] (analyze-fields-ref-cont :always fs :always))
+(all [acc fs res]
+     (analyze-fields-ref-cont [:vars acc] fs res) <-
+     (analyze-fields-ref-loop fs acc res))
+
+(all [t acc res]
+     (analyze-type-ref t acc res) <-
+     (exist [k]
+            (inspect t k)
+            (analyze-type-ref-kind k t acc res)))
+
+(all [k t acc res] (analyze-type-ref-kind k t acc [:vars acc]))
+(all [sym acc res]
+     (analyze-type-ref-kind :symbol sym acc res) <-
+     (exist [seen]
+            (sym-in-vec acc sym seen)
+            (analyze-tvar-ref seen sym acc res)))
+(all [seen sym acc res] (analyze-tvar-ref seen sym acc res ! "Invalid flag" seen))
+(all [sym acc] (analyze-tvar-ref :yes sym acc [:vars acc]))
+(all [sym acc] (analyze-tvar-ref :no sym acc [:vars [sym & acc]]))
+
+(all [head args acc res]
+     (analyze-type-ref-kind :vector [head & args] acc res) <-
+     (analyze-ctor-ref head args acc res))
+
+(all [head args acc res]
+     (analyze-ctor-ref head args acc res) <-
+     (exist [info]
+            (type-ref-info head info)
+            (analyze-ctor-ref-info info args acc res)))
+(all [args acc] (analyze-ctor-ref neutrino.builtin/ref args acc :always))
+(all [args acc res]
+     (analyze-ctor-ref neutrino.builtin/tuple args acc res) <-
+     (analyze-fields-ref-loop args acc res))
+
+(all [info args acc res] (analyze-ctor-ref-info info args acc res ! "Invalid ref info" info))
+(all [args acc] (analyze-ctor-ref-info :never args acc [:vars acc]))
+(all [args acc] (analyze-ctor-ref-info :always args acc :always))
+(all [needed-idxs args acc res]
+     (analyze-ctor-ref-info [:params needed-idxs] args acc res) <-
+     (exist [selected]
+            (select-by-indices needed-idxs args selected)
+            (analyze-fields-ref-loop selected acc res)))
+
+```
+Monotone fixpoint over ref-bearing type-parameter indices for recursive types.
+```clojure
+(all [name gtparams fields ref-res]
+     (analyze-recursive-ref name gtparams fields ref-res) <-
+     (analyze-rec-ref-iter name gtparams fields [] ref-res))
+
+(all [name gtparams fields prev-idxs ref-res]
+     (analyze-rec-ref-iter name gtparams fields prev-idxs ref-res) <-
+     (exist [r1]
+            (frame
+             (given (fact (type-ref-info name [:params prev-idxs]))
+                    (analyze-fields-ref fields r1)))
+            (analyze-rec-ref-step r1 name gtparams fields prev-idxs ref-res)))
+
+(all [r1 name gtparams fields prev-idxs ref-res]
+     (analyze-rec-ref-step r1 name gtparams fields prev-idxs ref-res ! "Invalid ref step" r1))
+(all [name gtparams fields prev-idxs]
+     (analyze-rec-ref-step :always name gtparams fields prev-idxs :always))
+(all [req-vars name gtparams fields prev-idxs ref-res]
+     (analyze-rec-ref-step [:vars req-vars] name gtparams fields prev-idxs ref-res) <-
+     (exist [new-idxs len1 len2 same]
+            (find-needed-indices gtparams req-vars new-idxs)
+            (length prev-idxs len1)
+            (length new-idxs len2)
+            (eq-int len1 len2 same)
+            (analyze-rec-ref-cont same new-idxs name gtparams fields ref-res)))
+
+(all [same new-idxs name gtparams fields ref-res]
+     (analyze-rec-ref-cont same new-idxs name gtparams fields ref-res ! "Invalid flag" same))
+(all [new-idxs name gtparams fields res]
+     (analyze-rec-ref-cont :yes new-idxs name gtparams fields res) <-
+     (finalize-ref-idxs new-idxs res))
+(all [new-idxs name gtparams fields ref-res]
+     (analyze-rec-ref-cont :no new-idxs name gtparams fields ref-res) <-
+     (analyze-rec-ref-iter name gtparams fields new-idxs ref-res))
+
+(all [idxs res] (finalize-ref-idxs idxs res ! "Invalid idxs" idxs))
+(all [i is] (finalize-ref-idxs [i & is] [:params [i & is]]))
+(fact (finalize-ref-idxs [] :never))
+
+(all [ref-res canon] (emit-type-ref-info ref-res canon) =>)
+(all [canon]
+     (emit-type-ref-info :always canon) =>
+     (fact (type-ref-info canon :always)))
+(all [idxs canon]
+     (emit-type-ref-info [:params idxs] canon) =>
+     (fact (type-ref-info canon [:params idxs])))
+
+```
+Join two ref-statuses (`:concrete-ref` > `:poly-ref` > `:no-ref`).
+```clojure
+(all [a b out] (join-ref-status a b out ! "Invalid ref status" a b))
+(all [b] (join-ref-status :concrete-ref b :concrete-ref))
+(all [b out] (join-ref-status :poly-ref b out) <- (join-ref-poly b out))
+(all [b] (join-ref-status :no-ref b b))
+
+(all [b out] (join-ref-poly b out ! "Invalid ref status" b))
+(fact (join-ref-poly :concrete-ref :concrete-ref))
+(fact (join-ref-poly :poly-ref :poly-ref))
+(fact (join-ref-poly :no-ref :poly-ref))
+
+```
+Classify any canonical type `t` into `:concrete-ref`, `:poly-ref`, or `:no-ref`.
+```clojure
+(all [t st]
+     (type-ref-status t st) <-
+     (exist [k]
+            (inspect t k)
+            (type-ref-status-kind k t st)))
+
+(all [k t] (type-ref-status-kind k t :no-ref))
+(all [sym st]
+     (type-ref-status-kind :symbol sym st) <-
+     (exist [is-o]
+            (assumed-owned sym is-o)
+            (tvar-ref-status is-o st)))
+(all [is-o st] (tvar-ref-status is-o st ! "Invalid flag" is-o))
+(fact (tvar-ref-status :yes :no-ref))
+(fact (tvar-ref-status :no :poly-ref))
+(all [head args st]
+     (type-ref-status-kind :vector [head & args] st) <-
+     (type-ref-status-vec head args st))
+
+(all [head args st]
+     (type-ref-status-vec head args st) <-
+     (exist [info]
+            (type-ref-info head info)
+            (type-ref-status-info info args st)))
+(all [args] (type-ref-status-vec neutrino.builtin/ref args :concrete-ref))
+(all [args st]
+     (type-ref-status-vec neutrino.builtin/tuple args st) <-
+     (type-ref-status-list args :no-ref st))
+(all [_a _r caps _lam st]
+     (type-ref-status-vec neutrino.builtin/fn-once [_a _r caps _lam] st) <-
+     (type-ref-status-list caps :no-ref st))
+(all [_a _r caps _lam st]
+     (type-ref-status-vec neutrino.builtin/fn-many [_a _r caps _lam] st) <-
+     (type-ref-status-list caps :no-ref st))
+
+(all [info args st] (type-ref-status-info info args st ! "Invalid type-ref-info" info))
+(all [args] (type-ref-status-info :never args :no-ref))
+(all [args] (type-ref-status-info :always args :concrete-ref))
+(all [idxs args st]
+     (type-ref-status-info [:params idxs] args st) <-
+     (exist [selected]
+            (select-by-indices idxs args selected)
+            (type-ref-status-list selected :no-ref st)))
+
+(all [ts acc out] (type-ref-status-list ts acc out ! "Invalid type list" ts))
+(all [t ts acc out]
+     (type-ref-status-list [t & ts] acc out) <-
+     (exist [st mid]
+            (type-ref-status t st)
+            (join-ref-status acc st mid)
+            (type-ref-status-list ts mid out)))
+(all [acc] (type-ref-status-list [] acc acc))
+
+```
+Per-function return-reference policy (`:arg0` vs `:union`).
+```clojure
+(all [fn-key] (fn-ref-policy fn-key :union))
+(on-conflict [fn-key _p] (fn-ref-policy fn-key _p)
+  ! "Duplicate fn-ref-policy for" fn-key)
+
+(all [s arity] (builtin-fn-ref-policy s arity :union))
+(fact (builtin-fn-ref-policy "array_get" 2 :arg0))
+
+(all [sym arity policy]
+     (lookup-fn-ref-policy sym arity policy) <-
+     (exist [key found]
+            (make-fn-key sym arity key)
+            (has-fn-sig key found)
+            (lookup-fn-ref-policy-k found key sym arity policy)))
+
+(all [found key sym arity policy]
+     (lookup-fn-ref-policy-k found key sym arity policy ! "Invalid flag" found))
+(all [key sym arity policy]
+     (lookup-fn-ref-policy-k :yes key sym arity policy) <-
+     (fn-ref-policy key policy))
+(all [key sym arity policy]
+     (lookup-fn-ref-policy-k :no key sym arity policy) <-
+     (exist [s]
+            (symbol-name sym s)
+            (builtin-fn-ref-policy s arity policy)))
+
+(all [policy fn-key] (maybe-register-fn-ref-policy policy fn-key) =>)
+(all [fn-key]
+     (maybe-register-fn-ref-policy :arg0 fn-key) =>
+     (fact (fn-ref-policy fn-key :arg0)))
+
+```
+Validate the Arg-0 rule on a function/method signature and compute its policy.
+```clojure
+(all [fname-node ptypes ret policy]
+     (check-ref-return-sig fname-node ptypes ret policy) <-
+     (exist [ret-st]
+            (type-ref-status ret ret-st)
+            (check-ref-return-sig-st ret-st fname-node ptypes ret policy)))
+
+(all [st fname-node ptypes ret policy]
+     (check-ref-return-sig-st st fname-node ptypes ret policy ! "Invalid ref status" st))
+(all [fname-node ptypes ret]
+     (check-ref-return-sig-st :no-ref fname-node ptypes ret :union))
+(all [fname-node ptypes ret]
+     (check-ref-return-sig-st :poly-ref fname-node ptypes ret :union))
+(all [fname-node ptypes ret]
+     (check-ref-return-sig-st :concrete-ref fname-node ptypes ret :arg0) <-
+     (require-ref-first-param ptypes fname-node ret))
+
+(all [ptypes fname-node ret]
+     (require-ref-first-param ptypes fname-node ret ! "Invalid param types" ptypes))
+(all [p0 ps fname-node ret]
+     (require-ref-first-param [p0 & ps] fname-node ret) <-
+     (exist [p0-st]
+            (type-ref-status p0 p0-st)
+            (require-ref-p0-status p0-st fname-node p0 ret)))
+(all [fname-node ret]
+     (require-ref-first-param [] fname-node ret) <-
+     (exist [fret]
+            (fmt-type ret fret)
+            (fail-ref-ret-no-params fname-node fret)))
+
+(all [fname-node fret]
+     (fail-ref-ret-no-params fname-node fret
+                             ! "Function" fname-node "returns a reference type" fret
+                             "and must take a reference as its first parameter"))
+
+(all [p0-st fname-node p0 ret]
+     (require-ref-p0-status p0-st fname-node p0 ret ! "Invalid ref status" p0-st))
+(all [fname-node p0 ret] (require-ref-p0-status :concrete-ref fname-node p0 ret))
+(all [fname-node p0 ret] (require-ref-p0-status :poly-ref fname-node p0 ret))
+(all [fname-node p0 ret]
+     (require-ref-p0-status :no-ref fname-node p0 ret) <-
+     (exist [fp0 fret]
+            (fmt-type p0 fp0)
+            (fmt-type ret fret)
+            (fail-ref-ret-nonref-p0 fname-node fret fp0)))
+
+(all [fname-node fret fp0]
+     (fail-ref-ret-nonref-p0 fname-node fret fp0
+                             ! "Function" fname-node "returns a reference type" fret
+                             ", so its first parameter must be a reference, found" fp0))
+
+(all [t policy]
+     (ret-type-policy t policy) <-
+     (exist [st]
+            (type-ref-status t st)
+            (ret-status-to-policy st policy)))
+(all [st policy] (ret-status-to-policy st policy ! "Invalid ref status" st))
+(fact (ret-status-to-policy :concrete-ref :arg0))
+(fact (ret-status-to-policy :poly-ref :union))
+(fact (ret-status-to-policy :no-ref :union))
+
+```
 ## Function Signatures and Built-in Functions
 `(fn-sig fn-key param-types ret-type constraints)` stores a function,
 constructor, or method signature. Each call instantiates its `all`-quantified
@@ -1821,6 +2190,37 @@ Built-in primitives & library functions
      (builtin-fn-sig "let" 2 [t1 f] t2 [[neutrino.cls/fn-once f [t1 t2]]]))
 
 ```
+Built-in linear array primitives
+```clojure
+(all [t f]
+     (builtin-fn-sig "array" 2 [[neutrino.builtin/int64] f]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/fn-many f [[neutrino.builtin/int64] t]]
+                      [neutrino.cls/delete f []]
+                      [neutrino.cls/owned t []]]))
+(all [t]
+     (builtin-fn-sig "array_fill" 2 [[neutrino.builtin/int64] t]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/basic_type t []]]))
+(all [t]
+     (builtin-fn-sig "array_len" 1 [[neutrino.builtin/ref [neutrino.builtin/array t]]]
+                     [neutrino.builtin/int64] []))
+(all [t]
+     (builtin-fn-sig "array_get" 2 [[neutrino.builtin/ref [neutrino.builtin/array t]] [neutrino.builtin/int64]]
+                     [neutrino.builtin/ref t] []))
+(all [t]
+     (builtin-fn-sig "array_set" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] t]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/delete t []]]))
+(all [t]
+     (builtin-fn-sig "array_swap" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] t]
+                     [neutrino.builtin/tuple [neutrino.builtin/array t] t] []))
+(all [t f]
+     (builtin-fn-sig "array_update" 3 [[neutrino.builtin/array t] [neutrino.builtin/int64] f]
+                     [neutrino.builtin/array t]
+                     [[neutrino.cls/fn-once f [t t]]]))
+
+```
 Lookup function signature: user-defined (or imported) first, then built-in.
 ```clojure
 (all [sym arity params ret cs]
@@ -1861,7 +2261,10 @@ Export helper for `fn-sig` (works cleanly across arity-overloaded functions).
           (fn-sig key ps ret cs))
      (all [v]
           (d0-meta key' v) <-
-          (d0-meta key v)))
+          (d0-meta key v))
+     (all [p]
+          (fn-ref-policy key' p) <-
+          (fn-ref-policy key p)))
 
 ```
 ## Top-Level `struct` and `union` Definitions
@@ -1951,7 +2354,7 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
 
 (all [name arity ctor-sym tparams gtparams raw-fields sinfo]
      (finish-struct-def name arity ctor-sym tparams gtparams raw-fields sinfo) <-
-     (exist [field-arity fields ctor-key result-t del-res]
+     (exist [field-arity fields ctor-key result-t del-res ref-res]
             (length raw-fields field-arity)
             (make-fn-key ctor-sym field-arity ctor-key)
             (frame
@@ -1959,7 +2362,8 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
                     (resolve-def-fields raw-fields tparams name fields)))
             (= result-t [name & gtparams])
             (analyze-recursive-deletable name gtparams fields del-res)
-            (= sinfo [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res])))
+            (analyze-recursive-ref name gtparams fields ref-res)
+            (= sinfo [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res ref-res])))
 
 (all [name arity]
      (register-type-ctor name arity) =>
@@ -1972,8 +2376,8 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
      (assert! (inspect sinfo k))
      (register-struct-ctor-k k sinfo))
 (all [k sinfo] (register-struct-ctor-k k sinfo) =>)
-(all [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res]
-     (register-struct-ctor-k :vector [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res]) =>
+(all [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res ref-res]
+     (register-struct-ctor-k :vector [name arity ctor-sym gtparams field-arity fields ctor-key result-t del-res ref-res]) =>
      (register-type-ctor name arity)
      (fact (has-user-struct-ctor ctor-key :yes))
      (fact (struct-ctor ctor-key name gtparams fields))
@@ -1985,6 +2389,7 @@ Extract optional `[:type_params ...]` and remaining fields from `[:struct_def ..
        (all $vars (fn-sig $key $fields $ret [])))
      (maybe-register-struct-ctor0 field-arity ctor-sym)
      (emit-auto-delete del-res name gtparams)
+     (emit-type-ref-info ref-res name)
      (export #{:global} [ctor' ctor-sym]
              (export-struct-ctor ctor' ctor-sym field-arity name gtparams fields)))
 
@@ -2122,35 +2527,37 @@ Auto-derive `basic_type` for enum-like unions (all options have 0 fields).
 
 (all [name-ident rest uinfo]
      (analyze-union-def name-ident rest uinfo) <-
-     (exist [name raw-tparams raw-opts tparams gtparams arity opts all-fields all-zero del-res]
+     (exist [name raw-tparams raw-opts tparams gtparams arity opts all-fields all-zero del-res ref-res]
             (= name-ident [:ident name])
             (parse-union-rest rest name raw-tparams raw-opts)
             (validate-type-params raw-tparams name tparams)
             (tvar-template-syms tparams gtparams)
             (length tparams arity)
             (type-ref name-ident arity)
-            (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res)
-            (= uinfo [name gtparams arity opts all-zero del-res])))
+            (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res ref-res)
+            (= uinfo [name gtparams arity opts all-zero del-res ref-res])))
 
-(all [name arity raw-opts tparams gtparams opts all-fields all-zero del-res]
-     (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res) <-
+(all [name arity raw-opts tparams gtparams opts all-fields all-zero del-res ref-res]
+     (resolve-union-body name arity raw-opts tparams gtparams opts all-fields all-zero del-res ref-res) <-
      (frame
       (given (fact (type-ctor name name arity))
              (resolve-union-opts raw-opts tparams name opts all-fields all-zero)))
-     (analyze-recursive-deletable name gtparams all-fields del-res))
+     (analyze-recursive-deletable name gtparams all-fields del-res)
+     (analyze-recursive-ref name gtparams all-fields ref-res))
 
 (all [uinfo k]
      (register-union-def uinfo) =>
      (assert! (inspect uinfo k))
      (register-union-def-k k uinfo))
 (all [k uinfo] (register-union-def-k k uinfo) =>)
-(all [name gtparams arity opts all-zero del-res]
-     (register-union-def-k :vector [name gtparams arity opts all-zero del-res]) =>
+(all [name gtparams arity opts all-zero del-res ref-res]
+     (register-union-def-k :vector [name gtparams arity opts all-zero del-res ref-res]) =>
      (register-type-ctor name arity)
      (fact (union-def name gtparams opts))
      (register-union-opts opts name gtparams [])
      (emit-auto-basic all-zero name gtparams)
-     (emit-auto-delete del-res name gtparams))
+     (emit-auto-delete del-res name gtparams)
+     (emit-type-ref-info ref-res name))
 
 (all [name-ident rest uinfo]
      [:union_def name-ident & rest] =>
@@ -2282,8 +2689,9 @@ templates `[[mname mnode arity ptypes ret mcs all-mvars extra-mvars] ...]`.
      (resolve-class-method-sig mhdr mdecl cctx entry ! "Invalid method decl" mhdr))
 (all [mname mname-node arity mdecl cctx entry]
      (resolve-class-method-sig [mname mname-node arity] mdecl cctx entry) <-
-     (exist [ptypes ret mcs all-vars extra-vars]
+     (exist [ptypes ret mcs all-vars extra-vars ref-policy]
             (resolve-class-method-body mdecl cctx ptypes ret mcs all-vars extra-vars)
+            (check-ref-return-sig mname-node ptypes ret ref-policy)
             (= entry [mname mname-node arity ptypes ret mcs all-vars extra-vars])))
 
 (all [mdecl cctx ptypes ret mcs all-vars extra-vars]
@@ -2364,15 +2772,17 @@ Register each method of a class as a polymorphic `fn-sig` (and export if ident).
      (register-class-methods ms head-cs))
 
 (all [m head-cs] (register-one-class-method m head-cs) =>)
-(all [mname mnode arity ptypes ret mcs all-vars extra head-cs mkey full-cs is-id]
+(all [mname mnode arity ptypes ret mcs all-vars extra head-cs mkey full-cs is-id ref-policy]
      (register-one-class-method [mname mnode arity ptypes ret mcs all-vars extra] head-cs) =>
      (assert!
       (exist []
              (make-fn-key mname arity mkey)
              (vec-concat head-cs mcs full-cs)
-             (is-ident-fn-name mnode is-id)))
+             (is-ident-fn-name mnode is-id)
+             (ret-type-policy ret ref-policy)))
      (fact (has-fn-sig mkey :yes))
      (fact (fn-defined mkey))
+     (maybe-register-fn-ref-policy ref-policy mkey)
      (maybe-register-sym-def-site is-id mname)
      (with-meta [$vars all-vars $key mkey $ptypes ptypes $ret ret $cs full-cs]
        (all $vars (fn-sig $key $ptypes $ret $cs)))
@@ -2742,9 +3152,10 @@ list in exact count, order, name, arity, types, constraints, and linearity.
 (all [_dn _da decl-ptypes decl-ret decl-mcs extra-vars pat-nodes body ictx]
      (check-instance-method-body [_dn _da decl-ptypes decl-ret decl-mcs extra-vars]
                                  pat-nodes body ictx) <-
-     (exist [m-ptypes m-ret full-cs]
+     (exist [m-ptypes m-ret full-cs decl-policy]
             (inst-method-sig [:msig decl-ptypes decl-ret decl-mcs extra-vars] ictx m-ptypes m-ret full-cs)
-            (check-fn-body-with-sig pat-nodes body m-ptypes m-ret full-cs)))
+            (ret-type-policy decl-ret decl-policy)
+            (check-fn-body-with-sig pat-nodes body m-ptypes m-ret full-cs decl-policy)))
 
 (all [msig ictx m-ptypes m-ret full-cs]
      (inst-method-sig msig ictx m-ptypes m-ret full-cs ! "Invalid method sig" msig))
@@ -2925,15 +3336,16 @@ names like `T`, `A`, `B` for crisp diagnostics when checking `fn_def`).
 
 (all [fname-node rest dinfo]
      (analyze-fn-decl fname-node rest dinfo) <-
-     (exist [fname arity fn-key gvars ptypes ret cs is-id pnodes ret-node where-cs]
+     (exist [fname arity fn-key gvars ptypes ret cs is-id pnodes ret-node where-cs ref-policy]
             (fn-name-sym fname-node fname)
             (parse-decl-rest rest pnodes ret-node where-cs)
             (length pnodes arity)
             (make-fn-key fname arity fn-key)
             (is-ident-fn-name fname-node is-id)
             (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs)
+            (check-ref-return-sig fname-node ptypes ret ref-policy)
             (decorate-fn-ref fname-node ptypes ret)
-            (= dinfo [fname arity fn-key gvars ptypes ret cs is-id])))
+            (= dinfo [fname arity fn-key gvars ptypes ret cs is-id ref-policy])))
 
 (all [pnodes ret-node where-cs gvars ptypes ret cs]
      (resolve-fn-decl-types pnodes ret-node where-cs gvars ptypes ret cs) <-
@@ -2994,10 +3406,11 @@ registers a check that runs at `[:module_end mod]` and verifies a matching
      (assert! (inspect dinfo k))
      (register-fn-decl-k k dinfo))
 (all [k dinfo] (register-fn-decl-k k dinfo) =>)
-(all [fname arity fn-key gvars ptypes ret cs is-id]
-     (register-fn-decl-k :vector [fname arity fn-key gvars ptypes ret cs is-id]) =>
+(all [fname arity fn-key gvars ptypes ret cs is-id ref-policy]
+     (register-fn-decl-k :vector [fname arity fn-key gvars ptypes ret cs is-id ref-policy]) =>
      (fact (has-fn-sig fn-key :yes))
      (fact (fn-decl-template fn-key gvars ptypes ret cs))
+     (maybe-register-fn-ref-policy ref-policy fn-key)
      (maybe-register-sym-def-site is-id fname)
      (with-meta [$vars gvars
                  $key fn-key
@@ -3020,8 +3433,8 @@ registers a check that runs at `[:module_end mod]` and verifies a matching
 ```
 Helper: check a function/method body against a known (rigidified) signature.
 ```clojure
-(all [pat-nodes body ptypes ret assumed-cs]
-     (check-fn-body-with-sig pat-nodes body ptypes ret assumed-cs) <-
+(all [pat-nodes body ptypes ret assumed-cs ret-policy]
+     (check-fn-body-with-sig pat-nodes body ptypes ret assumed-cs ret-policy) <-
      (frame
       (given (assume-constraints-stmt assumed-cs)
              (exist [pvars pat-cs body-t body-cs body-lin all-cs]
@@ -3029,7 +3442,7 @@ Helper: check a function/method body against a known (rigidified) signature.
                     (expect-type body-t ret body)
                     (vec-concat pat-cs body-cs all-cs)
                     (check-constraints all-cs)
-                    (lin-check-scope pvars body-lin)))))
+                    (lin-check-fn-scope pat-nodes pvars ret ret-policy body body-lin)))))
 
 ```
 Helper: bind `pat-nodes` against `ptypes` in a fresh scope, then infer `body`.
@@ -3072,14 +3485,15 @@ rigidify all type vars, assume its constraints, and check the body!
 ```clojure
 (all [fname-node fn-key pat-nodes body]
      (check-declared-fn fname-node fn-key pat-nodes body) <-
-     (exist [gvars ptypes ret cs rigids r-ptypes r-ret r-cs]
+     (exist [gvars ptypes ret cs rigids r-ptypes r-ret r-cs ret-policy]
             (fn-decl-template fn-key gvars ptypes ret cs)
+            (ret-type-policy ret ret-policy)
             (gen-to-rigid-syms gvars rigids)
             (replace-meta gvars
                           [gvars ptypes ret cs]
                           [rigids r-ptypes r-ret r-cs])
             (decorate-fn-ref fname-node r-ptypes r-ret)
-            (check-fn-body-with-sig pat-nodes body r-ptypes r-ret r-cs)))
+            (check-fn-body-with-sig pat-nodes body r-ptypes r-ret r-cs ret-policy)))
 
 (all [fname-node fname fn-key arity is-id pat-nodes body]
      (handle-fn-def :yes fname-node fname fn-key arity is-id pat-nodes body) =>
@@ -3091,17 +3505,18 @@ Case 2: Undeclared function — infer parameter types and return type!
 ```clojure
 (all [fname-node pat-nodes body finfo]
      (infer-undeclared-fn fname-node pat-nodes body finfo) <-
-     (exist [ptypes ret-t gen-vars pvars pat-cs body-cs body-lin all-cs n-out]
+     (exist [ptypes ret-t gen-vars pvars pat-cs body-cs body-lin all-cs n-out ref-policy]
             (fresh-type-vec pat-nodes ptypes)
             (check-fn-params pat-nodes ptypes pvars pat-cs body ret-t body-cs body-lin)
             (vec-concat pat-cs body-cs all-cs)
             (check-params-ground pvars)
             (check-ptypes-ground ptypes pat-nodes)
             (check-constraints all-cs)
-            (lin-check-scope pvars body-lin)
+            (check-ref-return-sig fname-node ptypes ret-t ref-policy)
+            (lin-check-fn-scope pat-nodes pvars ret-t ref-policy body body-lin)
             (decorate-fn-ref fname-node ptypes ret-t)
             (generalize-type ret-t [] n-out [] gen-vars)
-            (= finfo [ptypes ret-t gen-vars])))
+            (= finfo [ptypes ret-t gen-vars ref-policy])))
 
 (all [finfo fname fn-key arity is-id pat-nodes body k]
      (register-inferred-fn finfo fname fn-key arity is-id pat-nodes body) =>
@@ -3109,9 +3524,10 @@ Case 2: Undeclared function — infer parameter types and return type!
      (register-inferred-fn-k k finfo fname fn-key arity is-id pat-nodes body))
 (all [k finfo fname fn-key arity is-id pat-nodes body]
      (register-inferred-fn-k k finfo fname fn-key arity is-id pat-nodes body) =>)
-(all [ptypes ret-t gen-vars fname fn-key arity is-id pat-nodes body]
-     (register-inferred-fn-k :vector [ptypes ret-t gen-vars] fname fn-key arity is-id pat-nodes body) =>
+(all [ptypes ret-t gen-vars ref-policy fname fn-key arity is-id pat-nodes body]
+     (register-inferred-fn-k :vector [ptypes ret-t gen-vars ref-policy] fname fn-key arity is-id pat-nodes body) =>
      (fact (has-fn-sig fn-key :yes))
+     (maybe-register-fn-ref-policy ref-policy fn-key)
      (fact (d0-meta fn-key [:user-fn gen-vars ptypes ret-t pat-nodes body]))
      (maybe-register-sym-def-site is-id fname)
      (with-meta [$vars gen-vars $key fn-key $ptypes ptypes $ret ret-t]
@@ -3163,7 +3579,7 @@ unannotated wildcards `_` inside undeclared `fn` parameter patterns).
              (= t [neutrino.builtin/bool]
                 ! "Type mismatch: expression" expr "expected to be bool, inferred" ft)
              (check-constraints cs)
-             (lin-check-scope [] lin))))
+             (lin-check-assert-scope lin))))
 
 (all [dep]
      [:import_stmt [:dep dep]] =>
@@ -3771,10 +4187,11 @@ Function / Constructor call `f(e1, e2, ...)`
 
 (all [site fn-id args t cs lin]
      (infer-call-common site fn-id args t cs lin) <-
-     (exist [sym arity sig-ps call-cs arg-cs arg-lins]
+     (exist [sym arity sig-ps call-cs arg-cs arg-lins ref-policy]
             (= fn-id [:ident sym])
             (length args arity)
             (lookup-fn-sig sym arity sig-ps t call-cs)
+            (lookup-fn-ref-policy sym arity ref-policy)
             (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins)
             (decorate-fn-ref fn-id sig-ps t)
             (d0-call-types site [sig-ps t])
@@ -3782,7 +4199,7 @@ Function / Constructor call `f(e1, e2, ...)`
             ;; (like `let(1, x -> x + x)`) resolve lambda arg types before checking
             ;; constraints inside lambda bodies!
             (vec-concat call-cs arg-cs cs)
-            (= lin [:lin-step site arg-lins])))
+            (= lin [:lin-step site ref-policy t arg-lins])))
 
 (all [args sig-ps fn-id arg-cs arg-lins]
      (infer-and-unify-args args sig-ps fn-id arg-cs arg-lins) <-
@@ -3835,7 +4252,7 @@ References `&x` and Dereferencing `*e`
             (= lin [:lin-ref ? sym t])))
 
 (all [e t ecs elin]
-     (infer-expr-impl [:deref_expr e] t [[neutrino.cls/basic_type t []] & ecs] [:lin-deref elin]) <-
+     (infer-expr-impl [:deref_expr e] t [[neutrino.cls/basic_type t []] & ecs] [:lin-deref elin t]) <-
      (exist [et fet]
             (infer-expr e et ecs elin)
             (fmt-type et fet)
@@ -3849,14 +4266,14 @@ Unary `-` and `not`
      (infer-expr-impl [:neg_expr e] t [[neutrino.cls/minus t []] & ecs] lin) <-
      (exist [elin]
             (infer-expr e t ecs elin)
-            (= lin [:lin-step ? [elin]])))
+            (= lin [:lin-step ? :union t [elin]])))
 
 (all [e ecs lin]
      (infer-expr-impl [:not_expr e] [neutrino.builtin/bool] ecs lin) <-
      (exist [et elin]
             (infer-expr e et ecs elin)
             (expect-bool et e)
-            (= lin [:lin-step ? [elin]])))
+            (= lin [:lin-step ? :union [neutrino.builtin/bool] [elin]])))
 
 ```
 Explicit deletion `e1 del e2`
@@ -3867,7 +4284,7 @@ Explicit deletion `e1 del e2`
             (infer-expr a ta csa la)
             (infer-expr b tb csb lb)
             (vec-concat csa csb rest-cs)
-            (= lin [:lin-step ? [la lb]])))
+            (= lin [:lin-step ? :arg0 ta [la lb]])))
 
 ```
 Logical operators `||` and `&&`
@@ -3880,7 +4297,7 @@ Logical operators `||` and `&&`
             (infer-expr b tb csb lb)
             (expect-bool tb b)
             (vec-concat csa csb cs)
-            (= lin [:lin-step ? [la lb]])))
+            (= lin [:lin-step ? :union [neutrino.builtin/bool] [la lb]])))
 
 (all [a b cs lin]
      (infer-expr-impl [:log_and a b] [neutrino.builtin/bool] cs lin) <-
@@ -3890,13 +4307,13 @@ Logical operators `||` and `&&`
             (infer-expr b tb csb lb)
             (expect-bool tb b)
             (vec-concat csa csb cs)
-            (= lin [:lin-step ? [la lb]])))
+            (= lin [:lin-step ? :union [neutrino.builtin/bool] [la lb]])))
 
 ```
 Equality & Relational operators (`==`, `!=`, `<`, `<=`, `>`, `>=`)
 ```clojure
 (all [site a b cpred ta rest-cs la lb]
-     (infer-rel-op site a b cpred [[cpred ta []] & rest-cs] [:lin-step site [la lb]]) <-
+     (infer-rel-op site a b cpred [[cpred ta []] & rest-cs] [:lin-step site :union [neutrino.builtin/bool] [la lb]]) <-
      (exist [tb csa csb]
             (infer-expr a ta csa la)
             (infer-expr b tb csb lb)
@@ -3914,7 +4331,7 @@ Equality & Relational operators (`==`, `!=`, `<`, `<=`, `>`, `>=`)
 Arithmetic operators (`+`, `-`, `*`, `/`)
 ```clojure
 (all [site a b cpred ta rest-cs la lb]
-     (infer-arith-op site a b cpred ta [[cpred ta []] & rest-cs] [:lin-step site [la lb]]) <-
+     (infer-arith-op site a b cpred ta [[cpred ta []] & rest-cs] [:lin-step site :union ta [la lb]]) <-
      (exist [tb csa csb]
             (infer-expr a ta csa la)
             (infer-expr b tb csb lb)
@@ -3938,7 +4355,7 @@ Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
             (infer-expr f-expr ft fcs flin)
             (infer-expr arg-expr arg-t acs alin)
             (vec-concat fcs acs rest-cs)
-            (= lin [:lin-step ? [flin alin]])))
+            (= lin [:lin-step ? :union ret [flin alin]])))
 
 (all [ft f-inner f-expr]
      (expect-ref-callable ft f-inner f-expr) <-
@@ -3956,7 +4373,7 @@ Lambda invocation: `f![arg]` (invoke-once) and `f[arg]` (invoke-many)
             (expect-ref-callable ft f-inner f-expr)
             (infer-expr arg-expr arg-t acs alin)
             (vec-concat fcs acs rest-cs)
-            (= lin [:lin-step ? [flin alin]])))
+            (= lin [:lin-step ? :union ret [flin alin]])))
 
 ```
 Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
@@ -3974,7 +4391,7 @@ Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
                ! "Type mismatch in list cons: tail" t-expr
                "expected to have type" fe ", inferred" ft)
             (vec-concat csh cst cs)
-            (= lin [:lin-step ? [lh lt]])))
+            (= lin [:lin-step ? :union [neutrino.builtin/list elem-t] [lh lt]])))
 
 (all [elems t cs lin]
      (infer-expr-impl [:list_lit & elems] t cs lin) <-
@@ -3992,7 +4409,7 @@ Lists (`[]`, `[h | t]`, `[e1, e2, ...]`) and Tuples `(e1, e2, ...)`
      (infer-expr-impl [:tuple_expr & elems] [neutrino.builtin/tuple & ts] cs lin) <-
      (exist [lins]
             (infer-expr-list elems ts cs lins)
-            (= lin [:lin-step ? lins])))
+            (= lin [:lin-step ? :union [neutrino.builtin/tuple & ts] lins])))
 
 ```
 Pipeline syntactic sugar `a.f(b)` and `a.f`
@@ -4103,19 +4520,19 @@ there are zero bind statements.
      (finish-bind-lin call-pack site caps pvars body-pack lin ! "Invalid bind lin" call-pack))
 (all [_p1 _p2 _ccs _rcs rhs-lin site caps pvars body-pack lin]
      (finish-bind-lin [_p1 _p2 _ccs _rcs rhs-lin] site caps pvars body-pack lin) <-
-     (exist [body-lin]
-            (extract-body-lin body-pack body-lin)
-            (= lin [:lin-bind site rhs-lin caps pvars body-lin])))
+     (exist [res-t body-lin]
+            (extract-body-lin body-pack res-t body-lin)
+            (= lin [:lin-bind site rhs-lin caps pvars body-lin res-t])))
 
-(all [body-pack body-lin] (extract-body-lin body-pack body-lin ! "Invalid body pack" body-pack))
-(all [_t _bt _bcs body-lin] (extract-body-lin [_t _bt _bcs body-lin] body-lin))
+(all [body-pack res-t body-lin] (extract-body-lin body-pack res-t body-lin ! "Invalid body pack" body-pack))
+(all [t _bt _bcs body-lin] (extract-body-lin [t _bt _bcs body-lin] t body-lin))
 
 ```
 `if cond { then } else { else }`
 ```clojure
 (all [cond-e then-e else-e t cs clin tlin elin]
      (infer-expr-impl [:if_expr cond-e then-e else-e] t cs
-                      [:lin-case clin [[then-e [] tlin] [else-e [] elin]]]) <-
+                      [:lin-case clin [[then-e [] tlin] [else-e [] elin]] t]) <-
      (exist [ct et csc cst cse cs1]
             (infer-expr cond-e ct csc clin)
             (expect-if-bool ct cond-e)
@@ -4153,7 +4570,7 @@ Lambdas: `pat -> body` (invoke-once) and `pat ~> body` (invoke-many)
             (extract-cap-syms caps cap-syms)
             (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
             (vec-concat pat-cs body-cs cs)
-            (= lin [:lin-lambda-once ? caps pvars body-lin])))
+            (= lin [:lin-lambda-once ? caps pvars body-lin body-t])))
 
 (all [pat body pat-t body-t cap-ts cap-syms cs lin]
      (infer-expr-impl [:lambda_many pat body]
@@ -4165,13 +4582,13 @@ Lambdas: `pat -> body` (invoke-once) and `pat ~> body` (invoke-many)
             (extract-cap-syms caps cap-syms)
             (check-fn-params [pat] [pat-t] pvars pat-cs body body-t body-cs body-lin)
             (vec-concat pat-cs body-cs cs)
-            (= lin [:lin-lambda-many ? caps pvars body-lin])))
+            (= lin [:lin-lambda-many ? caps pvars body-lin body-t])))
 
 ```
 `case scrut { pat1 => body1; pat2 => body2; ... }`
 ```clojure
 (all [scrut branches res-t cs slin branch-lins]
-     (infer-expr-impl [:case_expr scrut & branches] res-t cs [:lin-case slin branch-lins]) <-
+     (infer-expr-impl [:case_expr scrut & branches] res-t cs [:lin-case slin branch-lins res-t]) <-
      (exist [scrut-t scrut-cs is-ref inst-u inst-opts bcs]
             (infer-expr scrut scrut-t scrut-cs slin)
             (resolve-case-union branches scrut scrut-t is-ref inst-u inst-opts)
@@ -4577,13 +4994,324 @@ LSP squiggles point directly to the branch that failed to consume `v`).
             (= :no :yes ! "Variable" v "of non-basic type" ts "is not used in this context")))
 
 ```
-Entry point for checking a function / method / assert / lambda body.
+### Borrow-Origin Environment & Helpers
+Tracks for each reference-bearing variable `v` the set of owner tokens it
+borrows from (`o-env = [[v [o1 o2 ...]] ...]`). Synthetic tokens:
+- `neutrino.origin/param0`      — borrowed from parameter 0 of enclosing fn/method
+- `neutrino.origin/param-other` — borrowed from parameter >= 1 of enclosing fn/method
+- `neutrino.origin/lam-param`   — borrowed from an enclosing lambda's parameter
+Any other symbol in an origin set is a local variable in the current scope.
+
 ```clojure
-(all [bound-vars body-lin]
-     (lin-check-scope bound-vars body-lin) <-
-     (exist [c-out]
-            (lin-check body-lin [] c-out)
-            (lin-check-all-used bound-vars c-out)))
+(all [o os out]
+     (origin-add o os out) <-
+     (exist [seen]
+            (sym-in-vec os o seen)
+            (origin-add-step seen o os out)))
+(all [seen o os out] (origin-add-step seen o os out ! "Invalid flag" seen))
+(all [o os] (origin-add-step :yes o os os))
+(all [o os] (origin-add-step :no o os [o & os]))
+
+(all [xs ys out] (origin-union xs ys out ! "Invalid origin list" xs))
+(all [x xs ys out]
+     (origin-union [x & xs] ys out) <-
+     (exist [mid]
+            (origin-add x ys mid)
+            (origin-union xs mid out)))
+(all [ys] (origin-union [] ys ys))
+
+(all [o-env v res] (lookup-origins o-env v res ! "Invalid origin env" o-env))
+(all [w os rest v res]
+     (lookup-origins [[w os] & rest] v res) <-
+     (exist [same]
+            (eq-sym w v same)
+            (lookup-origins-step same os rest v res)))
+(all [v] (lookup-origins [] v []))
+
+(all [same os rest v res] (lookup-origins-step same os rest v res ! "Invalid flag" same))
+(all [os rest v] (lookup-origins-step :yes os rest v os))
+(all [os rest v res]
+     (lookup-origins-step :no os rest v res) <-
+     (lookup-origins rest v res))
+
+(all [o-env v res] (has-origin-entry o-env v res ! "Invalid origin env" o-env))
+(all [w _os rest v res]
+     (has-origin-entry [[w _os] & rest] v res) <-
+     (exist [same]
+            (eq-sym w v same)
+            (has-origin-entry-step same rest v res)))
+(all [v] (has-origin-entry [] v :no))
+
+(all [same rest v res] (has-origin-entry-step same rest v res ! "Invalid flag" same))
+(all [rest v] (has-origin-entry-step :yes rest v :yes))
+(all [rest v res]
+     (has-origin-entry-step :no rest v res) <-
+     (has-origin-entry rest v res))
+
+```
+Bind `v -> os` in `o-env` (skipping no-op empty entries when `v` isn't shadowing).
+```clojure
+(all [v os o-in o-out]
+     (bind-var-origin v os o-in o-out) <-
+     (bind-var-origin-nonempty os v o-in o-out))
+(all [os v o-in o-out] (bind-var-origin-nonempty os v o-in o-out ! "Invalid origins" os))
+(all [o os v o-in] (bind-var-origin-nonempty [o & os] v o-in [[v [o & os]] & o-in]))
+(all [v o-in o-out]
+     (bind-var-origin-nonempty [] v o-in o-out) <-
+     (exist [has]
+            (has-origin-entry o-in v has)
+            (bind-var-origin-shadow has v o-in o-out)))
+
+(all [has v o-in o-out] (bind-var-origin-shadow has v o-in o-out ! "Invalid flag" has))
+(all [v o-in] (bind-var-origin-shadow :yes v o-in [[v []] & o-in]))
+(all [v o-in] (bind-var-origin-shadow :no v o-in o-in))
+
+```
+Bind every variable in `vars` (`[[v t _node] ...]`) to `os` if `t` may contain a ref, else `[]`.
+```clojure
+(all [vars os o-in o-out] (bind-vars-origins vars os o-in o-out ! "Invalid vars" vars))
+(all [v t _n rest os o-in o-out]
+     (bind-vars-origins [[v t _n] & rest] os o-in o-out) <-
+     (exist [st eff-os o-mid]
+            (type-ref-status t st)
+            (select-origins-by-status st os eff-os)
+            (bind-var-origin v eff-os o-in o-mid)
+            (bind-vars-origins rest os o-mid o-out)))
+(all [os o-in] (bind-vars-origins [] os o-in o-in))
+
+(all [st os out] (select-origins-by-status st os out ! "Invalid ref status" st))
+(all [os] (select-origins-by-status :no-ref os []))
+(all [os] (select-origins-by-status :concrete-ref os os))
+(all [os] (select-origins-by-status :poly-ref os os))
+
+```
+Build initial `o-env` for a function/method: vars inside parameter 0 get
+`[neutrino.origin/param0]`, vars in other parameters get `[neutrino.origin/param-other]`.
+```clojure
+(all [pat-nodes pvars o-env]
+     (build-fn-origin-env pat-nodes pvars o-env) <-
+     (exist [p0-names]
+            (extract-first-pat-names pat-nodes p0-names)
+            (bind-fn-param-origins pvars p0-names [] o-env)))
+
+(all [pat-nodes names] (extract-first-pat-names pat-nodes names ! "Invalid pat nodes" pat-nodes))
+(all [p0 _ps names]
+     (extract-first-pat-names [p0 & _ps] names) <-
+     (extract-pat-var-names [p0] [] names))
+(fact (extract-first-pat-names [] []))
+
+(all [pvars p0-names o-in o-out]
+     (bind-fn-param-origins pvars p0-names o-in o-out ! "Invalid pvars" pvars))
+(all [v t _n rest p0-names o-in o-out]
+     (bind-fn-param-origins [[v t _n] & rest] p0-names o-in o-out) <-
+     (exist [st in-p0 tok-os o-mid]
+            (type-ref-status t st)
+            (sym-in-vec p0-names v in-p0)
+            (fn-param-origin-list st in-p0 tok-os)
+            (bind-var-origin v tok-os o-in o-mid)
+            (bind-fn-param-origins rest p0-names o-mid o-out)))
+(all [p0-names o-in] (bind-fn-param-origins [] p0-names o-in o-in))
+
+(all [st in-p0 out] (fn-param-origin-list st in-p0 out ! "Invalid ref status" st))
+(all [in-p0] (fn-param-origin-list :no-ref in-p0 []))
+(all [in-p0 out] (fn-param-origin-list :concrete-ref in-p0 out) <- (param-origin-tok in-p0 out))
+(all [in-p0 out] (fn-param-origin-list :poly-ref in-p0 out) <- (param-origin-tok in-p0 out))
+
+(all [in-p0 out] (param-origin-tok in-p0 out ! "Invalid flag" in-p0))
+(fact (param-origin-tok :yes [neutrino.origin/param0]))
+(fact (param-origin-tok :no [neutrino.origin/param-other]))
+
+```
+Check whether an origin symbol is a synthetic parameter token (`:yes`/`:no`).
+```clojure
+(all [o res]
+     (is-synthetic-origin o res) <-
+     (exist [is-p0 is-po is-lp]
+            (eq-sym o neutrino.origin/param0 is-p0)
+            (eq-sym o neutrino.origin/param-other is-po)
+            (eq-sym o neutrino.origin/lam-param is-lp)
+            (or3-flag is-p0 is-po is-lp res)))
+
+(all [a b c res] (or3-flag a b c res ! "Invalid flags" a b c))
+(all [b c] (or3-flag :yes b c :yes))
+(all [b c res] (or3-flag :no b c res) <- (or2-flag b c res))
+
+(all [b c res] (or2-flag b c res ! "Invalid flags" b c))
+(all [c] (or2-flag :yes c :yes))
+(all [c] (or2-flag :no c c))
+
+```
+Verify every owner variable in `os` is still live (not in `c-in`).
+```clojure
+(all [os site ref-var c-in]
+     (check-origins-live os site ref-var c-in ! "Invalid origins" os))
+(all [o os site ref-var c-in]
+     (check-origins-live [o & os] site ref-var c-in) <-
+     (exist [is-syn]
+            (is-synthetic-origin o is-syn)
+            (check-one-origin-live is-syn o site ref-var c-in))
+     (check-origins-live os site ref-var c-in))
+(all [site ref-var c-in] (check-origins-live [] site ref-var c-in))
+
+(all [is-syn o site ref-var c-in]
+     (check-one-origin-live is-syn o site ref-var c-in ! "Invalid flag" is-syn))
+(all [o site ref-var c-in] (check-one-origin-live :yes o site ref-var c-in))
+(all [o site ref-var c-in]
+     (check-one-origin-live :no o site ref-var c-in) <-
+     (exist [prev]
+            (lookup-consumed c-in o prev)
+            (require-origin-not-consumed prev site ref-var o)))
+
+(all [prev site ref-var o]
+     (require-origin-not-consumed prev site ref-var o ! "Invalid lookup" prev))
+(all [site ref-var o] (require-origin-not-consumed :no site ref-var o))
+(all [prev-site site ref-var o]
+     (require-origin-not-consumed [:yes prev-site] site ref-var o) <-
+     (fail-dangling-ref site ref-var o prev-site))
+
+(all [site ref-var o prev-site]
+     (fail-dangling-ref site ref-var o prev-site
+                        ! "Reference" ref-var "cannot be used after" o
+                        "was consumed; previous use:" prev-site))
+
+```
+Verify every captured variable's borrow origins are still live in `c`.
+```clojure
+(all [caps o-env site c] (check-caps-origins-live caps o-env site c ! "Invalid caps" caps))
+(all [v _t rest o-env site c]
+     (check-caps-origins-live [[v _t] & rest] o-env site c) <-
+     (exist [vo]
+            (lookup-origins o-env v vo)
+            (check-origins-live vo site v c))
+     (check-caps-origins-live rest o-env site c))
+(all [o-env site c] (check-caps-origins-live [] o-env site c))
+
+```
+Collect union of outer `origins` for all captured variables of a lambda.
+```clojure
+(all [caps o-env acc out] (collect-caps-origins caps o-env acc out ! "Invalid caps" caps))
+(all [v _t rest o-env acc out]
+     (collect-caps-origins [[v _t] & rest] o-env acc out) <-
+     (exist [vo mid]
+            (lookup-origins o-env v vo)
+            (origin-union vo acc mid)
+            (collect-caps-origins rest o-env mid out)))
+(all [o-env acc] (collect-caps-origins [] o-env acc acc))
+
+```
+Verify none of the locally bound variables in `vars` (`[[v _t _n] ...]`)
+appear in `os` (prevents returning a reference to a local variable).
+```clojure
+(all [vars os site] (check-no-var-in-origins vars os site ! "Invalid vars" vars))
+(all [v _t _n rest os site]
+     (check-no-var-in-origins [[v _t _n] & rest] os site) <-
+     (exist [in]
+            (sym-in-vec os v in)
+            (require-local-not-escaped in site v))
+     (check-no-var-in-origins rest os site))
+(all [os site] (check-no-var-in-origins [] os site))
+
+(all [in site v] (require-local-not-escaped in site v ! "Invalid flag" in))
+(all [site v] (require-local-not-escaped :no site v))
+(all [site v]
+     (require-local-not-escaped :yes site v) <-
+     (fail-local-ref-escape site v))
+
+(all [site v]
+     (fail-local-ref-escape site v
+                            ! "Cannot return reference to local variable" v))
+
+```
+Verify returned origins at function/method exit according to `ret-policy`.
+```clojure
+(all [ret-policy ret-t body-o body-node]
+     (check-fn-return-origins ret-policy ret-t body-o body-node) <-
+     (exist [st]
+            (type-ref-status ret-t st)
+            (check-fn-ret-o-by-status st ret-policy body-o body-node)))
+
+(all [st ret-policy body-o body-node]
+     (check-fn-ret-o-by-status st ret-policy body-o body-node ! "Invalid ref status" st))
+(all [ret-policy body-o body-node] (check-fn-ret-o-by-status :no-ref ret-policy body-o body-node))
+(all [ret-policy body-o body-node]
+     (check-fn-ret-o-by-status :concrete-ref ret-policy body-o body-node) <-
+     (check-fn-ret-o-by-policy ret-policy body-o body-node))
+(all [ret-policy body-o body-node]
+     (check-fn-ret-o-by-status :poly-ref ret-policy body-o body-node) <-
+     (check-fn-ret-o-by-policy ret-policy body-o body-node))
+
+(all [policy body-o body-node]
+     (check-fn-ret-o-by-policy policy body-o body-node ! "Invalid policy" policy))
+(all [body-o body-node]
+     (check-fn-ret-o-by-policy :arg0 body-o body-node) <-
+     (check-all-origins-param0 body-o body-node))
+(all [body-o body-node]
+     (check-fn-ret-o-by-policy :union body-o body-node) <-
+     (check-all-origins-any-param body-o body-node))
+
+(all [os body-node] (check-all-origins-param0 os body-node ! "Invalid origins" os))
+(all [o os body-node]
+     (check-all-origins-param0 [o & os] body-node) <-
+     (exist [is-p0 is-po]
+            (eq-sym o neutrino.origin/param0 is-p0)
+            (eq-sym o neutrino.origin/param-other is-po)
+            (require-origin-is-param0 is-p0 is-po body-node o))
+     (check-all-origins-param0 os body-node))
+(all [body-node] (check-all-origins-param0 [] body-node))
+
+(all [is-p0 is-po body-node o]
+     (require-origin-is-param0 is-p0 is-po body-node o ! "Invalid flags" is-p0 is-po))
+(all [is-po body-node o] (require-origin-is-param0 :yes is-po body-node o))
+(all [is-po body-node o]
+     (require-origin-is-param0 :no is-po body-node o) <-
+     (fail-non-param0-kind is-po body-node o))
+
+(all [is-po body-node o] (fail-non-param0-kind is-po body-node o ! "Invalid flag" is-po))
+(all [body-node o]
+     (fail-non-param0-kind :yes body-node o) <-
+     (fail-ret-non-param0 body-node))
+(all [body-node o]
+     (fail-non-param0-kind :no body-node o) <-
+     (fail-local-ref-escape body-node o))
+
+(all [body-node]
+     (fail-ret-non-param0 body-node
+                          ! "Returned reference in" body-node
+                          "must originate from the first parameter, not another parameter"))
+
+(all [os body-node] (check-all-origins-any-param os body-node ! "Invalid origins" os))
+(all [o os body-node]
+     (check-all-origins-any-param [o & os] body-node) <-
+     (exist [is-syn]
+            (is-synthetic-origin o is-syn)
+            (require-origin-is-param is-syn body-node o))
+     (check-all-origins-any-param os body-node))
+(all [body-node] (check-all-origins-any-param [] body-node))
+
+(all [is-syn body-node o] (require-origin-is-param is-syn body-node o ! "Invalid flag" is-syn))
+(all [body-node o] (require-origin-is-param :yes body-node o))
+(all [body-node o]
+     (require-origin-is-param :no body-node o) <-
+     (fail-local-ref-escape body-node o))
+
+```
+Entry point for checking a function / method body (linearity + borrow origins).
+```clojure
+(all [pat-nodes pvars ret-t ret-policy body-node body-lin]
+     (lin-check-fn-scope pat-nodes pvars ret-t ret-policy body-node body-lin) <-
+     (exist [o-env c-out body-o]
+            (build-fn-origin-env pat-nodes pvars o-env)
+            (lin-check body-lin o-env [] c-out body-o)
+            (lin-check-all-used pvars c-out)
+            (check-fn-return-origins ret-policy ret-t body-o body-node)))
+
+```
+Entry point for checking a top-level `assert` expression.
+```clojure
+(all [body-lin]
+     (lin-check-assert-scope body-lin) <-
+     (exist [c-out _body-o]
+            (lin-check body-lin [] [] c-out _body-o)))
 
 ```
 Verify every non-basic variable in `vars` was consumed in `c-out`, and attach
@@ -4608,15 +5336,18 @@ resolved LSP `var-ref` decorations to every binding site ident node.
             (require-var-used found v t)))
 
 ```
-Direct state-threading evaluator: `(lin-check lin-node c-in c-out)`.
+Direct state-threading evaluator: `(lin-check lin-node o-env c-in c-out expr-origins)`.
 ```clojure
-(all [node c-in c-out] (lin-check node c-in c-out ! "Invalid lin-node" node))
+(all [node o-env c-in c-out out-o] (lin-check node o-env c-in c-out out-o ! "Invalid lin-node" node))
 
-(all [c] (lin-check [:lin-lit] c c))
+(all [o-env c] (lin-check [:lin-lit] o-env c c []))
 
-(all [inner c-in c-out]
-     (lin-check [:lin-deref inner] c-in c-out) <-
-     (lin-check inner c-in c-out))
+(all [inner res-t o-env c-in c-out out-o]
+     (lin-check [:lin-deref inner res-t] o-env c-in c-out out-o) <-
+     (exist [inner-o st]
+            (lin-check inner o-env c-in c-out inner-o)
+            (type-ref-status res-t st)
+            (select-origins-by-status st inner-o out-o)))
 
 ```
 Consume a single variable `v` of type `t` at `site`.
@@ -4656,20 +5387,29 @@ Consume a single variable `v` of type `t` at `site`.
      (trigger-double-use prev-site site v t))
 
 ```
-Direct variable consumption `[:lin-var site v t]`:
+Direct variable use/consumption `[:lin-var site v t]`:
 ```clojure
-(all [site v t c-in c-out]
-     (lin-check [:lin-var site v t] c-in c-out) <-
+(all [site v t o-env c-in c-out out-o]
+     (lin-check [:lin-var site v t] o-env c-in c-out out-o) <-
      (decorate-var-ref site t)
-     (lin-consume-var site v t c-in c-out))
+     (exist [vo st]
+            (lookup-origins o-env v vo)
+            (check-origins-live vo site v c-in)
+            (lin-consume-var site v t c-in c-out)
+            (type-ref-status t st)
+            (select-origins-by-status st vo out-o)))
 
 ```
 Standalone reference expression `[:lin-ref site v t]`:
 ```clojure
-(all [site v t c]
-     (lin-check [:lin-ref site v t] c c) <-
+(all [site v t o-env c out-o]
+     (lin-check [:lin-ref site v t] o-env c c out-o) <-
      (decorate-var-ref site t)
-     (lin-check-borrow-ok v t c))
+     (lin-check-borrow-ok v t c)
+     (exist [vo]
+            (lookup-origins o-env v vo)
+            (check-origins-live vo site v c)
+            (origin-add v vo out-o)))
 
 (all [v t c]
      (lin-check-borrow-ok v t c) <-
@@ -4695,74 +5435,103 @@ Standalone reference expression `[:lin-ref site v t]`:
                "cannot be borrowed after being consumed; previous use:" site)))
 
 ```
-Two-phase call/operator step `[:lin-step step-site args]`:
-1. Evaluate all nested (non-lit, non-var, non-ref) sub-expressions left-to-right.
-2. Check all direct borrows are live in `c-mid` and no variable is both
-   directly borrowed and directly consumed in the same step.
-3. Consume all direct `v` arguments with `site = step-site`.
+Three-phase call/operator step `[:lin-step step-site policy ret-t args]`:
+1. Evaluate all nested sub-expressions left-to-right, collecting direct
+   borrows, direct consumes, step-borrowed origins, `arg0-o`, and `all-o`.
+2. Check all direct borrows and step-borrowed origins are live in `c-mid`,
+   and no directly consumed variable is also borrowed in this step.
+3. Consume all direct `v` arguments with `site = step-site`, and compute
+   the result's `out-o` from `policy` and `ret-t`.
 ```clojure
-(all [step-site args c-in c-out]
-     (lin-check [:lin-step step-site args] c-in c-out) <-
-     (exist [nested borrows consumes c-mid]
-            (partition-step-args args nested borrows consumes)
-            (lin-check-list nested c-in c-mid)
-            (check-step-borrows borrows c-mid)
-            (check-consumes-not-borrowed consumes borrows)
-            (lin-consume-step-list consumes step-site c-mid c-out)))
+(all [step-site policy ret-t args o-env c-in c-out out-o]
+     (lin-check [:lin-step step-site policy ret-t args] o-env c-in c-out out-o) <-
+     (exist [c-mid borrows consumes step-bo arg0-o all-o st]
+            (eval-step-args args :yes o-env c-in c-mid borrows consumes step-bo arg0-o all-o)
+            (check-step-borrows borrows o-env c-mid)
+            (check-origins-live step-bo step-site step-site c-mid)
+            (check-consumes-not-borrowed consumes borrows step-bo)
+            (lin-consume-step-list consumes step-site c-mid c-out)
+            (type-ref-status ret-t st)
+            (compute-step-out-origins st policy arg0-o all-o out-o)))
 
-(all [xs c-in c-out] (lin-check-list xs c-in c-out ! "Invalid lin-node list" xs))
-(all [x xs c-in c-out]
-     (lin-check-list [x & xs] c-in c-out) <-
-     (exist [c-mid]
-            (lin-check x c-in c-mid)
-            (lin-check-list xs c-mid c-out)))
-(all [c] (lin-check-list [] c c))
+(all [st policy arg0-o all-o out-o]
+     (compute-step-out-origins st policy arg0-o all-o out-o ! "Invalid ref status" st))
+(all [policy arg0-o all-o] (compute-step-out-origins :no-ref policy arg0-o all-o []))
+(all [policy arg0-o all-o out-o]
+     (compute-step-out-origins :concrete-ref policy arg0-o all-o out-o) <-
+     (pick-policy-origins policy arg0-o all-o out-o))
+(all [policy arg0-o all-o out-o]
+     (compute-step-out-origins :poly-ref policy arg0-o all-o out-o) <-
+     (pick-policy-origins policy arg0-o all-o out-o))
 
-(all [args nested borrows consumes]
-     (partition-step-args args nested borrows consumes ! "Invalid step args" args))
-(all [a as nested borrows consumes]
-     (partition-step-args [a & as] nested borrows consumes) <-
-     (partition-one-arg a as nested borrows consumes))
-(fact (partition-step-args [] [] [] []))
+(all [policy arg0-o all-o out-o] (pick-policy-origins policy arg0-o all-o out-o ! "Invalid policy" policy))
+(all [arg0-o all-o] (pick-policy-origins :arg0 arg0-o all-o arg0-o))
+(all [arg0-o all-o] (pick-policy-origins :union arg0-o all-o all-o))
 
-(all [a as rn rb rc]
-     (partition-one-arg a as [a & rn] rb rc) <-
-     (partition-step-args as rn rb rc))
-(all [as rn rb rc]
-     (partition-one-arg [:lin-lit] as rn rb rc) <-
-     (partition-step-args as rn rb rc))
-(all [site v t as rn rb rc]
-     (partition-one-arg [:lin-ref site v t] as rn [[v t site] & rb] rc) <-
-     (partition-step-args as rn rb rc))
-(all [site v t as rn rb rc]
-     (partition-one-arg [:lin-var site v t] as rn rb [[v t site] & rc]) <-
-     (partition-step-args as rn rb rc))
+(all [args is-first o-env c-in c-out borrows consumes step-bo arg0-o all-o]
+     (eval-step-args args is-first o-env c-in c-out borrows consumes step-bo arg0-o all-o
+                     ! "Invalid step args" args))
+(all [a as is-first o-env c-in c-out borrows consumes step-bo arg0-o all-o]
+     (eval-step-args [a & as] is-first o-env c-in c-out borrows consumes step-bo arg0-o all-o) <-
+     (exist [c-mid a-o r-bor r-con r-bo r-arg0 r-all]
+            (eval-one-step-arg a o-env c-in c-mid a-o borrows r-bor consumes r-con)
+            (eval-step-args as :no o-env c-mid c-out r-bor r-con r-bo r-arg0 r-all)
+            (origin-union a-o r-bo step-bo)
+            (origin-union a-o r-all all-o)
+            (pick-first-arg-o is-first a-o r-arg0 arg0-o)))
+(all [is-first o-env c] (eval-step-args [] is-first o-env c c [] [] [] [] []))
 
-(all [borrows c] (check-step-borrows borrows c ! "Invalid borrows" borrows))
-(all [v t site bs c]
-     (check-step-borrows [[v t site] & bs] c) <-
+(all [is-first a-o r-arg0 out] (pick-first-arg-o is-first a-o r-arg0 out ! "Invalid flag" is-first))
+(all [a-o r-arg0] (pick-first-arg-o :yes a-o r-arg0 a-o))
+(all [a-o r-arg0] (pick-first-arg-o :no a-o r-arg0 r-arg0))
+
+(all [a o-env c-in c-out a-o bor-out bor-rest con-out con-rest]
+     (eval-one-step-arg a o-env c-in c-out a-o bor-rest bor-rest con-rest con-rest) <-
+     (lin-check a o-env c-in c-out a-o))
+(all [o-env c bor-rest con-rest]
+     (eval-one-step-arg [:lin-lit] o-env c c [] bor-rest bor-rest con-rest con-rest))
+(all [site v t o-env c a-o bor-rest con-rest]
+     (eval-one-step-arg [:lin-ref site v t] o-env c c a-o [[v t site] & bor-rest] bor-rest con-rest con-rest) <-
+     (exist [vo]
+            (lookup-origins o-env v vo)
+            (origin-add v vo a-o)))
+(all [site v t o-env c a-o bor-rest con-rest]
+     (eval-one-step-arg [:lin-var site v t] o-env c c a-o bor-rest bor-rest [[v t site] & con-rest] con-rest) <-
+     (exist [vo st]
+            (lookup-origins o-env v vo)
+            (type-ref-status t st)
+            (select-origins-by-status st vo a-o)))
+
+(all [borrows o-env c] (check-step-borrows borrows o-env c ! "Invalid borrows" borrows))
+(all [v t site bs o-env c]
+     (check-step-borrows [[v t site] & bs] o-env c) <-
      (decorate-var-ref site t)
      (lin-check-borrow-ok v t c)
-     (check-step-borrows bs c))
-(all [c] (check-step-borrows [] c))
+     (exist [vo]
+            (lookup-origins o-env v vo)
+            (check-origins-live vo site v c))
+     (check-step-borrows bs o-env c))
+(all [o-env c] (check-step-borrows [] o-env c))
 
-(all [consumes borrows]
-     (check-consumes-not-borrowed consumes borrows ! "Invalid consumes" consumes))
-(all [v t _site cs borrows]
-     (check-consumes-not-borrowed [[v t _site] & cs] borrows) <-
+(all [consumes borrows step-bo]
+     (check-consumes-not-borrowed consumes borrows step-bo ! "Invalid consumes" consumes))
+(all [v t _site cs borrows step-bo]
+     (check-consumes-not-borrowed [[v t _site] & cs] borrows step-bo) <-
      (exist [is-b]
             (basic-type-kind t is-b)
-            (check-consume-clash is-b v borrows))
-     (check-consumes-not-borrowed cs borrows))
-(all [borrows] (check-consumes-not-borrowed [] borrows))
+            (check-consume-clash is-b v borrows step-bo))
+     (check-consumes-not-borrowed cs borrows step-bo))
+(all [borrows step-bo] (check-consumes-not-borrowed [] borrows step-bo))
 
-(all [is-b v borrows] (check-consume-clash is-b v borrows ! "Invalid flag" is-b))
-(all [v borrows] (check-consume-clash :yes v borrows))
-(all [v borrows]
-     (check-consume-clash :no v borrows) <-
-     (exist [b]
-            (var-in-triples borrows v b)
-            (= b :no ! "Attempt to both consume and lend variable" v "in a single step")))
+(all [is-b v borrows step-bo] (check-consume-clash is-b v borrows step-bo ! "Invalid flag" is-b))
+(all [v borrows step-bo] (check-consume-clash :yes v borrows step-bo))
+(all [v borrows step-bo]
+     (check-consume-clash :no v borrows step-bo) <-
+     (exist [b1 b2]
+            (var-in-triples borrows v b1)
+            (sym-in-vec step-bo v b2)
+            (= b1 :no ! "Attempt to both consume and lend variable" v "in a single step")
+            (= b2 :no ! "Attempt to both consume and lend variable" v "in a single step")))
 
 (all [consumes step-site c-in c-out]
      (lin-consume-step-list consumes step-site c-in c-out ! "Invalid consumes" consumes))
@@ -4785,91 +5554,132 @@ Two-phase call/operator step `[:lin-step step-site args]`:
 
 ```
 Branching (`case` and `if`): evaluate scrutinee once, check every branch
-independently against `c-mid`, verify branch-local linear vars are used, and
-verify all branches consume the exact same set of outer linear variables.
+independently against `c-mid`, verify branch-local linear vars are used,
+verify no branch-local var escapes in returned origins, and verify all
+branches consume the exact same set of outer linear variables.
 ```clojure
-(all [scrut-lin branches c-in c-out]
-     (lin-check [:lin-case scrut-lin branches] c-in c-out) <-
-     (exist [c-mid]
-            (lin-check scrut-lin c-in c-mid)
-            (lin-check-branches branches c-mid c-out)))
+(all [scrut-lin branches res-t o-env c-in c-out out-o]
+     (lin-check [:lin-case scrut-lin branches res-t] o-env c-in c-out out-o) <-
+     (exist [c-mid scrut-o br-o st]
+            (lin-check scrut-lin o-env c-in c-mid scrut-o)
+            (lin-check-branches branches o-env scrut-o c-mid c-out br-o)
+            (type-ref-status res-t st)
+            (select-origins-by-status st br-o out-o)))
 
-(all [bs c-mid c-out] (lin-check-branches bs c-mid c-out ! "Invalid branches" bs))
-(all [ref-site bvars body-lin bs c-mid c-out]
-     (lin-check-branches [[ref-site bvars body-lin] & bs] c-mid c-out) <-
-     (lin-check-one-branch bvars body-lin c-mid c-out)
-     (lin-check-rest-branches bs c-mid ref-site c-out))
-(all [c-mid] (lin-check-branches [] c-mid c-mid))
+(all [bs o-env scrut-o c-mid c-out out-o]
+     (lin-check-branches bs o-env scrut-o c-mid c-out out-o ! "Invalid branches" bs))
+(all [ref-site bvars body-lin bs o-env scrut-o c-mid c-out out-o]
+     (lin-check-branches [[ref-site bvars body-lin] & bs] o-env scrut-o c-mid c-out out-o) <-
+     (exist [o1 o-rest]
+            (lin-check-one-branch ref-site bvars body-lin o-env scrut-o c-mid c-out o1)
+            (lin-check-rest-branches bs o-env scrut-o c-mid ref-site c-out o1 out-o)))
+(all [o-env scrut-o c-mid] (lin-check-branches [] o-env scrut-o c-mid c-mid []))
 
-(all [bvars body-lin c-mid c-outer]
-     (lin-check-one-branch bvars body-lin c-mid c-outer) <-
-     (exist [c-shadowed c-visible c-br c-br-outer]
+(all [br-site bvars body-lin o-env scrut-o c-mid c-outer br-o]
+     (lin-check-one-branch br-site bvars body-lin o-env scrut-o c-mid c-outer br-o) <-
+     (exist [c-shadowed c-visible br-o-env c-br c-br-outer]
             (split-consumed-by-vars c-mid bvars c-shadowed c-visible)
+            (bind-vars-origins bvars scrut-o o-env br-o-env)
             (frame
              (given (clear-readonly-vars bvars)
-                    (lin-check body-lin c-visible c-br)
+                    (lin-check body-lin br-o-env c-visible c-br br-o)
                     (lin-check-all-used bvars c-br)
+                    (check-no-var-in-origins bvars br-o br-site)
                     (strip-bound-vars c-br bvars c-br-outer)))
             (vec-concat c-shadowed c-br-outer c-outer)))
 
-(all [bs c-mid ref-site c-ref] (lin-check-rest-branches bs c-mid ref-site c-ref ! "Invalid branches" bs))
-(all [br-site bvars body-lin bs c-mid ref-site c-ref]
-     (lin-check-rest-branches [[br-site bvars body-lin] & bs] c-mid ref-site c-ref) <-
-     (exist [c-outer]
-            (lin-check-one-branch bvars body-lin c-mid c-outer)
+(all [bs o-env scrut-o c-mid ref-site c-ref acc-o out-o]
+     (lin-check-rest-branches bs o-env scrut-o c-mid ref-site c-ref acc-o out-o ! "Invalid branches" bs))
+(all [br-site bvars body-lin bs o-env scrut-o c-mid ref-site c-ref acc-o out-o]
+     (lin-check-rest-branches [[br-site bvars body-lin] & bs] o-env scrut-o c-mid ref-site c-ref acc-o out-o) <-
+     (exist [c-outer br-o next-o]
+            (lin-check-one-branch br-site bvars body-lin o-env scrut-o c-mid c-outer br-o)
             (check-consumed-subset c-ref c-outer br-site)
-            (check-consumed-subset c-outer c-ref ref-site))
-     (lin-check-rest-branches bs c-mid ref-site c-ref))
-(all [c-mid ref-site c-ref] (lin-check-rest-branches [] c-mid ref-site c-ref))
+            (check-consumed-subset c-outer c-ref ref-site)
+            (origin-union br-o acc-o next-o)
+            (lin-check-rest-branches bs o-env scrut-o c-mid ref-site c-ref next-o out-o)))
+(all [o-env scrut-o c-mid ref-site c-ref acc-o]
+     (lin-check-rest-branches [] o-env scrut-o c-mid ref-site c-ref acc-o acc-o))
 
 ```
-Direct bind-step linearity check `[:lin-bind site rhs-lin caps pvars body-lin]`:
+Direct bind-step linearity check `[:lin-bind site rhs-lin caps pvars body-lin res-t]`:
 avoids wrapping in `[:lin-step ... [:lin-lambda-once ...]]` to keep stack shallow.
 ```clojure
-(all [site rhs-lin caps pvars body-lin c-in c-out]
-     (lin-check [:lin-bind site rhs-lin caps pvars body-lin] c-in c-out) <-
-     (exist [c-mid cap-triples all-vars c-body]
-            (lin-check rhs-lin c-in c-mid)
+(all [site rhs-lin caps pvars body-lin res-t o-env c-in c-out out-o]
+     (lin-check [:lin-bind site rhs-lin caps pvars body-lin res-t] o-env c-in c-out out-o) <-
+     (exist [c-mid rhs-o cap-triples all-vars body-o-env c-body body-o st]
+            (lin-check rhs-lin o-env c-in c-mid rhs-o)
+            (check-caps-origins-live caps o-env site c-mid)
             (caps-to-triples caps site cap-triples)
             (vec-concat cap-triples pvars all-vars)
+            (bind-vars-origins pvars rhs-o o-env body-o-env)
             (frame
              (given (clear-readonly-vars all-vars)
-                    (lin-check body-lin [] c-body)
+                    (lin-check body-lin body-o-env [] c-body body-o)
                     (lin-check-all-used all-vars c-body)))
-            (lin-consume-list cap-triples site c-mid c-out)))
+            (check-no-var-in-origins pvars body-o site)
+            (lin-consume-list cap-triples site c-mid c-out)
+            (type-ref-status res-t st)
+            (select-origins-by-status st body-o out-o)))
 
 ```
-Invoke-once lambda `[:lin-lambda-once site caps pvars body-lin]`:
-1. Check the lambda body in a fresh `[]` consumed log where BOTH `caps` and
-   `pvars` must be used linearly (and none are `captured-readonly`).
-2. In the outer scope, capturing `caps` consumes each non-basic captured var at `site`.
+Invoke-once lambda `[:lin-lambda-once site caps pvars body-lin body-t]`:
+1. Check captured vars' origins are live in `c-in`.
+2. Check the lambda body in a fresh `[]` consumed log where BOTH `caps` and
+   `pvars` must be used linearly (and none are `captured-readonly`), and no
+   lambda-local parameter or captured variable itself escapes in `body-o`.
+3. Consume captured non-basic vars in the outer scope; the closure value
+   inherits the outer `origins` of its captured variables.
 ```clojure
-(all [site caps pvars body-lin c-in c-out]
-     (lin-check [:lin-lambda-once site caps pvars body-lin] c-in c-out) <-
-     (exist [cap-triples all-vars]
+(all [site caps pvars body-lin body-t o-env c-in c-out out-o]
+     (lin-check [:lin-lambda-once site caps pvars body-lin body-t] o-env c-in c-out out-o) <-
+     (exist [cap-triples all-vars body-o-env c-body body-o]
+            (check-caps-origins-live caps o-env site c-in)
             (caps-to-triples caps site cap-triples)
             (vec-concat cap-triples pvars all-vars)
+            (bind-vars-origins pvars [neutrino.origin/lam-param] o-env body-o-env)
             (frame
              (given (clear-readonly-vars all-vars)
-                    (lin-check-scope all-vars body-lin)))
-            (lin-consume-list cap-triples site c-in c-out)))
+                    (lin-check body-lin body-o-env [] c-body body-o)
+                    (lin-check-all-used all-vars c-body)))
+            (check-lambda-return-origins body-t body-o pvars cap-triples site)
+            (lin-consume-list cap-triples site c-in c-out)
+            (collect-caps-origins caps o-env [] out-o)))
 
 ```
-Invoke-many lambda `[:lin-lambda-many site caps pvars body-lin]`:
-1. Check the lambda body in a fresh `[]` consumed log where `caps` are marked
-   `captured-readonly` (can only be borrowed, never consumed!) and `pvars`
-   must be used linearly.
-2. In the outer scope, capturing `caps` consumes each non-basic captured var at `site`.
+Invoke-many lambda `[:lin-lambda-many site caps pvars body-lin body-t]`:
 ```clojure
-(all [site caps pvars body-lin c-in c-out]
-     (lin-check [:lin-lambda-many site caps pvars body-lin] c-in c-out) <-
-     (exist [cap-triples]
+(all [site caps pvars body-lin body-t o-env c-in c-out out-o]
+     (lin-check [:lin-lambda-many site caps pvars body-lin body-t] o-env c-in c-out out-o) <-
+     (exist [cap-triples body-o-env c-body body-o]
+            (check-caps-origins-live caps o-env site c-in)
             (caps-to-triples caps site cap-triples)
+            (bind-vars-origins pvars [neutrino.origin/lam-param] o-env body-o-env)
             (frame
              (given (mark-readonly-caps caps)
                     (given (clear-readonly-vars pvars)
-                           (lin-check-scope pvars body-lin))))
-            (lin-consume-list cap-triples site c-in c-out)))
+                           (lin-check body-lin body-o-env [] c-body body-o)
+                           (lin-check-all-used pvars c-body))))
+            (check-lambda-return-origins body-t body-o pvars cap-triples site)
+            (lin-consume-list cap-triples site c-in c-out)
+            (collect-caps-origins caps o-env [] out-o)))
+
+(all [body-t body-o pvars cap-triples site]
+     (check-lambda-return-origins body-t body-o pvars cap-triples site) <-
+     (exist [st]
+            (type-ref-status body-t st)
+            (check-lam-ret-o-by-status st body-o pvars cap-triples site)))
+(all [st body-o pvars cap-triples site]
+     (check-lam-ret-o-by-status st body-o pvars cap-triples site ! "Invalid ref status" st))
+(all [body-o pvars cap-triples site] (check-lam-ret-o-by-status :no-ref body-o pvars cap-triples site))
+(all [body-o pvars cap-triples site]
+     (check-lam-ret-o-by-status :concrete-ref body-o pvars cap-triples site) <-
+     (check-no-var-in-origins pvars body-o site)
+     (check-no-var-in-origins cap-triples body-o site))
+(all [body-o pvars cap-triples site]
+     (check-lam-ret-o-by-status :poly-ref body-o pvars cap-triples site) <-
+     (check-no-var-in-origins pvars body-o site)
+     (check-no-var-in-origins cap-triples body-o site))
 
 (all [caps site triples] (caps-to-triples caps site triples ! "Invalid captures" caps))
 (all [v t caps site rest]
